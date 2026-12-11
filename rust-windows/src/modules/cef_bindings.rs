@@ -182,6 +182,7 @@ pub type FnCefCreateBrowser = unsafe extern "C" fn(
     extra_info: *mut c_void,
     request_context: *mut c_void,
 ) -> c_int;
+#[allow(dead_code)]
 pub type FnCefDoMessageLoopWork = unsafe extern "C" fn();
 pub type FnCefShutdown = unsafe extern "C" fn();
 
@@ -192,6 +193,7 @@ pub struct LoadedCefApi {
     pub execute_process: Option<FnCefExecuteProcess>,
     pub initialize: Option<FnCefInitialize>,
     pub create_browser: Option<FnCefCreateBrowser>,
+    #[allow(dead_code)]
     pub do_message_loop_work: Option<FnCefDoMessageLoopWork>,
     pub shutdown: Option<FnCefShutdown>,
 }

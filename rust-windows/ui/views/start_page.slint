@@ -4,11 +4,11 @@ import {
     SpeedDialItemData,
     SpeedDialTile,
     SearchEngineButton,
-    OptionActionButton
+    CompactActionButton
 } from "../components/reusable.slint";
 
 export component StartPage inherits Rectangle {
-    in-out property <string> app-version: "v0.1.0-alpha.5";
+    in-out property <string> app-version: "v0.1.0-alpha.8";
     in-out property <string> active-profile-name: "Default";
     in-out property <int> active-extension-count: 0;
     in-out property <string> search-query: "";
@@ -18,6 +18,7 @@ export component StartPage inherits Rectangle {
 
     callback search-submitted(string, string);
     callback open-url-requested(string);
+    callback remove-bookmark-requested(string);
     callback open-extensions-requested();
     callback toggle-theme-requested();
 
@@ -28,52 +29,64 @@ export component StartPage inherits Rectangle {
         height: 100%;
 
         VerticalLayout {
-            padding-top: 44px;
-            padding-bottom: 44px;
+            padding-top: 40px;
+            padding-bottom: 40px;
             padding-left: 32px;
             padding-right: 32px;
             alignment: start;
 
-            // Centered Container
             HorizontalLayout {
                 alignment: center;
 
                 VerticalLayout {
                     max-width: 860px;
                     horizontal-stretch: 1;
-                    spacing: 28px;
+                    spacing: 26px;
 
-                    // Header Row: Brand Wordmark & Quick Profile / Extension Context
+                    // Header Row: App Icon + Brand Wordmark & Quick Profile / Extension Context
                     HorizontalLayout {
                         alignment: space-between;
 
-                        VerticalLayout {
-                            spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 14px;
+                            alignment: start;
 
-                            Text {
-                                text: "Kestrel";
-                                color: Theme.text-primary;
-                                font-size: 32px;
-                                font-weight: 700;
+                            Image {
+                                source: @image-url("../../assets/kestrel.png");
+                                width: 44px;
+                                height: 44px;
+                                image-fit: contain;
                             }
 
-                            Text {
-                                text: "Chromium Engine · Profile: " + root.active-profile-name + " · " + root.active-extension-count + " Extensions Active · " + root.app-version;
-                                color: Theme.text-secondary;
-                                font-size: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 3px;
+
+                                Text {
+                                    text: "Kestrel";
+                                    color: Theme.text-primary;
+                                    font-size: 30px;
+                                    font-weight: 700;
+                                }
+
+                                Text {
+                                    text: "Chromium Engine · Profile: " + root.active-profile-name + " · " + root.active-extension-count + " Extensions Active · " + root.app-version;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                }
                             }
                         }
 
                         HorizontalLayout {
-                            spacing: 6px;
+                            spacing: 8px;
                             alignment: end;
 
-                            OptionActionButton {
-                                label: "Extensions";
+                            CompactActionButton {
+                                label: "Extensions (" + root.active-extension-count + ")";
                                 clicked => { root.open-extensions-requested(); }
                             }
 
-                            OptionActionButton {
+                            CompactActionButton {
                                 label: Theme.dark-mode ? "Light Mode" : "Dark Mode";
                                 clicked => { root.toggle-theme-requested(); }
                             }
@@ -139,26 +152,13 @@ export component StartPage inherits Rectangle {
                                     }
                                 }
 
-                                Rectangle {
-                                    width: 88px;
+                                CompactActionButton {
+                                    width: 92px;
                                     height: 40px;
-                                    border-radius: Theme.radius-md;
-                                    background: search-touch.has-hover ? Theme.accent-hover : Theme.accent-primary;
-
-                                    Text {
-                                        text: "Search";
-                                        color: #FFFFFF;
-                                        font-size: 13px;
-                                        font-weight: 600;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-
-                                    search-touch := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => {
-                                            root.search-submitted(root.search-query, root.selected-engine);
-                                        }
+                                    label: "Search";
+                                    primary: true;
+                                    clicked => {
+                                        root.search-submitted(root.search-query, root.selected-engine);
                                     }
                                 }
                             }
@@ -199,14 +199,14 @@ export component StartPage inherits Rectangle {
                         }
 
                         if root.bookmark-dials.length == 0 : Rectangle {
-                            height: 56px;
+                            height: 54px;
                             border-radius: Theme.radius-md;
                             background: Theme.bg-card;
                             border-width: 1px;
                             border-color: Theme.border-hairline;
 
                             Text {
-                                text: "No bookmarks yet. Click ☆ in the URL bar on any page to pin it here.";
+                                text: "No bookmarks yet. Click the star button in the URL bar on any page to pin it here.";
                                 color: Theme.text-secondary;
                                 font-size: 12px;
                                 horizontal-alignment: center;
@@ -220,7 +220,9 @@ export component StartPage inherits Rectangle {
                             for bm in root.bookmark-dials : SpeedDialTile {
                                 horizontal-stretch: 1;
                                 item: bm;
+                                removable: true;
                                 open-url(target) => { root.open-url-requested(target); }
+                                remove-url(target) => { root.remove-bookmark-requested(target); }
                             }
                         }
                     }

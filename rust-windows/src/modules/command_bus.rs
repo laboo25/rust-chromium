@@ -5,6 +5,7 @@ use std::sync::{Arc, RwLock};
 use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum BrowserCommand {
     NewTab { url: String },
     CloseTab { tab_id: String },

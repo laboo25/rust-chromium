@@ -72,9 +72,23 @@ impl TabManagerModule {
     pub fn close_tab(&self, tab_id: &str) {
         if let Ok(mut list) = self.tabs.write() {
             if list.len() <= 1 {
+                if let Some(only) = list.first_mut() {
+                    if only.id == tab_id && !only.is_pinned {
+                        only.title = "Kestrel Start".to_string();
+                        only.url = "kestrel://start".to_string();
+                        only.is_loading = false;
+                        only.can_go_back = false;
+                        only.can_go_forward = false;
+                        only.history = vec!["kestrel://start".to_string()];
+                        only.history_index = 0;
+                    }
+                }
                 return;
             }
             if let Some(pos) = list.iter().position(|t| t.id == tab_id) {
+                if list[pos].is_pinned {
+                    return;
+                }
                 list.remove(pos);
                 let next_id = list
                     .get(pos.min(list.len().saturating_sub(1)))
@@ -86,6 +100,23 @@ impl TabManagerModule {
                 }
             }
         }
+    }
+
+    pub fn close_active_tab(&self) {
+        if let Ok(active) = self.active_tab_id.read() {
+            if let Some(id) = active.clone() {
+                drop(active);
+                self.close_tab(&id);
+            }
+        }
+    }
+
+    pub fn toggle_pin_active(&self) -> Option<bool> {
+        let active_id = self.active_tab_id.read().ok()?.clone()?;
+        let mut list = self.tabs.write().ok()?;
+        let tab = list.iter_mut().find(|t| t.id == active_id)?;
+        tab.is_pinned = !tab.is_pinned;
+        Some(tab.is_pinned)
     }
 
     pub fn navigate_active(&self, raw_input: &str) -> Option<BrowserTab> {

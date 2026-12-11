@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-browser"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.8"
 edition = "2021"
 authors = ["Kestrel Browser Contributors"]
 description = "Chromium-based desktop browser for Windows built with Rust, Slint UI, and Chromium Embedded Framework (CEF) with extension support."
@@ -8,7 +8,7 @@ license = "Apache-2.0"
 build = "build.rs"
 
 [dependencies]
-slint = { version = "1.9", features = ["raw-window-handle-06"] }
+slint = { version = "1.9", features = ["raw-window-handle-06", "unstable-winit-030"] }
 raw-window-handle = "0.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -21,9 +21,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_UI_WindowsAndMessaging",
-  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_System_LibraryLoader",
 ] }
 
 [build-dependencies]
 slint-build = "1.9"
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource = "0.1"

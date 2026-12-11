@@ -54,10 +54,21 @@ jobs:
             $index = Invoke-RestMethod -Uri "https://cef-builds.spotifycdn.com/index.json" -TimeoutSec 30
             $minimalFile = $null
             foreach ($ver in $index.windows64.versions) {
-              $found = $ver.files | Where-Object { $_.type -eq "minimal" } | Select-Object -First 1
-              if ($found) {
-                $minimalFile = $found.name
-                break
+              if ($ver.cef_version -like "131.*") {
+                $found = $ver.files | Where-Object { $_.type -eq "minimal" } | Select-Object -First 1
+                if ($found) {
+                  $minimalFile = $found.name
+                  break
+                }
+              }
+            }
+            if (-not $minimalFile) {
+              foreach ($ver in $index.windows64.versions) {
+                $found = $ver.files | Where-Object { $_.type -eq "minimal" } | Select-Object -First 1
+                if ($found) {
+                  $minimalFile = $found.name
+                  break
+                }
               }
             }
 

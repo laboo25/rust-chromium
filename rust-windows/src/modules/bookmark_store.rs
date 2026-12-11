@@ -44,6 +44,13 @@ impl BookmarkStoreModule {
         added
     }
 
+    pub fn remove_bookmark_by_url(&self, url: &str) {
+        if let Ok(mut list) = self.bookmarks.write() {
+            list.retain(|b| b.url != url);
+        }
+        let _ = self.persist();
+    }
+
     pub fn is_bookmarked(&self, url: &str) -> bool {
         self.bookmarks
             .read()

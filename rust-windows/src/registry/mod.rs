@@ -5,6 +5,7 @@ use std::sync::{Arc, RwLock};
 pub const APP_VERSION: &str = env!("KESTREL_APP_VERSION");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum ModulePhase {
     Registered,
     Initialized,
@@ -56,6 +57,7 @@ impl ModuleRegistry {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn get<M: BrowserModule + 'static>(&self, id: &str) -> Option<Arc<M>> {
         let map = self.modules.read().ok()?;
         let module = map.get(id)?.clone();
@@ -101,6 +103,7 @@ impl ModuleRegistry {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn descriptors(&self) -> Vec<ModuleDescriptor> {
         let order = self.order.read().map(|o| o.clone()).unwrap_or_default();
         let map = match self.modules.read() {
