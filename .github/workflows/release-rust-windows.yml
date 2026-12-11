@@ -47,23 +47,57 @@ jobs:
       - name: Download Open-Source CEF Minimal Distribution
         shell: pwsh
         run: |
-          $cefVersion = "131.3.1%2Bgcb3160f%2Bchromium-131.0.6778.109"
-          $cefUrl = "https://cef-builds.spotifycdn.com/cef_binary_${cefVersion}_windows64_minimal.tar.bz2"
+          $ErrorActionPreference = "Continue"
           New-Item -ItemType Directory -Force -Path cef_dist | Out-Null
-          Write-Host "Fetching open-source CEF distribution: $cefUrl"
-          curl.exe -fL -s -o cef_dist/cef.tar.bz2 $cefUrl
-          if ($LASTEXITCODE -eq 0 -and (Test-Path cef_dist/cef.tar.bz2)) {
-            tar -xjf cef_dist/cef.tar.bz2 -C cef_dist --strip-components=1 2>$null
-            if ($LASTEXITCODE -ne 0 -and (Get-Command 7z -ErrorAction SilentlyContinue)) {
-              7z x cef_dist/cef.tar.bz2 -ocef_dist -y | Out-Null
-              $tarFile = Get-ChildItem cef_dist -Filter *.tar | Select-Object -First 1
-              if ($tarFile) {
-                tar -xf $tarFile.FullName -C cef_dist --strip-components=1
+          try {
+            Write-Host "Querying official CEF build index..."
+            $index = Invoke-RestMethod -Uri "https://cef-builds.spotifycdn.com/index.json" -TimeoutSec 30
+            $minimalFile = $null
+            foreach ($ver in $index.windows64.versions) {
+              $found = $ver.files | Where-Object { $_.type -eq "minimal" } | Select-Object -First 1
+              if ($found) {
+                $minimalFile = $found.name
+                break
               }
             }
-          } else {
-            Write-Warning "CEF archive download skipped; proceeding with Rust + Slint binary build."
+
+            if ($minimalFile) {
+              $cefUrl = "https://cef-builds.spotifycdn.com/$([uri]::EscapeDataString($minimalFile))"
+              $archivePath = "cef_dist/$minimalFile"
+              Write-Host "Fetching open-source CEF distribution: $cefUrl"
+              Invoke-WebRequest -Uri $cefUrl -OutFile $archivePath -UseBasicParsing
+
+              if (Test-Path $archivePath) {
+                if (Get-Command 7z -ErrorAction SilentlyContinue) {
+                  7z x $archivePath -ocef_dist -y | Out-Null
+                  $innerTar = Get-ChildItem cef_dist -Filter *.tar | Select-Object -First 1
+                  if ($innerTar) {
+                    7z x $innerTar.FullName -ocef_dist -y | Out-Null
+                    Remove-Item $innerTar.FullName -Force -ErrorAction SilentlyContinue
+                  }
+                } else {
+                  tar -xf $archivePath -C cef_dist
+                }
+
+                $extractedRoot = Get-ChildItem cef_dist -Directory | Where-Object { $_.Name -like "cef_binary_*" } | Select-Object -First 1
+                if ($extractedRoot) {
+                  if (Test-Path "$($extractedRoot.FullName)/Release") {
+                    Copy-Item "$($extractedRoot.FullName)/Release" "cef_dist/Release" -Recurse -Force
+                  }
+                  if (Test-Path "$($extractedRoot.FullName)/Resources") {
+                    Copy-Item "$($extractedRoot.FullName)/Resources" "cef_dist/Resources" -Recurse -Force
+                  }
+                }
+                Remove-Item $archivePath -Force -ErrorAction SilentlyContinue
+                Write-Host "CEF runtime extracted successfully."
+              }
+            } else {
+              Write-Warning "No windows64 minimal CEF entry found in index.json; proceeding with Rust + Slint binary build."
+            }
+          } catch {
+            Write-Warning "CEF archive download skipped ($($_.Exception.Message)); proceeding with Rust + Slint binary build."
           }
+          $global:LASTEXITCODE = 0
 
       - name: Check & Build Rust + Slint Browser
         run: |
@@ -74,18 +108,25 @@ jobs:
         shell: pwsh
         run: |
           $outDir = "dist/${{ steps.meta.outputs.artifact }}"
+          if (Test-Path $outDir) { Remove-Item $outDir -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-          Copy-Item "target/release/kestrel-browser.exe" "$outDir/"
-          Copy-Item "VERSION" "$outDir/"
-          Copy-Item -Recurse "extensions" "$outDir/extensions"
-          Copy-Item "docs/alpha-version.md" "$outDir/"
+          Copy-Item "target/release/kestrel-browser.exe" "$outDir/" -Force
+          Copy-Item "VERSION" "$outDir/" -Force
+          Copy-Item "extensions" "$outDir/extensions" -Recurse -Force
+          Copy-Item "docs/alpha-version.md" "$outDir/" -Force
           if (Test-Path "cef_dist/Release") {
             Copy-Item "cef_dist/Release/*" "$outDir/" -Recurse -Force
           }
           if (Test-Path "cef_dist/Resources") {
             Copy-Item "cef_dist/Resources/*" "$outDir/" -Recurse -Force
           }
-          Compress-Archive -Path "$outDir/*" -DestinationPath "${{ steps.meta.outputs.artifact }}.zip" -Force
+          $zipPath = "${{ steps.meta.outputs.artifact }}.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            7z a -tzip $zipPath ".\$outDir\*" | Out-Null
+          } else {
+            Compress-Archive -Path "$outDir/*" -DestinationPath $zipPath -Force
+          }
 
       - name: Automatic GitHub Release on Build Success
         if: success()
