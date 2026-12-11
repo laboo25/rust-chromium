@@ -93,18 +93,40 @@ impl ExtensionHostModule {
     }
 
     pub fn scan_workspace_extensions(&self) -> Vec<LoadedExtension> {
+        let prev_enabled: std::collections::HashMap<String, bool> = self
+            .loaded
+            .read()
+            .map(|l| l.iter().map(|e| (e.id.clone(), e.enabled)).collect())
+            .unwrap_or_default();
+
         if !self.extensions_dir.exists() {
+            if let Ok(mut list) = self.loaded.write() {
+                list.clear();
+            }
             return Vec::new();
         }
+
+        let mut scanned_ids = std::collections::HashSet::new();
         if let Ok(entries) = fs::read_dir(&self.extensions_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() && path.join("manifest.json").exists() {
-                    if let Err(err) = self.load_unpacked_dir(&path) {
-                        tracing::warn!(path = %path.display(), error = %err, "Skipped extension");
+                    match self.load_unpacked_dir(&path) {
+                        Ok(ext) => {
+                            if let Some(&was_enabled) = prev_enabled.get(&ext.id) {
+                                self.set_enabled(&ext.id, was_enabled);
+                            }
+                            scanned_ids.insert(ext.id);
+                        }
+                        Err(err) => {
+                            tracing::warn!(path = %path.display(), error = %err, "Skipped extension");
+                        }
                     }
                 }
             }
+        }
+        if let Ok(mut list) = self.loaded.write() {
+            list.retain(|e| scanned_ids.contains(&e.id));
         }
         self.list_extensions()
     }

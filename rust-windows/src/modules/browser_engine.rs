@@ -1,10 +1,15 @@
 use std::any::Any;
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::os::raw::c_int;
 use std::path::PathBuf;
-use std::sync::{Mutex, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use crate::modules::cef_bindings::{
-    CefBrowserSettings, CefMainArgs, CefRect, CefSettings, CefWindowInfo, LoadedCefApi,
-    OwnedCefString,
+    cef_string_to_rust, CefApp, CefBaseRefCounted, CefBrowser, CefBrowserSettings, CefClient,
+    CefCommandLine, CefDisplayHandler, CefLifeSpanHandler, CefMainArgs, CefRect, CefSettings,
+    CefStringUtf16, CefWindowInfo, LoadedCefApi, OwnedCefString,
 };
 use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
 
@@ -12,6 +17,7 @@ use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegist
 pub struct ChromiumConfig {
     pub cache_path: PathBuf,
     pub user_data_dir: PathBuf,
+    pub log_file: PathBuf,
     pub remote_debugging_port: u16,
     pub enable_extensions: bool,
     pub hardware_acceleration: bool,
@@ -22,9 +28,13 @@ impl Default for ChromiumConfig {
         let base = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("KestrelBrowser");
+        // CEF requires cache_path to equal or be a child directory of root_cache_path (user_data_dir).
+        let user_data_dir = base.join("UserData");
+        let cache_path = user_data_dir.join("Default");
         Self {
-            cache_path: base.join("Cache"),
-            user_data_dir: base.join("Profile"),
+            cache_path,
+            user_data_dir,
+            log_file: base.join("cef.log"),
             remote_debugging_port: 9222,
             enable_extensions: true,
             hardware_acceleration: true,
@@ -41,60 +51,779 @@ pub enum EngineStatus {
     Shutdown,
 }
 
-#[repr(C)]
-struct ViewportSyncParams {
-    visible: bool,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
+#[derive(Debug, Clone)]
+pub struct TabCefUpdate {
+    pub tab_id: String,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
 }
 
+struct TabCefEntry {
+    browser_ptr: usize,
+    child_hwnd: Option<isize>,
+    title: Option<String>,
+    url: Option<String>,
+    can_go_back: bool,
+    can_go_forward: bool,
+}
+
+#[derive(Default)]
+struct CefRuntimeShared {
+    tabs: HashMap<String, TabCefEntry>,
+    browser_to_tab: HashMap<usize, String>,
+    pending_popup_urls: Vec<String>,
+    app_args: Vec<String>,
+}
+
+static CEF_SHARED: OnceLock<Mutex<CefRuntimeShared>> = OnceLock::new();
+
+fn shared_state() -> &'static Mutex<CefRuntimeShared> {
+    CEF_SHARED.get_or_init(|| Mutex::new(CefRuntimeShared::default()))
+}
+
+// ============================================================================
+// Ref-counted CEF C-API Handlers (prevent NULL CefClient / lifetime crashes)
+// ============================================================================
+
+#[repr(C)]
+struct KestrelApp {
+    raw: CefApp,
+    ref_count: AtomicUsize,
+}
+
+impl KestrelApp {
+    fn new_raw() -> *mut CefApp {
+        let boxed = Box::new(Self {
+            raw: CefApp {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefApp>(),
+                    add_ref: Some(app_add_ref),
+                    release: Some(app_release),
+                    has_one_ref: Some(app_has_one_ref),
+                    has_at_least_one_ref: Some(app_has_at_least_one_ref),
+                },
+                on_before_command_line_processing: Some(app_on_before_command_line_processing),
+                on_register_custom_schemes: std::ptr::null(),
+                get_resource_bundle_handler: std::ptr::null(),
+                get_browser_process_handler: std::ptr::null(),
+                get_render_process_handler: std::ptr::null(),
+            },
+            ref_count: AtomicUsize::new(1),
+        });
+        Box::into_raw(boxed) as *mut CefApp
+    }
+}
+
+unsafe extern "system" fn app_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelApp);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn app_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelApp;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn app_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelApp);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn app_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelApp);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn app_on_before_command_line_processing(
+    _self: *mut CefApp,
+    process_type: *const CefStringUtf16,
+    command_line: *mut CefCommandLine,
+) {
+    if command_line.is_null() {
+        return;
+    }
+    let proc_type = cef_string_to_rust(process_type);
+    if !proc_type.is_empty() {
+        return;
+    }
+    let flags = shared_state()
+        .lock()
+        .map(|s| s.app_args.clone())
+        .unwrap_or_default();
+
+    for flag in flags {
+        let trimmed = flag.trim().trim_start_matches("--");
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if let Some(f) = (*command_line).append_switch_with_value {
+                let key_s = OwnedCefString::from_str(k);
+                let val_s = OwnedCefString::from_str(v);
+                f(command_line, &key_s.raw, &val_s.raw);
+            }
+        } else if let Some(f) = (*command_line).append_switch {
+            let key_s = OwnedCefString::from_str(trimmed);
+            f(command_line, &key_s.raw);
+        }
+    }
+}
+
+#[repr(C)]
+struct KestrelLifeSpanHandler {
+    raw: CefLifeSpanHandler,
+    ref_count: AtomicUsize,
+    tab_id: String,
+}
+
+impl KestrelLifeSpanHandler {
+    fn new_raw(tab_id: String) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefLifeSpanHandler {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefLifeSpanHandler>(),
+                    add_ref: Some(lsh_add_ref),
+                    release: Some(lsh_release),
+                    has_one_ref: Some(lsh_has_one_ref),
+                    has_at_least_one_ref: Some(lsh_has_at_least_one_ref),
+                },
+                on_before_popup: Some(lsh_on_before_popup),
+                on_before_popup_aborted: std::ptr::null(),
+                on_before_dev_tools_popup: std::ptr::null(),
+                on_after_created: Some(lsh_on_after_created),
+                do_close: Some(lsh_do_close),
+                on_before_close: Some(lsh_on_before_close),
+            },
+            ref_count: AtomicUsize::new(1),
+            tab_id,
+        }))
+    }
+}
+
+unsafe extern "system" fn lsh_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelLifeSpanHandler);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn lsh_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelLifeSpanHandler;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn lsh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelLifeSpanHandler);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn lsh_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelLifeSpanHandler);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn lsh_on_before_popup(
+    _self: *mut CefLifeSpanHandler,
+    _browser: *mut CefBrowser,
+    _frame: *mut CefFrame,
+    _popup_id: c_int,
+    target_url: *const CefStringUtf16,
+    _target_frame_name: *const CefStringUtf16,
+    _target_disposition: c_int,
+    _user_gesture: c_int,
+    _popup_features: *const c_void,
+    _window_info: *mut CefWindowInfo,
+    _client: *mut *mut CefClient,
+    _settings: *mut CefBrowserSettings,
+    _extra_info: *mut *mut c_void,
+    _no_javascript_access: *mut c_int,
+) -> c_int {
+    let url = cef_string_to_rust(target_url);
+    if !url.is_empty() {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.pending_popup_urls.push(url);
+        }
+    }
+    // Suppress rogue unmanaged popup window; host opens target URL in a managed Kestrel tab.
+    1
+}
+
+unsafe extern "system" fn lsh_on_after_created(
+    self_: *mut CefLifeSpanHandler,
+    browser: *mut CefBrowser,
+) {
+    if self_.is_null() || browser.is_null() {
+        return;
+    }
+    let this = &*(self_ as *const KestrelLifeSpanHandler);
+    let tab_id = this.tab_id.clone();
+
+    if let Some(add_ref) = (*browser).base.add_ref {
+        add_ref(&mut (*browser).base);
+    }
+
+    let child_hwnd = if let Some(get_host) = (*browser).get_host {
+        let host = get_host(browser);
+        if !host.is_null() {
+            let hwnd = (*host)
+                .get_window_handle
+                .map(|f| f(host))
+                .filter(|&h| h != 0);
+            if let Some(rel) = (*host).base.release {
+                rel(&mut (*host).base);
+            }
+            hwnd
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let bptr = browser as usize;
+    if let Ok(mut shared) = shared_state().lock() {
+        if let Some(old) = shared.tabs.remove(&tab_id) {
+            shared.browser_to_tab.remove(&old.browser_ptr);
+            let old_b = old.browser_ptr as *mut CefBrowser;
+            if !old_b.is_null() {
+                if let Some(rel) = (*old_b).base.release {
+                    rel(&mut (*old_b).base);
+                }
+            }
+        }
+        shared.browser_to_tab.insert(bptr, tab_id.clone());
+        shared.tabs.insert(
+            tab_id,
+            TabCefEntry {
+                browser_ptr: bptr,
+                child_hwnd,
+                title: None,
+                url: None,
+                can_go_back: false,
+                can_go_forward: false,
+            },
+        );
+    }
+}
+
+unsafe extern "system" fn lsh_do_close(
+    _self: *mut CefLifeSpanHandler,
+    _browser: *mut CefBrowser,
+) -> c_int {
+    // Allow OS/host close cleanly.
+    0
+}
+
+unsafe extern "system" fn lsh_on_before_close(
+    _self: *mut CefLifeSpanHandler,
+    browser: *mut CefBrowser,
+) {
+    if browser.is_null() {
+        return;
+    }
+    let bptr = browser as usize;
+    let removed_ptr = if let Ok(mut shared) = shared_state().lock() {
+        if let Some(tab_id) = shared.browser_to_tab.remove(&bptr) {
+            shared.tabs.remove(&tab_id).map(|e| e.browser_ptr)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(ptr) = removed_ptr {
+        let b = ptr as *mut CefBrowser;
+        if !b.is_null() {
+            if let Some(rel) = (*b).base.release {
+                rel(&mut (*b).base);
+            }
+        }
+    }
+}
+
+#[repr(C)]
+struct KestrelDisplayHandler {
+    raw: CefDisplayHandler,
+    ref_count: AtomicUsize,
+}
+
+impl KestrelDisplayHandler {
+    fn new_raw() -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefDisplayHandler {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefDisplayHandler>(),
+                    add_ref: Some(dh_add_ref),
+                    release: Some(dh_release),
+                    has_one_ref: Some(dh_has_one_ref),
+                    has_at_least_one_ref: Some(dh_has_at_least_one_ref),
+                },
+                on_address_change: Some(dh_on_address_change),
+                on_title_change: Some(dh_on_title_change),
+                on_favicon_urlchange: std::ptr::null(),
+                on_fullscreen_mode_change: std::ptr::null(),
+                on_tooltip: std::ptr::null(),
+                on_status_message: std::ptr::null(),
+                on_console_message: std::ptr::null(),
+                on_auto_resize: std::ptr::null(),
+                on_loading_progress_change: std::ptr::null(),
+                on_cursor_change: std::ptr::null(),
+                on_media_access_change: std::ptr::null(),
+            },
+            ref_count: AtomicUsize::new(1),
+        }))
+    }
+}
+
+unsafe extern "system" fn dh_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelDisplayHandler);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn dh_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelDisplayHandler;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn dh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelDisplayHandler);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn dh_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelDisplayHandler);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn dh_on_address_change(
+    _self: *mut CefDisplayHandler,
+    browser: *mut CefBrowser,
+    frame: *mut CefFrame,
+    url: *const CefStringUtf16,
+) {
+    if browser.is_null() || frame.is_null() {
+        return;
+    }
+    let is_main = (*frame).is_main.map(|f| f(frame) != 0).unwrap_or(false);
+    if !is_main {
+        return;
+    }
+    let new_url = cef_string_to_rust(url);
+    let can_back = (*browser).can_go_back.map(|f| f(browser) != 0).unwrap_or(false);
+    let can_fwd = (*browser)
+        .can_go_forward
+        .map(|f| f(browser) != 0)
+        .unwrap_or(false);
+    let bptr = browser as usize;
+    if let Ok(mut shared) = shared_state().lock() {
+        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            if let Some(entry) = shared.tabs.get_mut(&tab_id) {
+                if !new_url.is_empty() {
+                    entry.url = Some(new_url);
+                }
+                entry.can_go_back = can_back;
+                entry.can_go_forward = can_fwd;
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn dh_on_title_change(
+    _self: *mut CefDisplayHandler,
+    browser: *mut CefBrowser,
+    title: *const CefStringUtf16,
+) {
+    if browser.is_null() {
+        return;
+    }
+    let new_title = cef_string_to_rust(title);
+    if new_title.is_empty() {
+        return;
+    }
+    let bptr = browser as usize;
+    if let Ok(mut shared) = shared_state().lock() {
+        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            if let Some(entry) = shared.tabs.get_mut(&tab_id) {
+                entry.title = Some(new_title);
+            }
+        }
+    }
+}
+
+#[repr(C)]
+struct KestrelClient {
+    raw: CefClient,
+    ref_count: AtomicUsize,
+    life_span: *mut KestrelLifeSpanHandler,
+    display: *mut KestrelDisplayHandler,
+}
+
+impl KestrelClient {
+    fn new_raw(tab_id: String) -> *mut CefClient {
+        let life_span = KestrelLifeSpanHandler::new_raw(tab_id);
+        let display = KestrelDisplayHandler::new_raw();
+        let boxed = Box::new(Self {
+            raw: CefClient {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefClient>(),
+                    add_ref: Some(client_add_ref),
+                    release: Some(client_release),
+                    has_one_ref: Some(client_has_one_ref),
+                    has_at_least_one_ref: Some(client_has_at_least_one_ref),
+                },
+                get_audio_handler: std::ptr::null(),
+                get_command_handler: std::ptr::null(),
+                get_context_menu_handler: std::ptr::null(),
+                get_dialog_handler: std::ptr::null(),
+                get_display_handler: Some(client_get_display_handler),
+                get_download_handler: std::ptr::null(),
+                get_drag_handler: std::ptr::null(),
+                get_find_handler: std::ptr::null(),
+                get_focus_handler: std::ptr::null(),
+                get_frame_handler: std::ptr::null(),
+                get_permission_handler: std::ptr::null(),
+                get_jsdialog_handler: std::ptr::null(),
+                get_keyboard_handler: std::ptr::null(),
+                get_life_span_handler: Some(client_get_life_span_handler),
+                get_load_handler: std::ptr::null(),
+                get_print_handler: std::ptr::null(),
+                get_render_handler: std::ptr::null(),
+                get_request_handler: std::ptr::null(),
+                on_process_message_received: std::ptr::null(),
+            },
+            ref_count: AtomicUsize::new(1),
+            life_span,
+            display,
+        });
+        Box::into_raw(boxed) as *mut CefClient
+    }
+}
+
+unsafe extern "system" fn client_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelClient);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn client_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelClient;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        let boxed = Box::from_raw(this);
+        if !boxed.life_span.is_null() {
+            lsh_release(&mut (*boxed.life_span).raw.base);
+        }
+        if !boxed.display.is_null() {
+            dh_release(&mut (*boxed.display).raw.base);
+        }
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn client_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelClient);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn client_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelClient);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn client_get_life_span_handler(
+    self_: *mut CefClient,
+) -> *mut CefLifeSpanHandler {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelClient);
+    if !this.life_span.is_null() {
+        lsh_add_ref(&mut (*this.life_span).raw.base);
+    }
+    this.life_span as *mut CefLifeSpanHandler
+}
+
+unsafe extern "system" fn client_get_display_handler(
+    self_: *mut CefClient,
+) -> *mut CefDisplayHandler {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelClient);
+    if !this.display.is_null() {
+        dh_add_ref(&mut (*this.display).raw.base);
+    }
+    this.display as *mut CefDisplayHandler
+}
+
+// ============================================================================
+// Win32 Child HWND Positioning & Clipping
+// ============================================================================
+
 #[cfg(target_os = "windows")]
-unsafe extern "system" fn sync_cef_child_proc(
+fn ensure_parent_clip_children(parent_hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, GWL_STYLE, WS_CLIPCHILDREN,
+    };
+    unsafe {
+        let h = parent_hwnd as windows_sys::Win32::Foundation::HWND;
+        let style = GetWindowLongW(h, GWL_STYLE);
+        let clip_flag = WS_CLIPCHILDREN as i32;
+        if (style & clip_flag) == 0 {
+            SetWindowLongW(h, GWL_STYLE, style | clip_flag);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ensure_parent_clip_children(_parent_hwnd: isize) {}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn collect_cef_child_proc(
     hwnd: windows_sys::Win32::Foundation::HWND,
     lparam: windows_sys::Win32::Foundation::LPARAM,
 ) -> i32 {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
     let mut buf = [0u16; 64];
     let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
     if len > 0 {
         let cls = String::from_utf16_lossy(&buf[..len as usize]);
         if cls.contains("CefBrowserWindow") || cls.contains("Chrome_WidgetWin") {
-            let params_ptr = lparam as *const ViewportSyncParams;
-            if !params_ptr.is_null() {
-                let p = &*params_ptr;
-                if p.visible {
-                    SetWindowPos(
-                        hwnd,
-                        std::ptr::null_mut(),
-                        p.x,
-                        p.y,
-                        p.width,
-                        p.height,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                    ShowWindow(hwnd, SW_SHOW);
-                } else {
-                    ShowWindow(hwnd, SW_HIDE);
-                }
+            let list_ptr = lparam as *mut Vec<isize>;
+            if !list_ptr.is_null() {
+                (*list_ptr).push(hwnd as isize);
             }
         }
     }
     1
 }
 
-/// Hosts Chromium Embedded Framework (`libcef.dll`) safely using `multi_threaded_message_loop = 1`
-/// so Chromium runs on its own background thread and never blocks Slint's UI event loop.
+#[cfg(target_os = "windows")]
+fn enumerate_cef_children(parent_hwnd: isize) -> Vec<isize> {
+    let mut found = Vec::new();
+    unsafe {
+        let parent = parent_hwnd as windows_sys::Win32::Foundation::HWND;
+        let lparam = (&mut found as *mut Vec<isize>) as windows_sys::Win32::Foundation::LPARAM;
+        windows_sys::Win32::UI::WindowsAndMessaging::EnumChildWindows(
+            parent,
+            Some(collect_cef_child_proc),
+            lparam,
+        );
+    }
+    found
+}
+
+#[cfg(not(target_os = "windows"))]
+fn enumerate_cef_children(_parent_hwnd: isize) -> Vec<isize> {
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
+fn apply_hwnd_cutout(
+    child_hwnd: isize,
+    child_x: i32,
+    child_y: i32,
+    child_w: i32,
+    child_h: i32,
+    cutout: Option<(i32, i32, i32, i32)>,
+) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, HGDIOBJ, RGN_DIFF,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowRgn;
+    unsafe {
+        let h = child_hwnd as windows_sys::Win32::Foundation::HWND;
+        let Some((px, py, pw, ph)) = cutout else {
+            SetWindowRgn(h, std::ptr::null_mut(), 1);
+            return;
+        };
+        let cw = child_w.max(1);
+        let ch = child_h.max(1);
+        if px + pw <= child_x || px >= child_x + cw || py + ph <= child_y || py >= child_y + ch {
+            SetWindowRgn(h, std::ptr::null_mut(), 1);
+            return;
+        }
+        let left = (px - child_x - 2).clamp(0, cw);
+        let top = (py - child_y - 2).clamp(0, ch);
+        let right = (px + pw - child_x + 2).clamp(0, cw);
+        let bottom = (py + ph - child_y + 2).clamp(0, ch);
+        if right <= left || bottom <= top {
+            SetWindowRgn(h, std::ptr::null_mut(), 1);
+            return;
+        }
+        let full_rgn = CreateRectRgn(0, 0, cw, ch);
+        let hole_rgn = CreateRectRgn(left, top, right, bottom);
+        let dest_rgn = CreateRectRgn(0, 0, 0, 0);
+        if !full_rgn.is_null() && !hole_rgn.is_null() && !dest_rgn.is_null() {
+            CombineRgn(dest_rgn, full_rgn, hole_rgn, RGN_DIFF);
+            DeleteObject(full_rgn as HGDIOBJ);
+            DeleteObject(hole_rgn as HGDIOBJ);
+            if SetWindowRgn(h, dest_rgn, 1) == 0 {
+                DeleteObject(dest_rgn as HGDIOBJ);
+            }
+        } else {
+            if !full_rgn.is_null() {
+                DeleteObject(full_rgn as HGDIOBJ);
+            }
+            if !hole_rgn.is_null() {
+                DeleteObject(hole_rgn as HGDIOBJ);
+            }
+            if !dest_rgn.is_null() {
+                DeleteObject(dest_rgn as HGDIOBJ);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_hwnd_cutout(
+    _child_hwnd: isize,
+    _child_x: i32,
+    _child_y: i32,
+    _child_w: i32,
+    _child_h: i32,
+    _cutout: Option<(i32, i32, i32, i32)>,
+) {
+}
+
+#[cfg(target_os = "windows")]
+fn position_child_hwnd(
+    child_hwnd: isize,
+    visible: bool,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    cutout: Option<(i32, i32, i32, i32)>,
+) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    };
+    let w = width.max(200);
+    let h_px = height.max(160);
+    unsafe {
+        let h = child_hwnd as windows_sys::Win32::Foundation::HWND;
+        if visible {
+            SetWindowPos(
+                h,
+                std::ptr::null_mut(),
+                x,
+                y,
+                w,
+                h_px,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            apply_hwnd_cutout(child_hwnd, x, y, w, h_px, cutout);
+            ShowWindow(h, SW_SHOW);
+        } else {
+            apply_hwnd_cutout(child_hwnd, x, y, w, h_px, None);
+            ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn position_child_hwnd(
+    _child_hwnd: isize,
+    _visible: bool,
+    _x: i32,
+    _y: i32,
+    _width: i32,
+    _height: i32,
+    _cutout: Option<(i32, i32, i32, i32)>,
+) {
+}
+
+pub struct ViewportLayout {
+    pub hwnd: isize,
+    pub active_tab_id: String,
+    pub main_visible: bool,
+    pub main_rect: (i32, i32, i32, i32),
+    pub split_visible: bool,
+    pub split_rect: (i32, i32, i32, i32),
+    pub popup_cutout: Option<(i32, i32, i32, i32)>,
+}
+
+// ============================================================================
+// BrowserEngineModule
+// ============================================================================
+
+/// Hosts Chromium Embedded Framework (`libcef.dll`) cleanly using
+/// `multi_threaded_message_loop = 1` + ref-counted `KestrelClient` / `KestrelApp`.
 pub struct BrowserEngineModule {
     config: ChromiumConfig,
     status: RwLock<EngineStatus>,
     extension_flags: RwLock<Vec<String>>,
     cef_api: Mutex<Option<LoadedCefApi>>,
     cef_initialized: RwLock<bool>,
+    cef_error: RwLock<Option<String>>,
     parent_hwnd: RwLock<Option<isize>>,
+    tab_hwnds: Mutex<HashMap<String, isize>>,
+    pending_tabs: Mutex<HashSet<String>>,
+    app_ptr: Mutex<usize>,
 }
 
 impl BrowserEngineModule {
@@ -105,7 +834,11 @@ impl BrowserEngineModule {
             extension_flags: RwLock::new(Vec::new()),
             cef_api: Mutex::new(None),
             cef_initialized: RwLock::new(false),
+            cef_error: RwLock::new(None),
             parent_hwnd: RwLock::new(None),
+            tab_hwnds: Mutex::new(HashMap::new()),
+            pending_tabs: Mutex::new(HashSet::new()),
+            app_ptr: Mutex::new(0),
         }
     }
 
@@ -151,8 +884,16 @@ impl BrowserEngineModule {
         }
     }
 
+    pub fn is_cef_ready(&self) -> bool {
+        self.cef_initialized.read().map(|v| *v).unwrap_or(false)
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.cef_error.read().ok().and_then(|e| e.clone())
+    }
+
     pub fn launch_cef(&self) -> Result<(), String> {
-        if self.cef_initialized.read().map(|v| *v).unwrap_or(false) {
+        if self.is_cef_ready() {
             return Ok(());
         }
 
@@ -160,72 +901,122 @@ impl BrowserEngineModule {
             *st = EngineStatus::Initializing;
         }
 
-        std::fs::create_dir_all(&self.config.cache_path)
-            .map_err(|e| format!("Failed to create CEF cache dir: {}", e))?;
         std::fs::create_dir_all(&self.config.user_data_dir)
             .map_err(|e| format!("Failed to create CEF profile dir: {}", e))?;
+        std::fs::create_dir_all(&self.config.cache_path)
+            .map_err(|e| format!("Failed to create CEF cache dir: {}", e))?;
 
-        let mut args = self.extension_flags.read().map(|f| f.clone()).unwrap_or_default();
-        args.push(format!("--remote-debugging-port={}", self.config.remote_debugging_port));
-        args.push(format!("--user-data-dir={}", self.config.user_data_dir.display()));
+        let mut args = self
+            .extension_flags
+            .read()
+            .map(|f| f.clone())
+            .unwrap_or_default();
+        args.push(format!(
+            "--remote-debugging-port={}",
+            self.config.remote_debugging_port
+        ));
         if !self.config.hardware_acceleration {
             args.push("--disable-gpu".to_string());
+        }
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.app_args = args.clone();
         }
 
         if let Ok(mut guard) = self.cef_api.lock() {
             Self::ensure_cef_loaded(&mut guard);
-            if let Some(api) = guard.as_ref() {
-                let cef_major = api.chromium_major_version();
-                if cef_major == Some(131) {
-                    if let Some(init_fn) = api.initialize {
-                        let cache_str =
-                            OwnedCefString::from_str(&self.config.cache_path.to_string_lossy());
-                        let root_cache_str =
-                            OwnedCefString::from_str(&self.config.user_data_dir.to_string_lossy());
-                        let mut settings = CefSettings::default();
-                        settings.no_sandbox = 1;
-                        settings.multi_threaded_message_loop = 1;
-                        settings.external_message_pump = 0;
-                        settings.remote_debugging_port = self.config.remote_debugging_port as i32;
-                        settings.cache_path = cache_str.raw;
-                        settings.root_cache_path = root_cache_str.raw;
+            let Some(api) = guard.as_ref() else {
+                let msg = "libcef.dll not found next to kestrel-browser.exe".to_string();
+                if let Ok(mut err) = self.cef_error.write() {
+                    *err = Some(msg.clone());
+                }
+                tracing::warn!("{}", msg);
+                return Ok(());
+            };
 
-                        #[cfg(target_os = "windows")]
-                        let hinstance = unsafe {
-                            windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(
-                                std::ptr::null(),
-                            )
-                        };
-                        #[cfg(not(target_os = "windows"))]
-                        let hinstance = std::ptr::null_mut();
+            let cef_major = api.chromium_major_version();
+            if cef_major != Some(131) {
+                let msg = format!(
+                    "Loaded libcef.dll version {:?} differs from CEF 131 ABI",
+                    cef_major
+                );
+                if let Ok(mut err) = self.cef_error.write() {
+                    *err = Some(msg.clone());
+                }
+                tracing::warn!("{}", msg);
+                return Ok(());
+            }
 
-                        let main_args = CefMainArgs {
-                            instance: hinstance,
-                        };
-                        let ok = unsafe {
-                            init_fn(
-                                &main_args,
-                                &settings,
-                                std::ptr::null_mut(),
-                                std::ptr::null_mut(),
-                            )
-                        };
-                        if ok != 0 {
-                            if let Ok(mut init_flag) = self.cef_initialized.write() {
-                                *init_flag = true;
-                            }
-                            tracing::info!(
-                                chromium_major = ?cef_major,
-                                args = ?args,
-                                "Chromium/CEF initialized in multi-threaded message loop mode"
-                            );
-                        }
+            if let Some(init_fn) = api.initialize {
+                let cache_str =
+                    OwnedCefString::from_str(&self.config.cache_path.to_string_lossy());
+                let root_cache_str =
+                    OwnedCefString::from_str(&self.config.user_data_dir.to_string_lossy());
+                let log_str = OwnedCefString::from_str(&self.config.log_file.to_string_lossy());
+                let exe_str = std::env::current_exe()
+                    .ok()
+                    .map(|p| OwnedCefString::from_str(&p.to_string_lossy()));
+                let exe_dir = LoadedCefApi::exe_dir();
+                let res_str = exe_dir
+                    .as_ref()
+                    .map(|d| OwnedCefString::from_str(&d.to_string_lossy()));
+                let locales_str = exe_dir
+                    .as_ref()
+                    .map(|d| OwnedCefString::from_str(&d.join("locales").to_string_lossy()));
+
+                let mut settings = CefSettings::default();
+                settings.no_sandbox = 1;
+                settings.multi_threaded_message_loop = 1;
+                settings.external_message_pump = 0;
+                settings.remote_debugging_port = self.config.remote_debugging_port as i32;
+                settings.cache_path = cache_str.raw;
+                settings.root_cache_path = root_cache_str.raw;
+                settings.log_file = log_str.raw;
+                settings.log_severity = 3; // LOGSEVERITY_WARNING
+                if let Some(ref s) = exe_str {
+                    settings.browser_subprocess_path = s.raw;
+                }
+                if let Some(ref s) = res_str {
+                    settings.resources_dir_path = s.raw;
+                }
+                if let Some(ref s) = locales_str {
+                    settings.locales_dir_path = s.raw;
+                }
+
+                let app_raw = KestrelApp::new_raw();
+                if let Ok(mut ap) = self.app_ptr.lock() {
+                    *ap = app_raw as usize;
+                }
+
+                #[cfg(target_os = "windows")]
+                let hinstance = unsafe {
+                    windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null())
+                };
+                #[cfg(not(target_os = "windows"))]
+                let hinstance = std::ptr::null_mut();
+
+                let main_args = CefMainArgs {
+                    instance: hinstance,
+                };
+
+                let ok = unsafe { init_fn(&main_args, &settings, app_raw, std::ptr::null_mut()) };
+                if ok != 0 {
+                    if let Ok(mut init_flag) = self.cef_initialized.write() {
+                        *init_flag = true;
                     }
-                } else {
-                    tracing::warn!(
-                        detected_major = ?cef_major,
-                        "Loaded libcef.dll major version differs from CEF 131 ABI; skipping unsafe cef_initialize"
+                    if let Ok(mut err) = self.cef_error.write() {
+                        *err = None;
+                    }
+                    tracing::info!(
+                        chromium_major = ?cef_major,
+                        args = ?args,
+                        "Chromium/CEF initialized in multi-threaded message loop mode"
                     );
+                } else {
+                    let msg = "cef_initialize returned false; check cef.log in AppData\\Local\\KestrelBrowser".to_string();
+                    if let Ok(mut err) = self.cef_error.write() {
+                        *err = Some(msg.clone());
+                    }
+                    tracing::error!("{}", msg);
                 }
             }
         }
@@ -236,22 +1027,206 @@ impl BrowserEngineModule {
         Ok(())
     }
 
-    pub fn mount_browser_in_hwnd(
+    pub fn has_pending_browsers(&self) -> bool {
+        self.pending_tabs
+            .lock()
+            .map(|p| !p.is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn drain_tab_updates(&self) -> (Vec<TabCefUpdate>, Vec<String>) {
+        let mut updates = Vec::new();
+        let mut popups = Vec::new();
+        if let Ok(mut shared) = shared_state().lock() {
+            for (tab_id, entry) in shared.tabs.iter_mut() {
+                if entry.title.is_some() || entry.url.is_some() {
+                    updates.push(TabCefUpdate {
+                        tab_id: tab_id.clone(),
+                        title: entry.title.take(),
+                        url: entry.url.take(),
+                        can_go_back: entry.can_go_back,
+                        can_go_forward: entry.can_go_forward,
+                    });
+                }
+                if let Some(ch) = entry.child_hwnd {
+                    if let Ok(mut map) = self.tab_hwnds.lock() {
+                        map.insert(tab_id.clone(), ch);
+                    }
+                    if let Ok(mut pending) = self.pending_tabs.lock() {
+                        pending.remove(tab_id);
+                    }
+                }
+            }
+            popups.extend(shared.pending_popup_urls.drain(..));
+        }
+        (updates, popups)
+    }
+
+    pub fn navigate_existing_tab(&self, tab_id: &str, url: &str) -> bool {
+        let bptr = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
+        let Some(ptr) = bptr else {
+            return false;
+        };
+        let browser = ptr as *mut CefBrowser;
+        if browser.is_null() {
+            return false;
+        }
+        unsafe {
+            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+            if !valid {
+                return false;
+            }
+            if let Some(get_frame) = (*browser).get_main_frame {
+                let frame = get_frame(browser);
+                if !frame.is_null() {
+                    if let Some(load_url) = (*frame).load_url {
+                        let url_s = OwnedCefString::from_str(url);
+                        load_url(frame, &url_s.raw);
+                    }
+                    if let Some(rel) = (*frame).base.release {
+                        rel(&mut (*frame).base);
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn reload_tab(&self, tab_id: &str) -> bool {
+        let bptr = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
+        let Some(ptr) = bptr else {
+            return false;
+        };
+        let browser = ptr as *mut CefBrowser;
+        if browser.is_null() {
+            return false;
+        }
+        unsafe {
+            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+            if !valid {
+                return false;
+            }
+            if let Some(reload) = (*browser).reload {
+                reload(browser);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn go_back_in_browser(&self, tab_id: &str) -> bool {
+        let bptr = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
+        let Some(ptr) = bptr else {
+            return false;
+        };
+        let browser = ptr as *mut CefBrowser;
+        if browser.is_null() {
+            return false;
+        }
+        unsafe {
+            let can = (*browser)
+                .can_go_back
+                .map(|f| f(browser) != 0)
+                .unwrap_or(false);
+            if can {
+                if let Some(gb) = (*browser).go_back {
+                    gb(browser);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn go_forward_in_browser(&self, tab_id: &str) -> bool {
+        let bptr = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
+        let Some(ptr) = bptr else {
+            return false;
+        };
+        let browser = ptr as *mut CefBrowser;
+        if browser.is_null() {
+            return false;
+        }
+        unsafe {
+            let can = (*browser)
+                .can_go_forward
+                .map(|f| f(browser) != 0)
+                .unwrap_or(false);
+            if can {
+                if let Some(gf) = (*browser).go_forward {
+                    gf(browser);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn browser_nav_caps(&self, tab_id: &str) -> (bool, bool) {
+        let bptr = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
+        let Some(ptr) = bptr else {
+            return (false, false);
+        };
+        let browser = ptr as *mut CefBrowser;
+        if browser.is_null() {
+            return (false, false);
+        }
+        unsafe {
+            let back = (*browser)
+                .can_go_back
+                .map(|f| f(browser) != 0)
+                .unwrap_or(false);
+            let fwd = (*browser)
+                .can_go_forward
+                .map(|f| f(browser) != 0)
+                .unwrap_or(false);
+            (back, fwd)
+        }
+    }
+
+    pub fn mount_tab_in_hwnd(
         &self,
+        tab_id: &str,
         hwnd: isize,
         url: &str,
-        top_offset_px: i32,
+        x_px: i32,
+        y_px: i32,
         width_px: i32,
         height_px: i32,
     ) {
         if let Ok(mut guard) = self.parent_hwnd.write() {
             *guard = Some(hwnd);
         }
+        ensure_parent_clip_children(hwnd);
 
         let _ = self.launch_cef();
-        let initialized = self.cef_initialized.read().map(|v| *v).unwrap_or(false);
-        if !initialized {
+        if !self.is_cef_ready() {
             return;
+        }
+
+        // Reuse existing live CefBrowser when navigating inside an already mounted tab.
+        if self.navigate_existing_tab(tab_id, url) {
+            return;
+        }
+
+        if let Ok(mut pending) = self.pending_tabs.lock() {
+            pending.insert(tab_id.to_string());
         }
 
         if let Ok(guard) = self.cef_api.lock() {
@@ -259,6 +1234,8 @@ impl BrowserEngineModule {
                 if let Some(create_fn) = api.create_browser {
                     const WS_CHILD_VISIBLE: u32 =
                         0x4000_0000 | 0x0200_0000 | 0x0400_0000 | 0x1000_0000;
+                    const CEF_RUNTIME_STYLE_ALLOY: i32 = 2;
+
                     let title_str = OwnedCefString::from_str("Kestrel Chromium Viewport");
                     let url_str = OwnedCefString::from_str(url);
 
@@ -266,68 +1243,147 @@ impl BrowserEngineModule {
                     win_info.style = WS_CHILD_VISIBLE;
                     win_info.parent_window = hwnd;
                     win_info.window_name = title_str.raw;
+                    win_info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
                     win_info.bounds = CefRect {
-                        x: 0,
-                        y: top_offset_px,
-                        width: width_px.max(320),
-                        height: (height_px - top_offset_px).max(200),
+                        x: x_px,
+                        y: y_px,
+                        width: width_px.max(200),
+                        height: height_px.max(160),
                     };
 
                     let browser_settings = CefBrowserSettings::default();
-                    unsafe {
+                    let client_ptr = KestrelClient::new_raw(tab_id.to_string());
+                    let created = unsafe {
                         create_fn(
                             &win_info,
-                            std::ptr::null_mut(),
+                            client_ptr,
                             &url_str.raw,
                             &browser_settings,
                             std::ptr::null_mut(),
                             std::ptr::null_mut(),
-                        );
+                        )
+                    };
+                    if created == 0 {
+                        tracing::error!(tab_id = tab_id, url = url, "cef_browser_host_create_browser returned 0");
+                        if let Ok(mut pending) = self.pending_tabs.lock() {
+                            pending.remove(tab_id);
+                        }
                     }
                 }
             }
         }
     }
 
-    /// Shows, hides, and resizes native CEF child HWNDs so Start Page and Slint drawers
-    /// are never covered by the native Chromium viewport.
-    pub fn sync_viewport(
-        &self,
-        hwnd: isize,
-        visible: bool,
-        top_offset_px: i32,
-        width_px: i32,
-        height_px: i32,
-    ) {
-        if let Ok(mut guard) = self.parent_hwnd.write() {
-            *guard = Some(hwnd);
+    pub fn close_tab_browser(&self, tab_id: &str) {
+        if let Ok(mut pending) = self.pending_tabs.lock() {
+            pending.remove(tab_id);
         }
+        let removed_hwnd = self
+            .tab_hwnds
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(tab_id));
+        if let Some(ch) = removed_hwnd {
+            position_child_hwnd(ch, false, 0, 0, 200, 160, None);
+        }
+        let bptr = shared_state()
+            .lock()
+            .ok()
+            .and_then(|mut s| s.tabs.remove(tab_id).map(|e| e.browser_ptr));
+        if let Some(ptr) = bptr {
+            if let Ok(mut s) = shared_state().lock() {
+                s.browser_to_tab.remove(&ptr);
+            }
+            let browser = ptr as *mut CefBrowser;
+            if !browser.is_null() {
+                unsafe {
+                    if let Some(get_host) = (*browser).get_host {
+                        let host = get_host(browser);
+                        if !host.is_null() {
+                            if let Some(close_fn) = (*host).close_browser {
+                                close_fn(host, 1);
+                            }
+                            if let Some(rel) = (*host).base.release {
+                                rel(&mut (*host).base);
+                            }
+                        }
+                    }
+                    if let Some(rel) = (*browser).base.release {
+                        rel(&mut (*browser).base);
+                    }
+                }
+            }
+        }
+    }
 
-        let initialized = self.cef_initialized.read().map(|v| *v).unwrap_or(false);
-        if !initialized {
+    pub fn has_tab_browser(&self, tab_id: &str) -> bool {
+        if let Ok(shared) = shared_state().lock() {
+            if shared.tabs.contains_key(tab_id) {
+                return true;
+            }
+        }
+        self.tab_hwnds
+            .lock()
+            .map(|m| m.contains_key(tab_id))
+            .unwrap_or(false)
+    }
+
+    /// Shows & resizes active main + optional split-pane Chromium child HWNDs with popup region cutouts.
+    pub fn sync_viewports(&self, layout: &ViewportLayout) {
+        if let Ok(mut guard) = self.parent_hwnd.write() {
+            *guard = Some(layout.hwnd);
+        }
+        ensure_parent_clip_children(layout.hwnd);
+
+        if !self.is_cef_ready() {
             return;
         }
 
-        #[cfg(target_os = "windows")]
-        unsafe {
-            let params = ViewportSyncParams {
-                visible,
-                x: 0,
-                y: top_offset_px,
-                width: width_px.max(200),
-                height: (height_px - top_offset_px).max(160),
-            };
-            let parent = hwnd as windows_sys::Win32::Foundation::HWND;
-            let lparam = &params as *const ViewportSyncParams as windows_sys::Win32::Foundation::LPARAM;
-            windows_sys::Win32::UI::WindowsAndMessaging::EnumChildWindows(
-                parent,
-                Some(sync_cef_child_proc),
-                lparam,
-            );
+        // Sync real child HWNDs captured in `on_after_created` first.
+        if let Ok(shared) = shared_state().lock() {
+            if let Ok(mut map) = self.tab_hwnds.lock() {
+                for (tid, entry) in shared.tabs.iter() {
+                    if let Some(ch) = entry.child_hwnd {
+                        map.insert(tid.clone(), ch);
+                    }
+                }
+            }
         }
 
-        #[cfg(not(target_os = "windows"))]
-        let _ = (visible, top_offset_px, width_px, height_px);
+        // Prune any destroyed HWNDs from Win32 child enumeration.
+        let children = enumerate_cef_children(layout.hwnd);
+        let children_set: HashSet<isize> = children.iter().copied().collect();
+
+        if let Ok(mut map) = self.tab_hwnds.lock() {
+            map.retain(|_, h| children_set.contains(h));
+            let (mx, my, mw, mh) = layout.main_rect;
+            let (sx, sy, sw, sh) = layout.split_rect;
+            for (tid, child_hwnd) in map.iter() {
+                if tid == "__split_pane__" {
+                    position_child_hwnd(
+                        *child_hwnd,
+                        layout.split_visible,
+                        sx,
+                        sy,
+                        sw,
+                        sh,
+                        layout.popup_cutout,
+                    );
+                } else if tid == &layout.active_tab_id && layout.main_visible {
+                    position_child_hwnd(
+                        *child_hwnd,
+                        true,
+                        mx,
+                        my,
+                        mw,
+                        mh,
+                        layout.popup_cutout,
+                    );
+                } else {
+                    position_child_hwnd(*child_hwnd, false, mx, my, mw, mh, None);
+                }
+            }
+        }
     }
 }
 
@@ -337,7 +1393,11 @@ impl BrowserModule for BrowserEngineModule {
             id: "chromium.engine",
             name: "Chromium / CEF Engine Host",
             version: APP_VERSION,
-            dependencies: &["core.command_bus", "chromium.extension_host", "browser.tab_manager"],
+            dependencies: &[
+                "core.command_bus",
+                "chromium.extension_host",
+                "browser.tab_manager",
+            ],
             phase: ModulePhase::Initialized,
         }
     }
@@ -347,13 +1407,28 @@ impl BrowserModule for BrowserEngineModule {
     }
 
     fn on_shutdown(&self) -> Result<(), String> {
-        let initialized = self.cef_initialized.read().map(|v| *v).unwrap_or(false);
-        if initialized {
+        let tab_ids: Vec<String> = shared_state()
+            .lock()
+            .map(|s| s.tabs.keys().cloned().collect())
+            .unwrap_or_default();
+        for tid in tab_ids {
+            self.close_tab_browser(&tid);
+        }
+        if self.is_cef_ready() {
             if let Ok(guard) = self.cef_api.lock() {
                 if let Some(api) = guard.as_ref() {
                     if let Some(shutdown_fn) = api.shutdown {
                         unsafe { shutdown_fn() };
                     }
+                }
+            }
+        }
+        if let Ok(mut ap) = self.app_ptr.lock() {
+            let ptr = *ap as *mut KestrelApp;
+            *ap = 0;
+            if !ptr.is_null() {
+                unsafe {
+                    app_release(&mut (*ptr).raw.base);
                 }
             }
         }

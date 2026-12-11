@@ -1,9 +1,9 @@
 //! Dynamic C-ABI bindings to Chromium Embedded Framework (`libcef.dll`) on Windows.
-//! Resolves CEF symbols at runtime via `LoadLibraryW` + `GetProcAddress` so the Rust
-//! binary compiles cleanly without external C++/LLVM build toolchains.
+//! Matches CEF branch 6778 (Chromium 131) C structs and ref-counted handlers byte-for-byte.
 
 use std::ffi::c_void;
-use std::os::raw::c_int;
+use std::os::raw::{c_char, c_int};
+use std::path::PathBuf;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -15,6 +15,7 @@ pub struct CefRect {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct CefStringUtf16 {
     pub str_ptr: *mut u16,
     pub length: usize,
@@ -53,11 +54,25 @@ impl OwnedCefString {
     }
 }
 
+pub unsafe fn cef_string_to_rust(s: *const CefStringUtf16) -> String {
+    if s.is_null() {
+        return String::new();
+    }
+    let val = &*s;
+    if val.str_ptr.is_null() || val.length == 0 {
+        return String::new();
+    }
+    let slice = std::slice::from_raw_parts(val.str_ptr, val.length);
+    String::from_utf16_lossy(slice)
+}
+
 #[repr(C)]
 pub struct CefMainArgs {
     pub instance: *mut c_void,
 }
 
+/// Exact `_cef_settings_t` layout for CEF 131 (branch 6778) on Windows.
+/// Note: `disable_signal_handlers` is POSIX-only in CEF 131 and omitted on Windows.
 #[repr(C)]
 pub struct CefSettings {
     pub size: usize,
@@ -89,21 +104,22 @@ pub struct CefSettings {
     pub cookieable_schemes_exclude_defaults: c_int,
     pub chrome_policy_id: CefStringUtf16,
     pub chrome_app_icon_id: c_int,
+    #[cfg(unix)]
     pub disable_signal_handlers: c_int,
 }
 
 impl Default for CefSettings {
     fn default() -> Self {
-        // Zero-initialized with exact struct size for CEF C-API compatibility.
         let mut s: Self = unsafe { std::mem::zeroed() };
         s.size = std::mem::size_of::<Self>();
         s
     }
 }
 
+/// Exact `_cef_window_info_t` layout for CEF 131 (branch 6778) on Windows.
+/// IMPORTANT: `_cef_window_info_t` has NO `size` field in CEF!
 #[repr(C)]
 pub struct CefWindowInfo {
-    pub size: usize,
     pub ex_style: u32,
     pub window_name: CefStringUtf16,
     pub style: u32,
@@ -119,9 +135,7 @@ pub struct CefWindowInfo {
 
 impl Default for CefWindowInfo {
     fn default() -> Self {
-        let mut w: Self = unsafe { std::mem::zeroed() };
-        w.size = std::mem::size_of::<Self>();
-        w
+        unsafe { std::mem::zeroed() }
     }
 }
 
@@ -165,18 +179,231 @@ impl Default for CefBrowserSettings {
     }
 }
 
+#[repr(C)]
+pub struct CefBaseRefCounted {
+    pub size: usize,
+    pub add_ref: Option<unsafe extern "system" fn(self_: *mut CefBaseRefCounted)>,
+    pub release: Option<unsafe extern "system" fn(self_: *mut CefBaseRefCounted) -> c_int>,
+    pub has_one_ref: Option<unsafe extern "system" fn(self_: *mut CefBaseRefCounted) -> c_int>,
+    pub has_at_least_one_ref:
+        Option<unsafe extern "system" fn(self_: *mut CefBaseRefCounted) -> c_int>,
+}
+
+#[repr(C)]
+pub struct CefCommandLine {
+    pub base: CefBaseRefCounted,
+    pub is_valid: *const c_void,
+    pub is_read_only: *const c_void,
+    pub copy: *const c_void,
+    pub init_from_argv: *const c_void,
+    pub init_from_string: *const c_void,
+    pub reset: *const c_void,
+    pub get_argv: *const c_void,
+    pub get_command_line_string: *const c_void,
+    pub get_program: *const c_void,
+    pub set_program: *const c_void,
+    pub has_switches: *const c_void,
+    pub has_switch: *const c_void,
+    pub get_switch_value: *const c_void,
+    pub get_switches: *const c_void,
+    pub append_switch:
+        Option<unsafe extern "system" fn(self_: *mut CefCommandLine, name: *const CefStringUtf16)>,
+    pub append_switch_with_value: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefCommandLine,
+            name: *const CefStringUtf16,
+            value: *const CefStringUtf16,
+        ),
+    >,
+    pub has_arguments: *const c_void,
+    pub get_arguments: *const c_void,
+    pub append_argument: *const c_void,
+    pub prepend_wrapper: *const c_void,
+}
+
+#[repr(C)]
+pub struct CefApp {
+    pub base: CefBaseRefCounted,
+    pub on_before_command_line_processing: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefApp,
+            process_type: *const CefStringUtf16,
+            command_line: *mut CefCommandLine,
+        ),
+    >,
+    pub on_register_custom_schemes: *const c_void,
+    pub get_resource_bundle_handler: *const c_void,
+    pub get_browser_process_handler: *const c_void,
+    pub get_render_process_handler: *const c_void,
+}
+
+#[repr(C)]
+pub struct CefFrame {
+    pub base: CefBaseRefCounted,
+    pub is_valid: Option<unsafe extern "system" fn(self_: *mut CefFrame) -> c_int>,
+    pub undo: *const c_void,
+    pub redo: *const c_void,
+    pub cut: *const c_void,
+    pub copy: *const c_void,
+    pub paste: *const c_void,
+    pub paste_and_match_style: *const c_void,
+    pub del: *const c_void,
+    pub select_all: *const c_void,
+    pub view_source: *const c_void,
+    pub get_source: *const c_void,
+    pub get_text: *const c_void,
+    pub load_request: *const c_void,
+    pub load_url:
+        Option<unsafe extern "system" fn(self_: *mut CefFrame, url: *const CefStringUtf16)>,
+    pub execute_java_script: *const c_void,
+    pub is_main: Option<unsafe extern "system" fn(self_: *mut CefFrame) -> c_int>,
+    pub is_focused: *const c_void,
+    pub get_name: *const c_void,
+    pub get_identifier: *const c_void,
+    pub get_parent: *const c_void,
+    pub get_url: *const c_void,
+    pub get_browser: *const c_void,
+    pub get_v8context: *const c_void,
+    pub visit_dom: *const c_void,
+    pub create_urlrequest: *const c_void,
+    pub send_process_message: *const c_void,
+}
+
+#[repr(C)]
+pub struct CefBrowserHost {
+    pub base: CefBaseRefCounted,
+    pub get_browser: *const c_void,
+    pub close_browser:
+        Option<unsafe extern "system" fn(self_: *mut CefBrowserHost, force_close: c_int)>,
+    pub try_close_browser: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost) -> c_int>,
+    pub is_ready_to_be_closed:
+        Option<unsafe extern "system" fn(self_: *mut CefBrowserHost) -> c_int>,
+    pub set_focus: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost, focus: c_int)>,
+    pub get_window_handle: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost) -> isize>,
+}
+
+#[repr(C)]
+pub struct CefBrowser {
+    pub base: CefBaseRefCounted,
+    pub is_valid: Option<unsafe extern "system" fn(self_: *mut CefBrowser) -> c_int>,
+    pub get_host:
+        Option<unsafe extern "system" fn(self_: *mut CefBrowser) -> *mut CefBrowserHost>,
+    pub can_go_back: Option<unsafe extern "system" fn(self_: *mut CefBrowser) -> c_int>,
+    pub go_back: Option<unsafe extern "system" fn(self_: *mut CefBrowser)>,
+    pub can_go_forward: Option<unsafe extern "system" fn(self_: *mut CefBrowser) -> c_int>,
+    pub go_forward: Option<unsafe extern "system" fn(self_: *mut CefBrowser)>,
+    pub is_loading: Option<unsafe extern "system" fn(self_: *mut CefBrowser) -> c_int>,
+    pub reload: Option<unsafe extern "system" fn(self_: *mut CefBrowser)>,
+    pub reload_ignore_cache: Option<unsafe extern "system" fn(self_: *mut CefBrowser)>,
+    pub stop_load: Option<unsafe extern "system" fn(self_: *mut CefBrowser)>,
+    pub get_identifier: Option<unsafe extern "system" fn(self_: *mut CefBrowser) -> c_int>,
+    pub is_same: *const c_void,
+    pub is_popup: Option<unsafe extern "system" fn(self_: *mut CefBrowser) -> c_int>,
+    pub has_document: *const c_void,
+    pub get_main_frame:
+        Option<unsafe extern "system" fn(self_: *mut CefBrowser) -> *mut CefFrame>,
+}
+
+#[repr(C)]
+pub struct CefLifeSpanHandler {
+    pub base: CefBaseRefCounted,
+    pub on_before_popup: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefLifeSpanHandler,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            popup_id: c_int,
+            target_url: *const CefStringUtf16,
+            target_frame_name: *const CefStringUtf16,
+            target_disposition: c_int,
+            user_gesture: c_int,
+            popup_features: *const c_void,
+            window_info: *mut CefWindowInfo,
+            client: *mut *mut CefClient,
+            settings: *mut CefBrowserSettings,
+            extra_info: *mut *mut c_void,
+            no_javascript_access: *mut c_int,
+        ) -> c_int,
+    >,
+    pub on_before_popup_aborted: *const c_void,
+    pub on_before_dev_tools_popup: *const c_void,
+    pub on_after_created:
+        Option<unsafe extern "system" fn(self_: *mut CefLifeSpanHandler, browser: *mut CefBrowser)>,
+    pub do_close: Option<
+        unsafe extern "system" fn(self_: *mut CefLifeSpanHandler, browser: *mut CefBrowser) -> c_int,
+    >,
+    pub on_before_close:
+        Option<unsafe extern "system" fn(self_: *mut CefLifeSpanHandler, browser: *mut CefBrowser)>,
+}
+
+#[repr(C)]
+pub struct CefDisplayHandler {
+    pub base: CefBaseRefCounted,
+    pub on_address_change: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDisplayHandler,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            url: *const CefStringUtf16,
+        ),
+    >,
+    pub on_title_change: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDisplayHandler,
+            browser: *mut CefBrowser,
+            title: *const CefStringUtf16,
+        ),
+    >,
+    pub on_favicon_urlchange: *const c_void,
+    pub on_fullscreen_mode_change: *const c_void,
+    pub on_tooltip: *const c_void,
+    pub on_status_message: *const c_void,
+    pub on_console_message: *const c_void,
+    pub on_auto_resize: *const c_void,
+    pub on_loading_progress_change: *const c_void,
+    pub on_cursor_change: *const c_void,
+    pub on_media_access_change: *const c_void,
+}
+
+#[repr(C)]
+pub struct CefClient {
+    pub base: CefBaseRefCounted,
+    pub get_audio_handler: *const c_void,
+    pub get_command_handler: *const c_void,
+    pub get_context_menu_handler: *const c_void,
+    pub get_dialog_handler: *const c_void,
+    pub get_display_handler:
+        Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefDisplayHandler>,
+    pub get_download_handler: *const c_void,
+    pub get_drag_handler: *const c_void,
+    pub get_find_handler: *const c_void,
+    pub get_focus_handler: *const c_void,
+    pub get_frame_handler: *const c_void,
+    pub get_permission_handler: *const c_void,
+    pub get_jsdialog_handler: *const c_void,
+    pub get_keyboard_handler: *const c_void,
+    pub get_life_span_handler:
+        Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefLifeSpanHandler>,
+    pub get_load_handler: *const c_void,
+    pub get_print_handler: *const c_void,
+    pub get_render_handler: *const c_void,
+    pub get_request_handler: *const c_void,
+    pub on_process_message_received: *const c_void,
+}
+
+pub type FnCefApiHash = unsafe extern "C" fn(entry: c_int) -> *const c_char;
 pub type FnCefVersionInfo = unsafe extern "C" fn(entry: c_int) -> c_int;
 pub type FnCefExecuteProcess =
-    unsafe extern "C" fn(args: *const CefMainArgs, application: *mut c_void, sandbox: *mut c_void) -> c_int;
+    unsafe extern "C" fn(args: *const CefMainArgs, application: *mut CefApp, sandbox: *mut c_void) -> c_int;
 pub type FnCefInitialize = unsafe extern "C" fn(
     args: *const CefMainArgs,
     settings: *const CefSettings,
-    application: *mut c_void,
+    application: *mut CefApp,
     sandbox: *mut c_void,
 ) -> c_int;
 pub type FnCefCreateBrowser = unsafe extern "C" fn(
     window_info: *const CefWindowInfo,
-    client: *mut c_void,
+    client: *mut CefClient,
     url: *const CefStringUtf16,
     settings: *const CefBrowserSettings,
     extra_info: *mut c_void,
@@ -189,6 +416,9 @@ pub type FnCefShutdown = unsafe extern "C" fn();
 pub struct LoadedCefApi {
     #[cfg(target_os = "windows")]
     module: *mut c_void,
+    #[cfg(target_os = "windows")]
+    chrome_elf: *mut c_void,
+    pub api_hash: Option<FnCefApiHash>,
     pub version_info: Option<FnCefVersionInfo>,
     pub execute_process: Option<FnCefExecuteProcess>,
     pub initialize: Option<FnCefInitialize>,
@@ -202,14 +432,65 @@ unsafe impl Send for LoadedCefApi {}
 unsafe impl Sync for LoadedCefApi {}
 
 impl LoadedCefApi {
+    pub fn exe_dir() -> Option<PathBuf> {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    }
+
     #[cfg(target_os = "windows")]
     pub fn load() -> Option<Self> {
-        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::LibraryLoader::{
+            GetProcAddress, LoadLibraryExW, LoadLibraryW, LOAD_WITH_ALTERED_SEARCH_PATH,
+        };
 
-        let wide: Vec<u16> = "libcef.dll\0".encode_utf16().collect();
+        let exe_dir = Self::exe_dir();
         unsafe {
-            let module = LoadLibraryW(wide.as_ptr());
+            // Preload chrome_elf.dll from exe directory if present so SignalChromeElf succeeds
+            // regardless of process working directory.
+            let chrome_elf = if let Some(ref dir) = exe_dir {
+                let elf_path = dir.join("chrome_elf.dll");
+                if elf_path.exists() {
+                    let wide: Vec<u16> = elf_path
+                        .as_os_str()
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    LoadLibraryW(wide.as_ptr())
+                } else {
+                    std::ptr::null_mut()
+                }
+            } else {
+                std::ptr::null_mut()
+            };
+
+            let module = if let Some(ref dir) = exe_dir {
+                let cef_path = dir.join("libcef.dll");
+                if cef_path.exists() {
+                    let wide: Vec<u16> = cef_path
+                        .as_os_str()
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    LoadLibraryExW(
+                        wide.as_ptr(),
+                        std::ptr::null_mut(),
+                        LOAD_WITH_ALTERED_SEARCH_PATH,
+                    )
+                } else {
+                    let wide: Vec<u16> = "libcef.dll\0".encode_utf16().collect();
+                    LoadLibraryW(wide.as_ptr())
+                }
+            } else {
+                let wide: Vec<u16> = "libcef.dll\0".encode_utf16().collect();
+                LoadLibraryW(wide.as_ptr())
+            };
+
             if module.is_null() {
+                if !chrome_elf.is_null() {
+                    windows_sys::Win32::Foundation::FreeLibrary(chrome_elf);
+                }
                 return None;
             }
 
@@ -217,6 +498,8 @@ impl LoadedCefApi {
                 GetProcAddress(module, name.as_ptr()).map(|f| f as *const c_void)
             };
 
+            let api_hash = resolve(b"cef_api_hash\0")
+                .map(|p| std::mem::transmute::<*const c_void, FnCefApiHash>(p));
             let version_info = resolve(b"cef_version_info\0")
                 .map(|p| std::mem::transmute::<*const c_void, FnCefVersionInfo>(p));
             let execute_process = resolve(b"cef_execute_process\0")
@@ -232,6 +515,8 @@ impl LoadedCefApi {
 
             Some(Self {
                 module,
+                chrome_elf,
+                api_hash,
                 version_info,
                 execute_process,
                 initialize,
@@ -249,16 +534,27 @@ impl LoadedCefApi {
 
     pub fn chromium_major_version(&self) -> Option<i32> {
         let f = self.version_info?;
-        Some(unsafe { f(4) })
+        let major = unsafe { f(4) };
+        if major == 131 {
+            if let Some(hash_fn) = self.api_hash {
+                unsafe {
+                    let _ = hash_fn(0);
+                }
+            }
+        }
+        Some(major)
     }
 }
 
 impl Drop for LoadedCefApi {
     fn drop(&mut self) {
         #[cfg(target_os = "windows")]
-        if !self.module.is_null() {
-            unsafe {
+        unsafe {
+            if !self.module.is_null() {
                 windows_sys::Win32::Foundation::FreeLibrary(self.module);
+            }
+            if !self.chrome_elf.is_null() {
+                windows_sys::Win32::Foundation::FreeLibrary(self.chrome_elf);
             }
         }
     }

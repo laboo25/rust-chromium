@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-browser"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.11"
 edition = "2021"
 authors = ["Kestrel Browser Contributors"]
 description = "Chromium-based desktop browser for Windows built with Rust, Slint UI, and Chromium Embedded Framework (CEF) with extension support."
@@ -20,6 +20,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
   "Win32_UI_WindowsAndMessaging",
   "Win32_System_LibraryLoader",
 ] }

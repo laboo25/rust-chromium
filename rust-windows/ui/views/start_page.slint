@@ -1,14 +1,15 @@
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../styles/theme.slint";
 import {
     SpeedDialItemData,
     SpeedDialTile,
     SearchEngineButton,
-    CompactActionButton
+    CompactActionButton,
+    OmniboxInput
 } from "../components/reusable.slint";
 
 export component StartPage inherits Rectangle {
-    in-out property <string> app-version: "v0.1.0-alpha.8";
+    in-out property <string> app-version: "v0.1.0-alpha.11";
     in-out property <string> active-profile-name: "Default";
     in-out property <int> active-extension-count: 0;
     in-out property <string> search-query: "";
@@ -135,18 +136,23 @@ export component StartPage inherits Rectangle {
                                     border-radius: Theme.radius-md;
                                     background: Theme.bg-input;
                                     border-width: 1px;
-                                    border-color: Theme.border-hairline;
+                                    border-color: search-box.has-focus ? Theme.accent-primary : Theme.border-hairline;
 
                                     HorizontalLayout {
-                                        padding-left: 12px;
-                                        padding-right: 12px;
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        padding-top: 4px;
+                                        padding-bottom: 4px;
 
-                                        search-input := LineEdit {
+                                        search-box := OmniboxInput {
                                             horizontal-stretch: 1;
+                                            height: 32px;
                                             text <=> root.search-query;
-                                            placeholder-text: "Search the web or enter URL...";
-                                            accepted(val) => {
+                                            placeholder: "Search the web or enter URL...";
+                                            font-size: 14px;
+                                            submitted(val) => {
                                                 root.search-submitted(val, root.selected-engine);
+                                                root.search-query = "";
                                             }
                                         }
                                     }
@@ -159,6 +165,7 @@ export component StartPage inherits Rectangle {
                                     primary: true;
                                     clicked => {
                                         root.search-submitted(root.search-query, root.selected-engine);
+                                        root.search-query = "";
                                     }
                                 }
                             }

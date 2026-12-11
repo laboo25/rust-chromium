@@ -80,6 +80,95 @@ export component SvgIconButton inherits Rectangle {
     }
 }
 
+export component VectorIcon inherits Rectangle {
+    in property <string> icon-commands;
+    in property <color> icon-color: Theme.text-secondary;
+    in property <length> icon-size: 14px;
+    in property <length> stroke-width: 2px;
+
+    width: 20px;
+    height: 20px;
+    background: transparent;
+
+    Path {
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon-commands;
+        stroke: root.icon-color;
+        stroke-width: root.stroke-width;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+    }
+}
+
+export component OmniboxInput inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder: "Search or enter URL...";
+    in property <length> font-size: 13px;
+    in property <bool> has-border: false;
+    out property <bool> has-focus: input.has-focus;
+    callback submitted(string);
+    callback escaped();
+
+    public function focus-input() {
+        input.focus();
+        input.select-all();
+    }
+
+    height: 32px;
+    clip: true;
+    border-radius: Theme.radius-sm;
+    background: transparent;
+    border-width: has-border ? 1px : 0px;
+    border-color: input.has-focus ? Theme.accent-primary : Theme.border-hairline;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: text;
+        clicked => { input.focus(); }
+    }
+
+    if root.text == "" : Text {
+        x: 4px;
+        width: parent.width - 8px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.text-muted;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: 4px;
+        width: parent.width - 8px;
+        height: parent.height;
+        text <=> root.text;
+        single-line: true;
+        font-size: root.font-size;
+        color: Theme.text-primary;
+        selection-background-color: Theme.accent-subtle;
+        selection-foreground-color: Theme.text-primary;
+        vertical-alignment: center;
+        accepted => { root.submitted(self.text); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                root.escaped();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+}
+
 export component CompactActionButton inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
@@ -159,26 +248,39 @@ export component BrowserTabItem inherits Rectangle {
     in property <TabItemData> tab;
     callback select-tab(string);
     callback close-tab(string);
+    callback middle-clicked(string);
+    callback pin-toggled(string);
 
-    min-width: tab.pinned ? 44px : 136px;
-    max-width: tab.pinned ? 52px : 204px;
+    min-width: tab.pinned ? 46px : 116px;
+    preferred-width: tab.pinned ? 48px : 156px;
+    max-width: tab.pinned ? 56px : 186px;
     height: 30px;
     border-radius: Theme.radius-sm;
     background: tab.active ? Theme.bg-surface : (touch.has-hover ? Theme.bg-surface-hover : transparent);
     border-width: tab.active ? 1px : 0px;
-    border-color: Theme.border-hairline;
+    border-color: tab.active ? Theme.border-hairline : transparent;
     animate background { duration: 110ms; }
 
     touch := TouchArea {
         width: 100%;
         height: 100%;
         mouse-cursor: pointer;
-        clicked => { root.select-tab(tab.id); }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                if (ev.button == PointerEventButton.left) {
+                    root.select-tab(tab.id);
+                } else if (ev.button == PointerEventButton.middle) {
+                    root.middle-clicked(tab.id);
+                } else if (ev.button == PointerEventButton.right) {
+                    root.pin-toggled(tab.id);
+                }
+            }
+        }
     }
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 6px;
+        padding-left: tab.pinned ? 8px : 10px;
+        padding-right: tab.pinned ? 8px : 6px;
         spacing: 6px;
         alignment: space-between;
 
@@ -234,6 +336,15 @@ export component BrowserTabItem inherits Rectangle {
             }
         }
     }
+
+    if tab.active : Rectangle {
+        x: 8px;
+        y: parent.height - 2px;
+        width: parent.width - 16px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.accent-primary;
+    }
 }
 
 export component DrawerHeader inherits HorizontalLayout {
@@ -257,6 +368,23 @@ export component DrawerHeader inherits HorizontalLayout {
         icon-commands: "M 6 6 L 18 18 M 18 6 L 6 18";
         clicked => { root.close-requested(); }
     }
+}
+
+export component PopupCard inherits Rectangle {
+    border-radius: Theme.radius-lg;
+    background: Theme.bg-popover;
+    border-width: 1px;
+    border-color: Theme.border-hairline;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: Theme.dark-mode ? #00000088 : #0F172A24;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+    }
+
+    @children
 }
 
 export component ExtensionRow inherits Rectangle {
