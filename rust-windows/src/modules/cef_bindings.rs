@@ -256,7 +256,7 @@ impl Drop for LoadedCefApi {
         #[cfg(target_os = "windows")]
         if !self.module.is_null() {
             unsafe {
-                windows_sys::Win32::System::LibraryLoader::FreeLibrary(self.module);
+                windows_sys::Win32::Foundation::FreeLibrary(self.module);
             }
         }
     }

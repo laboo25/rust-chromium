@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-browser"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 edition = "2021"
 authors = ["Kestrel Browser Contributors"]
 description = "Chromium-based desktop browser for Windows built with Rust, Slint UI, and Chromium Embedded Framework (CEF) with extension support."
@@ -12,8 +12,6 @@ slint = { version = "1.9", features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tokio = { version = "1.42", features = ["rt-multi-thread", "macros", "sync", "fs"] }
-url = "2.5"
 uuid = { version = "1.11", features = ["v4"] }
 dirs = "5.0"
 tracing = "0.1"

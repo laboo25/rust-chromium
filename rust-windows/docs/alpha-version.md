@@ -1,4 +1,4 @@
-# Kestrel Browser — Alpha Version Roadmap (`v0.1.0-alpha.4`)
+# Kestrel Browser — Alpha Version Roadmap (`v0.1.0-alpha.5`)
 
 Main Desktop Project: `rust-windows/` (Rust + Slint UI + Chromium Embedded Framework / CEF).
 React Simulator: `src/` (Interactive preview & architecture simulator only).
@@ -8,7 +8,7 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 ### Phase 1: Core Registry & Module Architecture
 - Central `ModuleRegistry` (`rust-windows/src/registry/mod.rs`) with dependency ordering and lifecycle hooks (`on_init`, `on_shutdown`).
 - Decoupled `CommandBusModule` for browser actions (`NewTab`, `Navigate`, `ToggleBookmark`, `TriggerExtensionAction`).
-- Version single source of truth via `rust-windows/VERSION` (`0.1.0-alpha.4`) injected at compile time via `build.rs`.
+- Version single source of truth via `rust-windows/VERSION` (`0.1.0-alpha.5`) injected at compile time via `build.rs`.
 
 ### Phase 2: Slint Global Styling & Reusable Window Chrome
 - Global design tokens in `rust-windows/ui/styles/theme.slint` (Light & Dark modes, surface contrast, spacing, radii).
@@ -26,7 +26,7 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 
 ### Phase 5: Automated Windows Build & GitHub Release Pipeline
 - Free GitHub Actions workflow (`.github/workflows/release-rust-windows.yml`) targeting `windows-latest`.
-- Version-tagged portable build artifact (`kestrel-browser-windows-x64-v0.1.0-alpha.4.zip`) automatically published to GitHub Releases upon successful build.
+- Version-tagged portable build artifact (`kestrel-browser-windows-x64-v0.1.0-alpha.5.zip`) automatically published to GitHub Releases upon successful build.
 
 ---
 
