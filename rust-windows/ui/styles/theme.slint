@@ -1,0 +1,39 @@
+// Global styling tokens for Kestrel Browser (Slint UI)
+
+export global Theme {
+    in-out property <bool> dark-mode: false;
+
+    out property <color> bg-canvas: dark-mode ? #0B0F17 : #F5F7FA;
+    out property <color> bg-chrome: dark-mode ? #101622 : #E6ECF4;
+    out property <color> bg-tab-island: dark-mode ? #172030 : #DCE4EF;
+    out property <color> bg-surface: dark-mode ? #1A2233 : #FFFFFF;
+    out property <color> bg-card: dark-mode ? #151D2C : #FFFFFF;
+    out property <color> bg-input: dark-mode ? #111827 : #FFFFFF;
+    out property <color> bg-surface-hover: dark-mode ? #242E44 : #EFF3F8;
+    out property <color> bg-popover: dark-mode ? #182132 : #FFFFFF;
+    out property <color> border-hairline: dark-mode ? #28344C : #D2DCE8;
+
+    out property <color> text-primary: dark-mode ? #F1F5F9 : #0F172A;
+    out property <color> text-secondary: dark-mode ? #94A3B8 : #475569;
+    out property <color> text-muted: dark-mode ? #64748B : #64748B;
+
+    out property <color> accent-primary: #2563EB;
+    out property <color> accent-hover: #1D4ED8;
+    out property <color> accent-subtle: dark-mode ? #1E3A8A : #DBEAFE;
+
+    out property <color> status-success: #16A34A;
+    out property <color> status-warning: #D97706;
+    out property <color> status-danger: #DC2626;
+    out property <color> window-close-hover: #E11D48;
+
+    out property <length> top-bar-height: 46px;
+    out property <length> nav-bar-height: 48px;
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 12px;
+    out property <length> radius-island: 10px;
+    out property <length> spacing-xs: 4px;
+    out property <length> spacing-sm: 8px;
+    out property <length> spacing-md: 12px;
+    out property <length> spacing-lg: 16px;
+}

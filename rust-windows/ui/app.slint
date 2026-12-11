@@ -1,0 +1,452 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "styles/theme.slint";
+import { StartPage } from "views/start_page.slint";
+import {
+    TabItemData,
+    ExtensionItemData,
+    DownloadItemData,
+    UserProfileData,
+    SpeedDialItemData,
+    IconButton,
+    OptionActionButton,
+    WindowControlButton,
+    BrowserTabItem,
+    ExtensionRow,
+    MenuRowButton
+} from "components/reusable.slint";
+
+export { TabItemData, ExtensionItemData, DownloadItemData, UserProfileData, SpeedDialItemData }
+
+export component AppWindow inherits Window {
+    no-frame: true;
+    title: "Kestrel Browser (" + root.app-version + ")";
+    preferred-width: 1320px;
+    preferred-height: 840px;
+    min-width: 940px;
+    min-height: 620px;
+    background: Theme.bg-canvas;
+
+    in-out property <string> app-version: "v0.1.0-alpha.4";
+    in-out property <[TabItemData]> tabs: [];
+    in-out property <[ExtensionItemData]> extensions: [];
+    in-out property <[DownloadItemData]> downloads: [];
+    in-out property <[UserProfileData]> profiles: [];
+    in-out property <[SpeedDialItemData]> speed-dials: [];
+    in-out property <[SpeedDialItemData]> bookmark-dials: [];
+    in-out property <int> active-extension-count: 0;
+    in-out property <string> current-url: "kestrel://start";
+    in-out property <string> current-title: "Kestrel Start";
+    in-out property <string> active-profile-name: "Default";
+    in-out property <bool> can-go-back: false;
+    in-out property <bool> can-go-forward: false;
+    in-out property <bool> is-bookmarked: false;
+    in-out property <bool> is-maximized: false;
+    in-out property <bool> split-tabs-enabled: false;
+    // Active right panel: "", "extensions", "downloads", "users", "menu"
+    in-out property <string> active-panel: "";
+
+    callback navigate-requested(string);
+    callback start-search-requested(string, string);
+    callback go-back-requested();
+    callback go-forward-requested();
+    callback go-home-requested();
+    callback new-tab-requested();
+    callback select-tab-requested(string);
+    callback close-tab-requested(string);
+    callback toggle-bookmark-requested();
+    callback toggle-extension-requested(string, bool);
+    callback toggle-split-tabs-requested();
+    callback select-profile-requested(string);
+
+    callback start-window-drag();
+    callback minimize-window-requested();
+    callback maximize-window-requested();
+    callback close-window-requested();
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // 1. TOP BAR: Tab Island + Draggable Title Space + Window Control Bar
+        Rectangle {
+            height: Theme.top-bar-height;
+            background: Theme.bg-chrome;
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 6px;
+                padding-top: 6px;
+                padding-bottom: 4px;
+                spacing: 8px;
+
+                // Tab Island
+                Rectangle {
+                    border-radius: Theme.radius-island;
+                    background: Theme.bg-tab-island;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        padding-top: 3px;
+                        padding-bottom: 3px;
+                        spacing: 4px;
+                        alignment: start;
+
+                        for tab in root.tabs : BrowserTabItem {
+                            tab: tab;
+                            select-tab(id) => { root.select-tab-requested(id); }
+                            close-tab(id) => { root.close-tab-requested(id); }
+                        }
+
+                        IconButton {
+                            label: "+";
+                            clicked => { root.new-tab-requested(); }
+                        }
+                    }
+                }
+
+                // Draggable Window Space
+                Rectangle {
+                    horizontal-stretch: 1;
+
+                    TouchArea {
+                        pointer-event(ev) => {
+                            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                root.start-window-drag();
+                            }
+                        }
+                        double-clicked => { root.maximize-window-requested(); }
+                    }
+                }
+
+                // Window Control Bar (Minimize, Maximize/Restore, Close)
+                HorizontalLayout {
+                    spacing: 2px;
+                    alignment: end;
+
+                    WindowControlButton {
+                        symbol: "─";
+                        clicked => { root.minimize-window-requested(); }
+                    }
+
+                    WindowControlButton {
+                        symbol: root.is-maximized ? "❐" : "□";
+                        clicked => { root.maximize-window-requested(); }
+                    }
+
+                    WindowControlButton {
+                        symbol: "✕";
+                        is-close: true;
+                        clicked => { root.close-window-requested(); }
+                    }
+                }
+            }
+        }
+
+        // 2. IMMEDIATE BELOW BAR: Navigation + URL Bar + Options Panel + Users + 3-Dot
+        Rectangle {
+            height: Theme.nav-bar-height;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: Theme.border-hairline;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+
+                // Navigation (Prev, Next, Home, Refresh)
+                HorizontalLayout {
+                    spacing: 2px;
+
+                    IconButton {
+                        label: "←";
+                        enabled: root.can-go-back;
+                        clicked => { root.go-back-requested(); }
+                    }
+
+                    IconButton {
+                        label: "→";
+                        enabled: root.can-go-forward;
+                        clicked => { root.go-forward-requested(); }
+                    }
+
+                    IconButton {
+                        label: "⌂";
+                        clicked => { root.go-home-requested(); }
+                    }
+
+                    IconButton {
+                        label: "↻";
+                        clicked => { root.navigate-requested(root.current-url); }
+                    }
+                }
+
+                // URL Bar (Omnibox + Bookmark Star)
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-canvas;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 6px;
+                        spacing: 6px;
+
+                        address-input := LineEdit {
+                            horizontal-stretch: 1;
+                            text <=> root.current-url;
+                            placeholder-text: "Search or enter URL...";
+                            accepted(val) => { root.navigate-requested(val); }
+                        }
+
+                        IconButton {
+                            label: root.is-bookmarked ? "★" : "☆";
+                            active: root.is-bookmarked;
+                            clicked => { root.toggle-bookmark-requested(); }
+                        }
+                    }
+                }
+
+                // Options Panel (Extension, Download, Split Tabs)
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-canvas;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+
+                        OptionActionButton {
+                            label: "EXT";
+                            active: root.active-panel == "extensions";
+                            clicked => {
+                                root.active-panel = root.active-panel == "extensions" ? "" : "extensions";
+                            }
+                        }
+
+                        OptionActionButton {
+                            label: "DL";
+                            active: root.active-panel == "downloads";
+                            clicked => {
+                                root.active-panel = root.active-panel == "downloads" ? "" : "downloads";
+                            }
+                        }
+
+                        OptionActionButton {
+                            label: "SPLIT";
+                            active: root.split-tabs-enabled;
+                            clicked => { root.toggle-split-tabs-requested(); }
+                        }
+                    }
+                }
+
+                // Users & 3-Dot Buttons
+                HorizontalLayout {
+                    spacing: 4px;
+
+                    OptionActionButton {
+                        label: root.active-profile-name;
+                        active: root.active-panel == "users";
+                        clicked => {
+                            root.active-panel = root.active-panel == "users" ? "" : "users";
+                        }
+                    }
+
+                    IconButton {
+                        label: "⋮";
+                        active: root.active-panel == "menu";
+                        clicked => {
+                            root.active-panel = root.active-panel == "menu" ? "" : "menu";
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. MAIN WORKSPACE: Chromium Viewport (with Split Tabs support) + Active Drawer Panel
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
+
+            // Primary Viewport: Start Page on kestrel://start, Chromium/CEF surface for web URLs
+            Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.bg-canvas;
+
+                if root.current-url == "kestrel://start" : StartPage {
+                    width: 100%;
+                    height: 100%;
+                    app-version: root.app-version;
+                    active-profile-name: root.active-profile-name;
+                    active-extension-count: root.active-extension-count;
+                    speed-dials: root.speed-dials;
+                    bookmark-dials: root.bookmark-dials;
+                    search-submitted(q, engine) => { root.start-search-requested(q, engine); }
+                    open-url-requested(url) => { root.navigate-requested(url); }
+                    open-extensions-requested => { root.active-panel = "extensions"; }
+                    toggle-theme-requested => { Theme.dark-mode = !Theme.dark-mode; }
+                }
+
+                if root.current-url != "kestrel://start" : VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+
+                    Text {
+                        text: root.current-title;
+                        color: Theme.text-primary;
+                        font-size: 18px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: "Chromium/CEF Viewport · " + root.current-url;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+
+            // Secondary Split Tab Pane (when SPLIT is active)
+            if root.split-tabs-enabled : Rectangle {
+                width: 2px;
+                background: Theme.border-hairline;
+            }
+
+            if root.split-tabs-enabled : Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.bg-canvas;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+
+                    Text {
+                        text: "Split Tab Viewport";
+                        color: Theme.text-primary;
+                        font-size: 16px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: "Secondary Chromium Pane · Active";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+
+            // Right Side Panel (Extensions / Downloads / Users / 3-Dot Menu)
+            if root.active-panel != "" : Rectangle {
+                width: 310px;
+                background: Theme.bg-chrome;
+                border-width: 1px;
+                border-color: Theme.border-hairline;
+
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    if root.active-panel == "extensions" : VerticalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "Extensions (Chromium MV3)";
+                            color: Theme.text-primary;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+                        for ext in root.extensions : ExtensionRow {
+                            ext: ext;
+                            toggled(id, en) => { root.toggle-extension-requested(id, en); }
+                        }
+                    }
+
+                    if root.active-panel == "downloads" : VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Downloads";
+                            color: Theme.text-primary;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+                        if root.downloads.length == 0 : Text {
+                            text: "No active downloads yet.";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                        }
+                        for item in root.downloads : MenuRowButton {
+                            title: item.filename;
+                            subtitle: item.size_label + " · " + item.status;
+                        }
+                    }
+
+                    if root.active-panel == "users" : VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Browser Profiles";
+                            color: Theme.text-primary;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+                        for prof in root.profiles : MenuRowButton {
+                            title: prof.name;
+                            subtitle: prof.role;
+                            active: prof.active;
+                            clicked => { root.select-profile-requested(prof.id); }
+                        }
+                    }
+
+                    if root.active-panel == "menu" : VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Kestrel Menu (" + root.app-version + ")";
+                            color: Theme.text-primary;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+                        MenuRowButton {
+                            title: "New Tab";
+                            clicked => {
+                                root.new-tab-requested();
+                                root.active-panel = "";
+                            }
+                        }
+                        MenuRowButton {
+                            title: root.split-tabs-enabled ? "Exit Split Tabs" : "Enable Split Tabs";
+                            clicked => {
+                                root.toggle-split-tabs-requested();
+                                root.active-panel = "";
+                            }
+                        }
+                        MenuRowButton {
+                            title: Theme.dark-mode ? "Switch to Light Theme" : "Switch to Dark Theme";
+                            clicked => {
+                                Theme.dark-mode = !Theme.dark-mode;
+                            }
+                        }
+                        MenuRowButton {
+                            title: "Extensions Manager";
+                            clicked => { root.active-panel = "extensions"; }
+                        }
+                        MenuRowButton {
+                            title: "Downloads";
+                            clicked => { root.active-panel = "downloads"; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,364 @@
+import { Theme } from "../styles/theme.slint";
+
+export struct TabItemData {
+    id: string,
+    title: string,
+    url: string,
+    active: bool,
+    pinned: bool,
+}
+
+export struct ExtensionItemData {
+    id: string,
+    name: string,
+    version: string,
+    enabled: bool,
+    manifest_version: int,
+}
+
+export struct DownloadItemData {
+    id: string,
+    filename: string,
+    size_label: string,
+    status: string,
+}
+
+export struct UserProfileData {
+    id: string,
+    name: string,
+    role: string,
+    active: bool,
+}
+
+export struct SpeedDialItemData {
+    id: string,
+    title: string,
+    domain: string,
+    url: string,
+    monogram: string,
+    accent: color,
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: 32px;
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    background: active ? Theme.accent-subtle : (touch.has-hover && enabled ? Theme.bg-surface-hover : transparent);
+
+    Text {
+        text: label;
+        color: enabled ? (active ? Theme.accent-primary : Theme.text-primary) : Theme.text-muted;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component OptionActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    min-width: 38px;
+    height: 30px;
+    border-radius: Theme.radius-sm;
+    background: active ? Theme.accent-primary : (touch.has-hover ? Theme.bg-surface-hover : transparent);
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+
+        Text {
+            text: label;
+            color: active ? #FFFFFF : Theme.text-primary;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component WindowControlButton inherits Rectangle {
+    in property <string> symbol;
+    in property <bool> is-close: false;
+    callback clicked();
+
+    width: 40px;
+    height: 34px;
+    border-radius: Theme.radius-sm;
+    background: touch.has-hover ? (is-close ? Theme.window-close-hover : Theme.bg-surface-hover) : transparent;
+
+    Text {
+        text: symbol;
+        color: (touch.has-hover && is-close) ? #FFFFFF : Theme.text-primary;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component BrowserTabItem inherits Rectangle {
+    in property <TabItemData> tab;
+    callback select-tab(string);
+    callback close-tab(string);
+
+    min-width: tab.pinned ? 40px : 136px;
+    max-width: tab.pinned ? 40px : 204px;
+    height: 30px;
+    border-radius: Theme.radius-sm;
+    background: tab.active ? Theme.bg-surface : (touch.has-hover ? Theme.bg-surface-hover : transparent);
+    border-width: tab.active ? 1px : 0px;
+    border-color: Theme.border-hairline;
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.select-tab(tab.id); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 6px;
+        alignment: space-between;
+
+        Text {
+            horizontal-stretch: 1;
+            text: tab.title;
+            color: tab.active ? Theme.text-primary : Theme.text-secondary;
+            font-size: 12px;
+            font-weight: tab.active ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if !tab.pinned : Rectangle {
+            width: 18px;
+            height: 18px;
+            border-radius: 4px;
+            background: close-touch.has-hover ? Theme.border-hairline : transparent;
+
+            Text {
+                text: "×";
+                color: Theme.text-secondary;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            close-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.close-tab(tab.id); }
+            }
+        }
+    }
+}
+
+export component ExtensionRow inherits Rectangle {
+    in property <ExtensionItemData> ext;
+    callback toggled(string, bool);
+
+    height: 52px;
+    border-radius: Theme.radius-md;
+    background: Theme.bg-surface;
+    border-width: 1px;
+    border-color: Theme.border-hairline;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        alignment: space-between;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: ext.name;
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+            }
+
+            Text {
+                text: "v" + ext.version + " · MV" + ext.manifest_version;
+                color: Theme.text-secondary;
+                font-size: 11px;
+            }
+        }
+
+        Rectangle {
+            width: 60px;
+            height: 26px;
+            border-radius: Theme.radius-sm;
+            background: ext.enabled ? Theme.accent-primary : Theme.bg-chrome;
+
+            Text {
+                text: ext.enabled ? "Active" : "Off";
+                color: ext.enabled ? #FFFFFF : Theme.text-secondary;
+                font-size: 11px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggled(ext.id, !ext.enabled); }
+            }
+        }
+    }
+}
+
+export component MenuRowButton inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <bool> active: false;
+    callback clicked();
+
+    height: subtitle == "" ? 36px : 46px;
+    border-radius: Theme.radius-sm;
+    background: active ? Theme.accent-subtle : (touch.has-hover ? Theme.bg-surface-hover : transparent);
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: space-between;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+
+            Text {
+                text: title;
+                color: active ? Theme.accent-primary : Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            if subtitle != "" : Text {
+                text: subtitle;
+                color: Theme.text-secondary;
+                font-size: 11px;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SearchEngineButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 28px;
+    border-radius: Theme.radius-sm;
+    background: active ? Theme.accent-primary : (touch.has-hover ? Theme.bg-surface-hover : transparent);
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+
+        Text {
+            text: label;
+            color: active ? #FFFFFF : Theme.text-secondary;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SpeedDialTile inherits Rectangle {
+    in property <SpeedDialItemData> item;
+    callback open-url(string);
+
+    height: 76px;
+    border-radius: Theme.radius-lg;
+    background: touch.has-hover ? Theme.bg-surface-hover : Theme.bg-card;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.accent-primary : Theme.border-hairline;
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open-url(item.url); }
+    }
+
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        alignment: start;
+
+        Rectangle {
+            width: 40px;
+            height: 40px;
+            border-radius: Theme.radius-md;
+            background: item.accent;
+
+            Text {
+                text: item.monogram;
+                color: #FFFFFF;
+                font-size: 15px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: item.title;
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+
+            Text {
+                text: item.domain;
+                color: Theme.text-secondary;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+}
+

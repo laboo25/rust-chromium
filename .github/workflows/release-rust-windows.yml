@@ -1,0 +1,104 @@
+name: Build and Release Kestrel Browser (Windows Alpha)
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "rust-windows/**"
+      - ".github/workflows/release-rust-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust-windows
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Read Project Version
+        id: meta
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+          echo "artifact=kestrel-browser-windows-x64-v$version" >> $env:GITHUB_OUTPUT
+
+      - name: Install Rust Toolchain (Free & Open Source)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo Dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust-windows/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-windows/Cargo.toml') }}
+
+      - name: Download Open-Source CEF Minimal Distribution
+        shell: pwsh
+        run: |
+          $cefVersion = "131.3.1%2Bgcb3160f%2Bchromium-131.0.6778.109"
+          $cefUrl = "https://cef-builds.spotifycdn.com/cef_binary_${cefVersion}_windows64_minimal.tar.bz2"
+          New-Item -ItemType Directory -Force -Path cef_dist | Out-Null
+          Write-Host "Fetching open-source CEF distribution: $cefUrl"
+          curl.exe -fL -s -o cef_dist/cef.tar.bz2 $cefUrl
+          if ($LASTEXITCODE -eq 0 -and (Test-Path cef_dist/cef.tar.bz2)) {
+            tar -xjf cef_dist/cef.tar.bz2 -C cef_dist --strip-components=1 2>$null
+            if ($LASTEXITCODE -ne 0 -and (Get-Command 7z -ErrorAction SilentlyContinue)) {
+              7z x cef_dist/cef.tar.bz2 -ocef_dist -y | Out-Null
+              $tarFile = Get-ChildItem cef_dist -Filter *.tar | Select-Object -First 1
+              if ($tarFile) {
+                tar -xf $tarFile.FullName -C cef_dist --strip-components=1
+              }
+            }
+          } else {
+            Write-Warning "CEF archive download skipped; proceeding with Rust + Slint binary build."
+          }
+
+      - name: Check & Build Rust + Slint Browser
+        run: |
+          cargo check --all-targets
+          cargo build --release
+
+      - name: Package Portable Release Archive
+        shell: pwsh
+        run: |
+          $outDir = "dist/${{ steps.meta.outputs.artifact }}"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          Copy-Item "target/release/kestrel-browser.exe" "$outDir/"
+          Copy-Item "VERSION" "$outDir/"
+          Copy-Item -Recurse "extensions" "$outDir/extensions"
+          Copy-Item "docs/alpha-version.md" "$outDir/"
+          if (Test-Path "cef_dist/Release") {
+            Copy-Item "cef_dist/Release/*" "$outDir/" -Recurse -Force
+          }
+          if (Test-Path "cef_dist/Resources") {
+            Copy-Item "cef_dist/Resources/*" "$outDir/" -Recurse -Force
+          }
+          Compress-Archive -Path "$outDir/*" -DestinationPath "${{ steps.meta.outputs.artifact }}.zip" -Force
+
+      - name: Automatic GitHub Release on Build Success
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: Kestrel Browser v${{ steps.meta.outputs.version }} (Windows x64)
+          body: |
+            Automated Windows build for Kestrel Browser (`rust-windows/`).
+            - Version: `v${{ steps.meta.outputs.version }}`
+            - UI Engine: Slint 1.9 (Free & Open Source)
+            - Browser Engine: Chromium / CEF (Manifest V2/V3 Extension Support)
+            - Artifact: `${{ steps.meta.outputs.artifact }}.zip`
+          prerelease: true
+          files: |
+            rust-windows/${{ steps.meta.outputs.artifact }}.zip
