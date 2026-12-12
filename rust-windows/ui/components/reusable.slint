@@ -265,7 +265,7 @@ export component BrowserTabItem inherits Rectangle {
                 } else if (ev.button == PointerEventButton.middle) {
                     root.middle-clicked(tab.id);
                 } else if (ev.button == PointerEventButton.right) {
-                    root.context-menu-requested(tab.id, self.absolute-position.x + ev.position.x);
+                    root.context-menu-requested(tab.id, self.absolute-position.x + self.mouse-x);
                 }
             }
         }
