@@ -74,6 +74,16 @@ impl TabManagerModule {
         tab
     }
 
+    pub fn get_tab(&self, tab_id: &str) -> Option<BrowserTab> {
+        let list = self.tabs.read().ok()?;
+        list.iter().find(|t| t.id == tab_id).cloned()
+    }
+
+    pub fn duplicate_tab(&self, tab_id: &str) -> Option<BrowserTab> {
+        let target = self.get_tab(tab_id)?;
+        Some(self.open_tab(&target.url, Some(&target.title)))
+    }
+
     pub fn duplicate_active_tab(&self) -> Option<BrowserTab> {
         let current = self.active_tab()?;
         Some(self.open_tab(&current.url, Some(&current.title)))
@@ -83,23 +93,26 @@ impl TabManagerModule {
         if let Ok(mut list) = self.tabs.write() {
             if list.len() <= 1 {
                 if let Some(only) = list.first_mut() {
-                    if only.id == tab_id && !only.is_pinned {
+                    if only.id == tab_id {
+                        let fresh_id = Uuid::new_v4().to_string();
+                        only.id = fresh_id.clone();
                         only.title = "New Tab".to_string();
                         only.url = "kestrel://start".to_string();
                         only.is_loading = false;
+                        only.is_pinned = false;
                         only.can_go_back = false;
                         only.can_go_forward = false;
                         only.history = vec!["kestrel://start".to_string()];
                         only.history_index = 0;
+                        if let Ok(mut active) = self.active_tab_id.write() {
+                            *active = Some(fresh_id);
+                        }
                         return true;
                     }
                 }
                 return false;
             }
             if let Some(pos) = list.iter().position(|t| t.id == tab_id) {
-                if list[pos].is_pinned {
-                    return false;
-                }
                 list.remove(pos);
                 let next_id = list
                     .get(pos.min(list.len().saturating_sub(1)))
@@ -124,15 +137,16 @@ impl TabManagerModule {
         }
     }
 
-    pub fn close_other_tabs(&self) -> Vec<String> {
+    pub fn close_other_tabs_except(&self, keep_id: &str) -> Vec<String> {
         let mut closed_ids = Vec::new();
-        let active_id = match self.active_tab_id.read().ok().and_then(|a| a.clone()) {
-            Some(id) => id,
-            None => return closed_ids,
-        };
+        let mut keep_exists = false;
         if let Ok(mut list) = self.tabs.write() {
+            keep_exists = list.iter().any(|t| t.id == keep_id);
+            if !keep_exists {
+                return closed_ids;
+            }
             list.retain(|t| {
-                if t.id == active_id || t.is_pinned {
+                if t.id == keep_id || t.is_pinned {
                     true
                 } else {
                     closed_ids.push(t.id.clone());
@@ -140,7 +154,24 @@ impl TabManagerModule {
                 }
             });
         }
+        if keep_exists {
+            if let Ok(mut active) = self.active_tab_id.write() {
+                if let Some(cur) = active.as_ref() {
+                    if closed_ids.iter().any(|c| c == cur) {
+                        *active = Some(keep_id.to_string());
+                    }
+                }
+            }
+        }
         closed_ids
+    }
+
+    pub fn close_other_tabs(&self) -> Vec<String> {
+        let active_id = match self.active_tab_id.read().ok().and_then(|a| a.clone()) {
+            Some(id) => id,
+            None => return Vec::new(),
+        };
+        self.close_other_tabs_except(&active_id)
     }
 
     pub fn toggle_pin_tab(&self, tab_id: &str) -> Option<bool> {
@@ -303,6 +334,26 @@ impl TabManagerModule {
     }
 }
 
+pub fn encode_query_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            b' ' => out.push('+'),
+            b => {
+                out.push('%');
+                let hi = (b >> 4) & 0xF;
+                let lo = b & 0xF;
+                out.push(char::from_digit(hi as u32, 16).unwrap_or('0').to_ascii_uppercase());
+                out.push(char::from_digit(lo as u32, 16).unwrap_or('0').to_ascii_uppercase());
+            }
+        }
+    }
+    out
+}
+
 pub fn normalize_omnibox_input(input: &str) -> String {
     let trimmed = input.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("kestrel://start") {
@@ -321,7 +372,10 @@ pub fn normalize_omnibox_input(input: &str) -> String {
     if trimmed.contains('.') && !trimmed.contains(' ') {
         return format!("https://{}", trimmed);
     }
-    format!("https://duckduckgo.com/?q={}", trimmed.replace(' ', "+"))
+    format!(
+        "https://duckduckgo.com/?q={}",
+        encode_query_component(trimmed)
+    )
 }
 
 pub fn derive_tab_title(url: &str) -> String {

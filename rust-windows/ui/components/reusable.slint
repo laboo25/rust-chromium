@@ -1,8 +1,10 @@
 import { Theme } from "../styles/theme.slint";
+import { RemixIcons } from "../styles/remix_icons.slint";
 
 export struct TabItemData {
     id: string,
     title: string,
+    monogram: string,
     url: string,
     active: bool,
     pinned: bool,
@@ -41,11 +43,10 @@ export struct SpeedDialItemData {
 
 export component SvgIconButton inherits Rectangle {
     in property <string> icon-commands;
+    in property <string> active-icon-commands: "";
     in property <bool> enabled: true;
     in property <bool> active: false;
-    in property <bool> filled: false;
-    in property <length> icon-size: 15px;
-    in property <length> stroke-width: 1.8px;
+    in property <length> icon-size: 16px;
     in property <length> corner-radius: 8px;
     callback clicked();
 
@@ -72,12 +73,9 @@ export component SvgIconButton inherits Rectangle {
         viewbox-y: 0;
         viewbox-width: 24;
         viewbox-height: 24;
-        commands: root.icon-commands;
-        stroke: root.enabled ? (root.active ? Theme.accent-primary : Theme.text-primary) : Theme.text-muted;
-        stroke-width: root.stroke-width;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-        fill: root.filled ? (root.active ? Theme.accent-primary : Theme.text-primary) : transparent;
+        commands: (root.active && root.active-icon-commands != "") ? root.active-icon-commands : root.icon-commands;
+        fill: root.enabled ? (root.active ? Theme.accent-primary : Theme.text-primary) : Theme.text-muted;
+        stroke: transparent;
     }
 }
 
@@ -85,7 +83,6 @@ export component VectorIcon inherits Rectangle {
     in property <string> icon-commands;
     in property <color> icon-color: Theme.text-secondary;
     in property <length> icon-size: 14px;
-    in property <length> stroke-width: 2px;
 
     width: 20px;
     height: 20px;
@@ -101,11 +98,8 @@ export component VectorIcon inherits Rectangle {
         viewbox-width: 24;
         viewbox-height: 24;
         commands: root.icon-commands;
-        stroke: root.icon-color;
-        stroke-width: root.stroke-width;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-        fill: transparent;
+        fill: root.icon-color;
+        stroke: transparent;
     }
 }
 
@@ -228,8 +222,8 @@ export component WindowControlButton inherits Rectangle {
     }
 
     Path {
-        width: 13px;
-        height: 13px;
+        width: 12px;
+        height: 12px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         viewbox-x: 0;
@@ -237,11 +231,8 @@ export component WindowControlButton inherits Rectangle {
         viewbox-width: 24;
         viewbox-height: 24;
         commands: root.icon-commands;
-        stroke: (touch.has-hover && is-close) ? #FFFFFF : Theme.text-primary;
-        stroke-width: 2px;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-        fill: transparent;
+        fill: (touch.has-hover && is-close) ? #FFFFFF : Theme.text-primary;
+        stroke: transparent;
     }
 }
 
@@ -250,19 +241,17 @@ export component BrowserTabItem inherits Rectangle {
     callback select-tab(string);
     callback close-tab(string);
     callback middle-clicked(string);
-    callback pin-toggled(string);
+    callback context-menu-requested(string, length);
 
-    min-width: tab.pinned ? 36px : 104px;
-    preferred-width: tab.pinned ? 36px : 148px;
-    max-width: tab.pinned ? 42px : 180px;
-    height: 24px;
-    border-radius: 12px;
+    min-width: tab.pinned ? 40px : 112px;
+    preferred-width: tab.pinned ? 40px : 156px;
+    max-width: tab.pinned ? 44px : 196px;
+    height: 26px;
+    border-radius: 13px;
     background: tab.active ? Theme.bg-surface : (touch.has-hover ? Theme.bg-surface-hover : transparent);
-    border-width: tab.active ? 1px : 0px;
-    border-color: tab.active ? Theme.border-hairline : transparent;
-    drop-shadow-blur: tab.active ? 6px : 0px;
+    drop-shadow-blur: tab.active ? 5px : 0px;
     drop-shadow-offset-y: tab.active ? 1px : 0px;
-    drop-shadow-color: tab.active ? (Theme.dark-mode ? #00000044 : #0F172A12) : transparent;
+    drop-shadow-color: tab.active ? (Theme.dark-mode ? #00000048 : #0F172A18) : transparent;
     animate background { duration: 110ms; }
 
     touch := TouchArea {
@@ -276,35 +265,54 @@ export component BrowserTabItem inherits Rectangle {
                 } else if (ev.button == PointerEventButton.middle) {
                     root.middle-clicked(tab.id);
                 } else if (ev.button == PointerEventButton.right) {
-                    root.pin-toggled(tab.id);
+                    root.context-menu-requested(tab.id, self.absolute-position.x + ev.position.x);
                 }
             }
         }
     }
 
-    HorizontalLayout {
-        padding-left: tab.pinned ? 8px : 10px;
-        padding-right: tab.pinned ? 8px : 5px;
-        spacing: 6px;
-        alignment: space-between;
+    if tab.pinned : HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 3px;
+        alignment: center;
 
-        if tab.pinned : VerticalLayout {
+        VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: 6px;
-                height: 6px;
-                border-radius: 3px;
-                background: Theme.accent-primary;
+            Path {
+                width: 10px;
+                height: 10px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: RemixIcons.pushpin-2-fill;
+                fill: tab.active ? Theme.accent-primary : Theme.text-secondary;
+                stroke: transparent;
             }
         }
 
-        if !tab.pinned && tab.active : VerticalLayout {
+        Text {
+            text: tab.monogram;
+            color: tab.active ? Theme.text-primary : Theme.text-secondary;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+
+    if !tab.pinned : HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 7px;
+
+        VerticalLayout {
             alignment: center;
             Rectangle {
                 width: 6px;
                 height: 6px;
                 border-radius: 3px;
-                background: Theme.accent-primary;
+                background: tab.active ? Theme.accent-primary : Theme.border-hairline;
             }
         }
 
@@ -313,12 +321,13 @@ export component BrowserTabItem inherits Rectangle {
             text: tab.title;
             color: tab.active ? Theme.text-primary : Theme.text-secondary;
             font-size: 11.5px;
-            font-weight: tab.active ? 600 : 400;
+            font-weight: tab.active ? 600 : 500;
+            horizontal-alignment: left;
             vertical-alignment: center;
             overflow: elide;
         }
 
-        if !tab.pinned : VerticalLayout {
+        VerticalLayout {
             alignment: center;
             Rectangle {
                 width: 16px;
@@ -334,18 +343,17 @@ export component BrowserTabItem inherits Rectangle {
                 }
 
                 Path {
-                    width: 9px;
-                    height: 9px;
+                    width: 10px;
+                    height: 10px;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     viewbox-x: 0;
                     viewbox-y: 0;
                     viewbox-width: 24;
                     viewbox-height: 24;
-                    commands: "M 6 6 L 18 18 M 18 6 L 6 18";
-                    stroke: Theme.text-secondary;
-                    stroke-width: 2.2px;
-                    stroke-line-cap: round;
+                    commands: RemixIcons.close-line;
+                    fill: Theme.text-secondary;
+                    stroke: transparent;
                 }
             }
         }
@@ -357,20 +365,23 @@ export component DrawerHeader inherits HorizontalLayout {
     callback close-requested();
 
     alignment: space-between;
+    spacing: 8px;
 
     Text {
+        horizontal-stretch: 1;
         text: title;
         color: Theme.text-primary;
         font-size: 14px;
         font-weight: 700;
         vertical-alignment: center;
+        overflow: elide;
     }
 
     SvgIconButton {
         width: 28px;
         height: 28px;
-        icon-size: 14px;
-        icon-commands: "M 6 6 L 18 18 M 18 6 L 6 18";
+        icon-size: 15px;
+        icon-commands: RemixIcons.close-line;
         clicked => { root.close-requested(); }
     }
 }
@@ -613,18 +624,17 @@ export component SpeedDialTile inherits Rectangle {
                 }
 
                 Path {
-                    width: 11px;
-                    height: 11px;
+                    width: 12px;
+                    height: 12px;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     viewbox-x: 0;
                     viewbox-y: 0;
                     viewbox-width: 24;
                     viewbox-height: 24;
-                    commands: "M 6 6 L 18 18 M 18 6 L 6 18";
-                    stroke: Theme.text-secondary;
-                    stroke-width: 2.2px;
-                    stroke-line-cap: round;
+                    commands: RemixIcons.close-line;
+                    fill: Theme.text-secondary;
+                    stroke: transparent;
                 }
             }
         }

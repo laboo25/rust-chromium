@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use crate::modules::cef_bindings::{
@@ -35,7 +35,7 @@ impl Default for ChromiumConfig {
             cache_path,
             user_data_dir,
             log_file: base.join("cef.log"),
-            remote_debugging_port: 9222,
+            remote_debugging_port: 0,
             enable_extensions: true,
             hardware_acceleration: true,
         }
@@ -273,7 +273,7 @@ unsafe extern "system" fn lsh_on_before_popup(
     _no_javascript_access: *mut c_int,
 ) -> c_int {
     let url = cef_string_to_rust(target_url);
-    if !url.is_empty() {
+    if !url.is_empty() && !url.eq_ignore_ascii_case("about:blank") {
         if let Ok(mut shared) = shared_state().lock() {
             shared.pending_popup_urls.push(url);
         }
@@ -315,16 +315,11 @@ unsafe extern "system" fn lsh_on_after_created(
     };
 
     let bptr = browser as usize;
-    if let Ok(mut shared) = shared_state().lock() {
-        if let Some(old) = shared.tabs.remove(&tab_id) {
-            shared.browser_to_tab.remove(&old.browser_ptr);
-            let old_b = old.browser_ptr as *mut CefBrowser;
-            if !old_b.is_null() {
-                if let Some(rel) = (*old_b).base.release {
-                    rel(&mut (*old_b).base);
-                }
-            }
-        }
+    let old_to_release = if let Ok(mut shared) = shared_state().lock() {
+        let old = shared.tabs.remove(&tab_id).map(|o| {
+            shared.browser_to_tab.remove(&o.browser_ptr);
+            o.browser_ptr
+        });
         shared.browser_to_tab.insert(bptr, tab_id.clone());
         shared.tabs.insert(
             tab_id,
@@ -337,15 +332,52 @@ unsafe extern "system" fn lsh_on_after_created(
                 can_go_forward: false,
             },
         );
+        old
+    } else {
+        None
+    };
+    if let Some(old_ptr) = old_to_release {
+        let old_b = old_ptr as *mut CefBrowser;
+        if !old_b.is_null() {
+            if let Some(rel) = (*old_b).base.release {
+                rel(&mut (*old_b).base);
+            }
+        }
     }
 }
 
 unsafe extern "system" fn lsh_do_close(
     _self: *mut CefLifeSpanHandler,
-    _browser: *mut CefBrowser,
+    browser: *mut CefBrowser,
 ) -> c_int {
-    // Allow OS/host close cleanly.
-    0
+    #[cfg(target_os = "windows")]
+    {
+        if !browser.is_null() {
+            if let Some(get_host) = (*browser).get_host {
+                let host = get_host(browser);
+                if !host.is_null() {
+                    if let Some(get_hwnd) = (*host).get_window_handle {
+                        let child_hwnd = get_hwnd(host);
+                        if child_hwnd != 0 {
+                            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                                DestroyWindow, IsWindow, ShowWindow, SW_HIDE,
+                            };
+                            let h = child_hwnd as windows_sys::Win32::Foundation::HWND;
+                            if IsWindow(h) != 0 {
+                                ShowWindow(h, SW_HIDE);
+                                DestroyWindow(h);
+                            }
+                        }
+                    }
+                    if let Some(rel) = (*host).base.release {
+                        rel(&mut (*host).base);
+                    }
+                }
+            }
+        }
+    }
+    // Return 1 (true) so CEF does NOT post WM_CLOSE to the parent/root Slint window.
+    1
 }
 
 unsafe extern "system" fn lsh_on_before_close(
@@ -642,43 +674,20 @@ fn ensure_parent_clip_children(parent_hwnd: isize) {
 fn ensure_parent_clip_children(_parent_hwnd: isize) {}
 
 #[cfg(target_os = "windows")]
-unsafe extern "system" fn collect_cef_child_proc(
-    hwnd: windows_sys::Win32::Foundation::HWND,
-    lparam: windows_sys::Win32::Foundation::LPARAM,
-) -> i32 {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
-    let mut buf = [0u16; 64];
-    let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-    if len > 0 {
-        let cls = String::from_utf16_lossy(&buf[..len as usize]);
-        if cls.contains("CefBrowserWindow") || cls.contains("Chrome_WidgetWin") {
-            let list_ptr = lparam as *mut Vec<isize>;
-            if !list_ptr.is_null() {
-                (*list_ptr).push(hwnd as isize);
-            }
-        }
+fn is_valid_win32_window(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
     }
-    1
-}
-
-#[cfg(target_os = "windows")]
-fn enumerate_cef_children(parent_hwnd: isize) -> Vec<isize> {
-    let mut found = Vec::new();
     unsafe {
-        let parent = parent_hwnd as windows_sys::Win32::Foundation::HWND;
-        let lparam = (&mut found as *mut Vec<isize>) as windows_sys::Win32::Foundation::LPARAM;
-        windows_sys::Win32::UI::WindowsAndMessaging::EnumChildWindows(
-            parent,
-            Some(collect_cef_child_proc),
-            lparam,
-        );
+        windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(
+            hwnd as windows_sys::Win32::Foundation::HWND,
+        ) != 0
     }
-    found
 }
 
 #[cfg(not(target_os = "windows"))]
-fn enumerate_cef_children(_parent_hwnd: isize) -> Vec<isize> {
-    Vec::new()
+fn is_valid_win32_window(_hwnd: isize) -> bool {
+    false
 }
 
 #[cfg(target_os = "windows")]
@@ -691,18 +700,20 @@ fn apply_hwnd_cutout(
     cutout: Option<(i32, i32, i32, i32)>,
 ) {
     use windows_sys::Win32::Graphics::Gdi::{
-        CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ, RGN_DIFF,
+        CombineRgn, CreateRectRgn, DeleteObject, InvalidateRect, SetWindowRgn, HGDIOBJ, RGN_DIFF,
     };
     unsafe {
         let h = child_hwnd as windows_sys::Win32::Foundation::HWND;
         let Some((px, py, pw, ph)) = cutout else {
-            SetWindowRgn(h, std::ptr::null_mut(), 1);
+            SetWindowRgn(h, std::ptr::null_mut(), 0);
+            InvalidateRect(h, std::ptr::null(), 0);
             return;
         };
         let cw = child_w.max(1);
         let ch = child_h.max(1);
         if px + pw <= child_x || px >= child_x + cw || py + ph <= child_y || py >= child_y + ch {
-            SetWindowRgn(h, std::ptr::null_mut(), 1);
+            SetWindowRgn(h, std::ptr::null_mut(), 0);
+            InvalidateRect(h, std::ptr::null(), 0);
             return;
         }
         let left = (px - child_x - 2).clamp(0, cw);
@@ -710,7 +721,8 @@ fn apply_hwnd_cutout(
         let right = (px + pw - child_x + 2).clamp(0, cw);
         let bottom = (py + ph - child_y + 2).clamp(0, ch);
         if right <= left || bottom <= top {
-            SetWindowRgn(h, std::ptr::null_mut(), 1);
+            SetWindowRgn(h, std::ptr::null_mut(), 0);
+            InvalidateRect(h, std::ptr::null(), 0);
             return;
         }
         let full_rgn = CreateRectRgn(0, 0, cw, ch);
@@ -720,8 +732,10 @@ fn apply_hwnd_cutout(
             CombineRgn(dest_rgn, full_rgn, hole_rgn, RGN_DIFF);
             DeleteObject(full_rgn as HGDIOBJ);
             DeleteObject(hole_rgn as HGDIOBJ);
-            if SetWindowRgn(h, dest_rgn, 1) == 0 {
+            if SetWindowRgn(h, dest_rgn, 0) == 0 {
                 DeleteObject(dest_rgn as HGDIOBJ);
+            } else {
+                InvalidateRect(h, std::ptr::null(), 0);
             }
         } else {
             if !full_rgn.is_null() {
@@ -757,9 +771,11 @@ fn position_child_hwnd(
     width: i32,
     height: i32,
     cutout: Option<(i32, i32, i32, i32)>,
+    update_cutout: bool,
 ) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+        SetWindowPos, ShowWindowAsync, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+        SW_SHOW,
     };
     let w = width.max(200);
     let h_px = height.max(160);
@@ -773,13 +789,17 @@ fn position_child_hwnd(
                 y,
                 w,
                 h_px,
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
             );
-            apply_hwnd_cutout(child_hwnd, x, y, w, h_px, cutout);
-            ShowWindow(h, SW_SHOW);
+            if update_cutout {
+                apply_hwnd_cutout(child_hwnd, x, y, w, h_px, cutout);
+            }
+            ShowWindowAsync(h, SW_SHOW);
         } else {
-            apply_hwnd_cutout(child_hwnd, x, y, w, h_px, None);
-            ShowWindow(h, SW_HIDE);
+            if update_cutout {
+                apply_hwnd_cutout(child_hwnd, x, y, w, h_px, None);
+            }
+            ShowWindowAsync(h, SW_HIDE);
         }
     }
 }
@@ -793,7 +813,18 @@ fn position_child_hwnd(
     _width: i32,
     _height: i32,
     _cutout: Option<(i32, i32, i32, i32)>,
+    _update_cutout: bool,
 ) {
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HwndLayoutState {
+    visible: bool,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    cutout: Option<(i32, i32, i32, i32)>,
 }
 
 pub struct ViewportLayout {
@@ -817,10 +848,12 @@ pub struct BrowserEngineModule {
     status: RwLock<EngineStatus>,
     extension_flags: RwLock<Vec<String>>,
     cef_api: Mutex<Option<LoadedCefApi>>,
+    launch_attempted: AtomicBool,
     cef_initialized: RwLock<bool>,
     cef_error: RwLock<Option<String>>,
     parent_hwnd: RwLock<Option<isize>>,
     tab_hwnds: Mutex<HashMap<String, isize>>,
+    last_hwnd_layouts: Mutex<HashMap<isize, HwndLayoutState>>,
     pending_tabs: Mutex<HashSet<String>>,
     app_ptr: Mutex<usize>,
 }
@@ -832,10 +865,12 @@ impl BrowserEngineModule {
             status: RwLock::new(EngineStatus::Ready),
             extension_flags: RwLock::new(Vec::new()),
             cef_api: Mutex::new(None),
+            launch_attempted: AtomicBool::new(false),
             cef_initialized: RwLock::new(false),
             cef_error: RwLock::new(None),
             parent_hwnd: RwLock::new(None),
             tab_hwnds: Mutex::new(HashMap::new()),
+            last_hwnd_layouts: Mutex::new(HashMap::new()),
             pending_tabs: Mutex::new(HashSet::new()),
             app_ptr: Mutex::new(0),
         }
@@ -892,7 +927,7 @@ impl BrowserEngineModule {
     }
 
     pub fn launch_cef(&self) -> Result<(), String> {
-        if self.is_cef_ready() {
+        if self.is_cef_ready() || self.launch_attempted.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
 
@@ -910,10 +945,9 @@ impl BrowserEngineModule {
             .read()
             .map(|f| f.clone())
             .unwrap_or_default();
-        args.push(format!(
-            "--remote-debugging-port={}",
-            self.config.remote_debugging_port
-        ));
+        if self.config.remote_debugging_port > 0 {
+            args.push("--remote-allow-origins=*".to_string());
+        }
         if !self.config.hardware_acceleration {
             args.push("--disable-gpu".to_string());
         }
@@ -1228,46 +1262,48 @@ impl BrowserEngineModule {
             pending.insert(tab_id.to_string());
         }
 
-        if let Ok(guard) = self.cef_api.lock() {
-            if let Some(api) = guard.as_ref() {
-                if let Some(create_fn) = api.create_browser {
-                    const WS_CHILD_VISIBLE: u32 =
-                        0x4000_0000 | 0x0200_0000 | 0x0400_0000 | 0x1000_0000;
-                    const CEF_RUNTIME_STYLE_ALLOY: i32 = 2;
+        let create_fn = self
+            .cef_api
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().and_then(|api| api.create_browser));
 
-                    let title_str = OwnedCefString::from_str("Kestrel Chromium Viewport");
-                    let url_str = OwnedCefString::from_str(url);
+        if let Some(create_fn) = create_fn {
+            const WS_CHILD_VISIBLE: u32 =
+                0x4000_0000 | 0x0200_0000 | 0x0400_0000 | 0x1000_0000;
+            const CEF_RUNTIME_STYLE_ALLOY: i32 = 2;
 
-                    let mut win_info = CefWindowInfo::default();
-                    win_info.style = WS_CHILD_VISIBLE;
-                    win_info.parent_window = hwnd;
-                    win_info.window_name = title_str.raw;
-                    win_info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
-                    win_info.bounds = CefRect {
-                        x: x_px,
-                        y: y_px,
-                        width: width_px.max(200),
-                        height: height_px.max(160),
-                    };
+            let title_str = OwnedCefString::from_str("Kestrel Chromium Viewport");
+            let url_str = OwnedCefString::from_str(url);
 
-                    let browser_settings = CefBrowserSettings::default();
-                    let client_ptr = KestrelClient::new_raw(tab_id.to_string());
-                    let created = unsafe {
-                        create_fn(
-                            &win_info,
-                            client_ptr,
-                            &url_str.raw,
-                            &browser_settings,
-                            std::ptr::null_mut(),
-                            std::ptr::null_mut(),
-                        )
-                    };
-                    if created == 0 {
-                        tracing::error!(tab_id = tab_id, url = url, "cef_browser_host_create_browser returned 0");
-                        if let Ok(mut pending) = self.pending_tabs.lock() {
-                            pending.remove(tab_id);
-                        }
-                    }
+            let mut win_info = CefWindowInfo::default();
+            win_info.style = WS_CHILD_VISIBLE;
+            win_info.parent_window = hwnd;
+            win_info.window_name = title_str.raw;
+            win_info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
+            win_info.bounds = CefRect {
+                x: x_px,
+                y: y_px,
+                width: width_px.max(200),
+                height: height_px.max(160),
+            };
+
+            let browser_settings = CefBrowserSettings::default();
+            let client_ptr = KestrelClient::new_raw(tab_id.to_string());
+            let created = unsafe {
+                create_fn(
+                    &win_info,
+                    client_ptr,
+                    &url_str.raw,
+                    &browser_settings,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if created == 0 {
+                tracing::error!(tab_id = tab_id, url = url, "cef_browser_host_create_browser returned 0");
+                if let Ok(mut pending) = self.pending_tabs.lock() {
+                    pending.remove(tab_id);
                 }
             }
         }
@@ -1283,7 +1319,10 @@ impl BrowserEngineModule {
             .ok()
             .and_then(|mut map| map.remove(tab_id));
         if let Some(ch) = removed_hwnd {
-            position_child_hwnd(ch, false, 0, 0, 200, 160, None);
+            if let Ok(mut layouts) = self.last_hwnd_layouts.lock() {
+                layouts.remove(&ch);
+            }
+            position_child_hwnd(ch, false, 0, 0, 200, 160, None, false);
         }
         let bptr = shared_state()
             .lock()
@@ -1349,39 +1388,82 @@ impl BrowserEngineModule {
             }
         }
 
-        // Prune any destroyed HWNDs from Win32 child enumeration.
-        let children = enumerate_cef_children(layout.hwnd);
-        let children_set: HashSet<isize> = children.iter().copied().collect();
-
+        // Prune any destroyed HWNDs directly via Win32 IsWindow without allocations.
+        let mut updates: Vec<(isize, HwndLayoutState, bool)> = Vec::new();
         if let Ok(mut map) = self.tab_hwnds.lock() {
-            map.retain(|_, h| children_set.contains(h));
+            map.retain(|_, h| is_valid_win32_window(*h));
+            let mut layouts = self.last_hwnd_layouts.lock().ok();
+            if let Some(ref mut lmap) = layouts {
+                lmap.retain(|h, _| is_valid_win32_window(*h));
+            }
             let (mx, my, mw, mh) = layout.main_rect;
             let (sx, sy, sw, sh) = layout.split_rect;
             for (tid, child_hwnd) in map.iter() {
-                if tid == "__split_pane__" {
-                    position_child_hwnd(
-                        *child_hwnd,
-                        layout.split_visible,
-                        sx,
-                        sy,
-                        sw,
-                        sh,
-                        layout.popup_cutout,
-                    );
+                let desired = if tid == "__split_pane__" {
+                    HwndLayoutState {
+                        visible: layout.split_visible,
+                        x: sx,
+                        y: sy,
+                        w: sw.max(200),
+                        h: sh.max(160),
+                        cutout: if layout.split_visible {
+                            layout.popup_cutout
+                        } else {
+                            None
+                        },
+                    }
                 } else if tid == &layout.active_tab_id && layout.main_visible {
-                    position_child_hwnd(
-                        *child_hwnd,
-                        true,
-                        mx,
-                        my,
-                        mw,
-                        mh,
-                        layout.popup_cutout,
-                    );
+                    HwndLayoutState {
+                        visible: true,
+                        x: mx,
+                        y: my,
+                        w: mw.max(200),
+                        h: mh.max(160),
+                        cutout: layout.popup_cutout,
+                    }
                 } else {
-                    position_child_hwnd(*child_hwnd, false, mx, my, mw, mh, None);
+                    HwndLayoutState {
+                        visible: false,
+                        x: mx,
+                        y: my,
+                        w: mw.max(200),
+                        h: mh.max(160),
+                        cutout: None,
+                    }
+                };
+
+                let prev = layouts.as_ref().and_then(|lmap| lmap.get(child_hwnd).copied());
+                if prev == Some(desired) {
+                    continue;
                 }
+                let update_cutout = match prev {
+                    Some(p) => {
+                        p.cutout != desired.cutout
+                            || (desired.cutout.is_some()
+                                && (p.x != desired.x
+                                    || p.y != desired.y
+                                    || p.w != desired.w
+                                    || p.h != desired.h))
+                    }
+                    None => desired.cutout.is_some(),
+                };
+                if let Some(ref mut lmap) = layouts {
+                    lmap.insert(*child_hwnd, desired);
+                }
+                updates.push((*child_hwnd, desired, update_cutout));
             }
+        }
+        for (child_hwnd, desired, update_cutout) in updates {
+            position_child_hwnd(
+                child_hwnd,
+                desired.visible,
+                desired.x,
+                desired.y,
+                desired.w,
+                desired.h,
+                desired.cutout,
+                update_cutout,
+            );
         }
     }
 }

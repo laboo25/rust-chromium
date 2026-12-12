@@ -3,10 +3,11 @@
 mod modules;
 mod registry;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ModelRc, SharedString, VecModel};
@@ -122,18 +123,17 @@ fn navigate_tab_and_sync(
     active_profile_id: &str,
     downloads: &[SessionDownload],
 ) {
-    if !url.starts_with("kestrel://") {
-        if force_remount || !eng.has_tab_browser(tab_id) {
-            if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
-                let ((mx, my, mw, mh), _) = compute_viewport_layout_rects(ui);
-                eng.mount_tab_in_hwnd(tab_id, hwnd, url, mx, my, mw, mh);
-            }
-        } else {
-            let (cef_back, cef_fwd) = eng.browser_nav_caps(tab_id);
-            tm.sync_nav_caps(tab_id, cef_back, cef_fwd);
-        }
+    if !url.starts_with("kestrel://") && !force_remount && eng.has_tab_browser(tab_id) {
+        let (cef_back, cef_fwd) = eng.browser_nav_caps(tab_id);
+        tm.sync_nav_caps(tab_id, cef_back, cef_fwd);
     }
     sync_ui_from_state(ui, tm, eh, bs, eng, active_profile_id, downloads);
+    if !url.starts_with("kestrel://") && (force_remount || !eng.has_tab_browser(tab_id)) {
+        if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
+            let ((mx, my, mw, mh), _) = compute_viewport_layout_rects(ui);
+            eng.mount_tab_in_hwnd(tab_id, hwnd, url, mx, my, mw, mh);
+        }
+    }
     sync_cef_viewport_for_active_tab(ui, tm, eng);
 }
 
@@ -208,6 +208,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     registry.init_all()?;
 
+    // Pre-initialize Chromium/CEF on the main thread before showing the window so
+    // clicking Quick Links or entering URLs never stalls the UI loop with cold DLL loading.
+    let _ = engine_arc.launch_cef();
+
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .select()?;
@@ -236,6 +240,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // Native winit window controls & frameless dragging
+    let allow_window_close = Rc::new(Cell::new(false));
+    let suppress_window_close_until: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
+
+    {
+        let allow_close = allow_window_close.clone();
+        let suppress_until = suppress_window_close_until.clone();
+        app.window().on_close_requested(move || {
+            if allow_close.get() {
+                return slint::CloseRequestResponse::HideWindow;
+            }
+            if let Some(deadline) = *suppress_until.borrow() {
+                if Instant::now() < deadline {
+                    return slint::CloseRequestResponse::KeepWindowShown;
+                }
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
     {
         let app_weak = app.as_weak();
         app.on_minimize_window_requested(move || {
@@ -269,7 +292,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let app_weak = app.as_weak();
+        let allow_close = allow_window_close.clone();
         app.on_close_window_requested(move || {
+            allow_close.set(true);
             if let Some(ui) = app_weak.upgrade() {
                 let _ = ui.hide();
             }
@@ -379,6 +404,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let tm = tab_manager_arc.clone();
         let eh = extension_host_arc.clone();
         let bs = bookmark_store_arc.clone();
+        let cb = command_bus_arc.clone();
+        let prof = active_profile_id.clone();
+        let dl = downloads_state.clone();
+        let eng = engine_arc.clone();
+        app.on_reload_tab_requested(move |tab_id| {
+            if let Some(target) = tm.get_tab(tab_id.as_str()) {
+                let _ = cb.dispatch(
+                    "navigation",
+                    &BrowserCommand::Reload {
+                        tab_id: target.id.clone(),
+                    },
+                );
+                if let Some(ui) = app_weak.upgrade() {
+                    if !target.url.starts_with("kestrel://") && eng.reload_tab(&target.id) {
+                        sync_cef_viewport_for_active_tab(&ui, &tm, &eng);
+                        return;
+                    }
+                    if tm.active_tab().map(|a| a.id == target.id).unwrap_or(false) {
+                        navigate_tab_and_sync(
+                            &ui,
+                            &target.id,
+                            &target.url,
+                            true,
+                            &tm,
+                            &eh,
+                            &bs,
+                            &eng,
+                            &prof.borrow(),
+                            &dl.borrow(),
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let app_weak = app.as_weak();
+        let tm = tab_manager_arc.clone();
+        let eh = extension_host_arc.clone();
+        let bs = bookmark_store_arc.clone();
         let prof = active_profile_id.clone();
         let dl = downloads_state.clone();
         let eng = engine_arc.clone();
@@ -392,7 +458,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else if trimmed.contains('.') && !trimmed.contains(' ') {
                     format!("https://{}", trimmed)
                 } else {
-                    let encoded = trimmed.replace(' ', "+");
+                    let encoded = modules::tab_manager::encode_query_component(trimmed);
                     match engine_name.as_str() {
                         "google" => format!("https://www.google.com/search?q={}", encoded),
                         "github" => format!("https://github.com/search?q={}", encoded),
@@ -577,6 +643,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let prof = active_profile_id.clone();
         let dl = downloads_state.clone();
         let eng = engine_arc.clone();
+        app.on_duplicate_specific_tab_requested(move |tab_id| {
+            if let Some(tab) = tm.duplicate_tab(tab_id.as_str()) {
+                if let Some(ui) = app_weak.upgrade() {
+                    navigate_tab_and_sync(
+                        &ui,
+                        &tab.id,
+                        &tab.url,
+                        true,
+                        &tm,
+                        &eh,
+                        &bs,
+                        &eng,
+                        &prof.borrow(),
+                        &dl.borrow(),
+                    );
+                }
+            }
+        });
+    }
+
+    {
+        let app_weak = app.as_weak();
+        let tm = tab_manager_arc.clone();
+        let eh = extension_host_arc.clone();
+        let bs = bookmark_store_arc.clone();
+        let prof = active_profile_id.clone();
+        let dl = downloads_state.clone();
+        let eng = engine_arc.clone();
         app.on_select_tab_requested(move |tab_id| {
             tm.set_active(tab_id.as_str());
             if let Some(ui) = app_weak.upgrade() {
@@ -634,7 +728,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let prof = active_profile_id.clone();
         let dl = downloads_state.clone();
         let eng = engine_arc.clone();
+        let suppress_until = suppress_window_close_until.clone();
         app.on_close_tab_requested(move |tab_id| {
+            *suppress_until.borrow_mut() = Some(Instant::now() + Duration::from_millis(600));
             if tm.close_tab(tab_id.as_str()) {
                 eng.close_tab_browser(tab_id.as_str());
             }
@@ -665,7 +761,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let prof = active_profile_id.clone();
         let dl = downloads_state.clone();
         let eng = engine_arc.clone();
+        let suppress_until = suppress_window_close_until.clone();
         app.on_close_active_tab_requested(move || {
+            *suppress_until.borrow_mut() = Some(Instant::now() + Duration::from_millis(600));
             if let Some(closed_id) = tm.close_active_tab() {
                 eng.close_tab_browser(&closed_id);
             }
@@ -696,13 +794,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let prof = active_profile_id.clone();
         let dl = downloads_state.clone();
         let eng = engine_arc.clone();
+        let suppress_until = suppress_window_close_until.clone();
         app.on_close_other_tabs_requested(move || {
+            *suppress_until.borrow_mut() = Some(Instant::now() + Duration::from_millis(600));
             for closed_id in tm.close_other_tabs() {
                 eng.close_tab_browser(&closed_id);
             }
             if let Some(ui) = app_weak.upgrade() {
                 sync_ui_from_state(&ui, &tm, &eh, &bs, &eng, &prof.borrow(), &dl.borrow());
                 sync_cef_viewport_for_active_tab(&ui, &tm, &eng);
+            }
+        });
+    }
+
+    {
+        let app_weak = app.as_weak();
+        let tm = tab_manager_arc.clone();
+        let eh = extension_host_arc.clone();
+        let bs = bookmark_store_arc.clone();
+        let prof = active_profile_id.clone();
+        let dl = downloads_state.clone();
+        let eng = engine_arc.clone();
+        let suppress_until = suppress_window_close_until.clone();
+        app.on_close_other_tabs_except_requested(move |keep_id| {
+            *suppress_until.borrow_mut() = Some(Instant::now() + Duration::from_millis(600));
+            for closed_id in tm.close_other_tabs_except(keep_id.as_str()) {
+                eng.close_tab_browser(&closed_id);
+            }
+            if let Some(ui) = app_weak.upgrade() {
+                if let Some(active) = tm.active_tab() {
+                    navigate_tab_and_sync(
+                        &ui,
+                        &active.id,
+                        &active.url,
+                        false,
+                        &tm,
+                        &eh,
+                        &bs,
+                        &eng,
+                        &prof.borrow(),
+                        &dl.borrow(),
+                    );
+                }
             }
         });
     }
@@ -1075,12 +1208,22 @@ fn sync_ui_from_state(
     let tab_items: Vec<TabItemData> = tm
         .list_tabs()
         .into_iter()
-        .map(|t| TabItemData {
-            id: SharedString::from(t.id.clone()),
-            title: SharedString::from(t.title),
-            url: SharedString::from(t.url),
-            active: t.id == active_id,
-            pinned: t.is_pinned,
+        .map(|t| {
+            let monogram = t
+                .title
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .unwrap_or('K')
+                .to_uppercase()
+                .to_string();
+            TabItemData {
+                id: SharedString::from(t.id.clone()),
+                title: SharedString::from(t.title),
+                monogram: SharedString::from(monogram),
+                url: SharedString::from(t.url),
+                active: t.id == active_id,
+                pinned: t.is_pinned,
+            }
         })
         .collect();
     ui.set_tabs(ModelRc::from(Rc::new(VecModel::from(tab_items))));
