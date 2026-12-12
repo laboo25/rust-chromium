@@ -8,8 +8,8 @@ use std::sync::{Mutex, OnceLock, RwLock};
 
 use crate::modules::cef_bindings::{
     cef_string_to_rust, CefApp, CefBaseRefCounted, CefBrowser, CefBrowserSettings, CefClient,
-    CefCommandLine, CefDisplayHandler, CefLifeSpanHandler, CefMainArgs, CefRect, CefSettings,
-    CefStringUtf16, CefWindowInfo, LoadedCefApi, OwnedCefString,
+    CefCommandLine, CefDisplayHandler, CefFrame, CefLifeSpanHandler, CefMainArgs, CefRect,
+    CefSettings, CefStringUtf16, CefWindowInfo, LoadedCefApi, OwnedCefString,
 };
 use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
 
@@ -691,9 +691,8 @@ fn apply_hwnd_cutout(
     cutout: Option<(i32, i32, i32, i32)>,
 ) {
     use windows_sys::Win32::Graphics::Gdi::{
-        CombineRgn, CreateRectRgn, DeleteObject, HGDIOBJ, RGN_DIFF,
+        CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ, RGN_DIFF,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowRgn;
     unsafe {
         let h = child_hwnd as windows_sys::Win32::Foundation::HWND;
         let Some((px, py, pw, ph)) = cutout else {
