@@ -43,7 +43,7 @@ fn compute_viewport_layout_rects(ui: &AppWindow) -> ((i32, i32, i32, i32), (i32,
     let scale = ui.window().scale_factor().max(1.0);
     let win_w = size.width as i32;
     let win_h = size.height as i32;
-    let top_offset = (94.0 * scale).round() as i32;
+    let top_offset = (76.0 * scale).round() as i32;
     let content_h = (win_h - top_offset).max(160);
 
     if ui.get_split_tabs_enabled() {
@@ -51,7 +51,7 @@ fn compute_viewport_layout_rects(ui: &AppWindow) -> ((i32, i32, i32, i32), (i32,
         let primary_w = ((win_w - divider_px) / 2).max(200);
         let split_x = primary_w + divider_px;
         let split_w = (win_w - split_x).max(200);
-        let split_bar_h = (44.0 * scale).round() as i32;
+        let split_bar_h = (38.0 * scale).round() as i32;
         let split_y = top_offset + split_bar_h;
         let split_h = (win_h - split_y).max(160);
         (

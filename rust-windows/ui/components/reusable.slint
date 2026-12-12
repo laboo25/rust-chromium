@@ -44,13 +44,14 @@ export component SvgIconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> active: false;
     in property <bool> filled: false;
-    in property <length> icon-size: 16px;
+    in property <length> icon-size: 15px;
     in property <length> stroke-width: 1.8px;
+    in property <length> corner-radius: 8px;
     callback clicked();
 
-    width: 32px;
-    height: 30px;
-    border-radius: Theme.radius-sm;
+    width: 28px;
+    height: 28px;
+    border-radius: root.corner-radius;
     background: active ? Theme.accent-subtle : (touch.has-hover && enabled ? Theme.bg-surface-hover : transparent);
     animate background { duration: 120ms; }
 
@@ -122,7 +123,7 @@ export component OmniboxInput inherits Rectangle {
         input.select-all();
     }
 
-    height: 32px;
+    height: 28px;
     clip: true;
     border-radius: Theme.radius-sm;
     background: transparent;
@@ -132,7 +133,7 @@ export component OmniboxInput inherits Rectangle {
     TouchArea {
         width: 100%;
         height: 100%;
-        mouse-cursor: text;
+        mouse-cursor: MouseCursor.text;
         clicked => { input.focus(); }
     }
 
@@ -213,9 +214,9 @@ export component WindowControlButton inherits Rectangle {
     in property <bool> is-close: false;
     callback clicked();
 
-    width: 40px;
-    height: 34px;
-    border-radius: Theme.radius-sm;
+    width: 36px;
+    height: 30px;
+    border-radius: 8px;
     background: touch.has-hover ? (is-close ? Theme.window-close-hover : Theme.bg-surface-hover) : transparent;
     animate background { duration: 110ms; }
 
@@ -251,14 +252,17 @@ export component BrowserTabItem inherits Rectangle {
     callback middle-clicked(string);
     callback pin-toggled(string);
 
-    min-width: tab.pinned ? 46px : 116px;
-    preferred-width: tab.pinned ? 48px : 156px;
-    max-width: tab.pinned ? 56px : 186px;
-    height: 30px;
-    border-radius: Theme.radius-sm;
+    min-width: tab.pinned ? 36px : 104px;
+    preferred-width: tab.pinned ? 36px : 148px;
+    max-width: tab.pinned ? 42px : 180px;
+    height: 24px;
+    border-radius: 12px;
     background: tab.active ? Theme.bg-surface : (touch.has-hover ? Theme.bg-surface-hover : transparent);
     border-width: tab.active ? 1px : 0px;
     border-color: tab.active ? Theme.border-hairline : transparent;
+    drop-shadow-blur: tab.active ? 6px : 0px;
+    drop-shadow-offset-y: tab.active ? 1px : 0px;
+    drop-shadow-color: tab.active ? (Theme.dark-mode ? #00000044 : #0F172A12) : transparent;
     animate background { duration: 110ms; }
 
     touch := TouchArea {
@@ -280,7 +284,7 @@ export component BrowserTabItem inherits Rectangle {
 
     HorizontalLayout {
         padding-left: tab.pinned ? 8px : 10px;
-        padding-right: tab.pinned ? 8px : 6px;
+        padding-right: tab.pinned ? 8px : 5px;
         spacing: 6px;
         alignment: space-between;
 
@@ -294,11 +298,21 @@ export component BrowserTabItem inherits Rectangle {
             }
         }
 
+        if !tab.pinned && tab.active : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.accent-primary;
+            }
+        }
+
         Text {
             horizontal-stretch: 1;
             text: tab.title;
             color: tab.active ? Theme.text-primary : Theme.text-secondary;
-            font-size: 12px;
+            font-size: 11.5px;
             font-weight: tab.active ? 600 : 400;
             vertical-alignment: center;
             overflow: elide;
@@ -307,9 +321,9 @@ export component BrowserTabItem inherits Rectangle {
         if !tab.pinned : VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 18px;
-                height: 18px;
-                border-radius: 4px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
                 background: close-touch.has-hover ? Theme.border-hairline : transparent;
 
                 close-touch := TouchArea {
@@ -320,8 +334,8 @@ export component BrowserTabItem inherits Rectangle {
                 }
 
                 Path {
-                    width: 10px;
-                    height: 10px;
+                    width: 9px;
+                    height: 9px;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     viewbox-x: 0;
@@ -335,15 +349,6 @@ export component BrowserTabItem inherits Rectangle {
                 }
             }
         }
-    }
-
-    if tab.active : Rectangle {
-        x: 8px;
-        y: parent.height - 2px;
-        width: parent.width - 16px;
-        height: 2px;
-        border-radius: 1px;
-        background: Theme.accent-primary;
     }
 }
 
