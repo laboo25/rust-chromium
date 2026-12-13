@@ -1,15 +1,18 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../styles/theme.slint";
+import { RemixIcons } from "../styles/remix_icons.slint";
 import {
     SpeedDialItemData,
     SpeedDialTile,
     SearchEngineButton,
     CompactActionButton,
-    OmniboxInput
+    FilterPillButton,
+    OmniboxInput,
+    VectorIcon
 } from "../components/reusable.slint";
 
 export component StartPage inherits Rectangle {
-    in-out property <string> app-version: "v0.1.0-alpha.19";
+    in-out property <string> app-version: "v0.1.0-alpha.22";
     in-out property <string> active-profile-name: "Default";
     in-out property <int> active-extension-count: 0;
     in-out property <string> search-query: "";
@@ -17,36 +20,81 @@ export component StartPage inherits Rectangle {
     in-out property <[SpeedDialItemData]> speed-dials: [];
     in-out property <[SpeedDialItemData]> bookmark-dials: [];
 
+    in property <string> background-preset: "default";
+    in property <bool> has-background-image: false;
+    in property <image> background-image;
+
+    private property <bool> show-customize: false;
+    private property <bool> show-add-shortcut: false;
+    private property <string> new-shortcut-title: "";
+    private property <string> new-shortcut-url: "";
+
+    private property <bool> vivid-dark-bg: (
+        root.background-preset == "aurora" ||
+        root.background-preset == "sunset" ||
+        root.background-preset == "forest" ||
+        root.background-preset == "midnight" ||
+        (root.background-preset == "image" && root.has-background-image)
+    );
+    private property <color> hero-text: root.vivid-dark-bg ? #FFFFFF : (root.background-preset == "paper" ? #0F172A : Theme.text-primary);
+    private property <color> hero-subtext: root.vivid-dark-bg ? #E2E8F0 : (root.background-preset == "paper" ? #475569 : Theme.text-secondary);
+
     callback search-submitted(string, string);
     callback open-url-requested(string);
     callback remove-bookmark-requested(string);
     callback open-extensions-requested();
     callback toggle-theme-requested();
+    callback set-background-preset-requested(string);
+    callback pick-background-image-requested();
+    callback clear-background-image-requested();
+    callback add-shortcut-requested(string, string);
+    callback remove-shortcut-requested(string);
+    callback reset-shortcuts-requested();
 
-    background: Theme.bg-canvas;
+    background: root.background-preset == "aurora"   ? @linear-gradient(135deg, #0F172A 0%, #1E3A8A 52%, #0284C7 100%) :
+                root.background-preset == "sunset"   ? @linear-gradient(135deg, #3B0764 0%, #BE185D 54%, #F59E0B 100%) :
+                root.background-preset == "forest"   ? @linear-gradient(135deg, #052E16 0%, #065F46 52%, #10B981 100%) :
+                root.background-preset == "midnight" ? @linear-gradient(135deg, #020617 0%, #1E293B 60%, #312E81 100%) :
+                root.background-preset == "paper"    ? @linear-gradient(135deg, #F8FAFC 0%, #E0E7FF 55%, #FCE7F3 100%) :
+                                                       Theme.bg-canvas;
+    clip: true;
+
+    if root.background-preset == "image" && root.has-background-image : Image {
+        width: 100%;
+        height: 100%;
+        source: root.background-image;
+        image-fit: cover;
+    }
+
+    if root.background-preset == "image" && root.has-background-image : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.dark-mode ? #0B0F1778 : #0F172A46;
+    }
 
     ScrollView {
         width: 100%;
         height: 100%;
 
         VerticalLayout {
-            padding-top: 40px;
-            padding-bottom: 40px;
-            padding-left: 32px;
-            padding-right: 32px;
+            padding-top: 30px;
+            padding-bottom: 38px;
+            padding-left: 28px;
+            padding-right: 28px;
             alignment: start;
 
             HorizontalLayout {
                 alignment: center;
 
                 VerticalLayout {
-                    max-width: 860px;
+                    max-width: 880px;
                     horizontal-stretch: 1;
-                    spacing: 26px;
+                    spacing: 22px;
 
-                    // Header Row: App Icon + Brand Wordmark & Quick Profile / Extension Context
+                    // Header Row: Brand Wordmark & Quick Page / Customize Actions
                     HorizontalLayout {
                         alignment: space-between;
+                        spacing: 12px;
 
                         HorizontalLayout {
                             spacing: 14px;
@@ -54,32 +102,32 @@ export component StartPage inherits Rectangle {
 
                             Image {
                                 source: @image-url("../../assets/kestrel.png");
-                                width: 44px;
-                                height: 44px;
+                                width: 42px;
+                                height: 42px;
                                 image-fit: contain;
                             }
 
                             VerticalLayout {
                                 alignment: center;
-                                spacing: 3px;
+                                spacing: 2px;
 
                                 Text {
                                     text: "Kestrel";
-                                    color: Theme.text-primary;
-                                    font-size: 30px;
+                                    color: root.hero-text;
+                                    font-size: 28px;
                                     font-weight: 700;
                                 }
 
                                 Text {
-                                    text: "Chromium Engine · Profile: " + root.active-profile-name + " · " + root.active-extension-count + " Extensions Active · " + root.app-version;
-                                    color: Theme.text-secondary;
+                                    text: "Profile: " + root.active-profile-name + " · " + root.active-extension-count + " Extensions · " + root.app-version;
+                                    color: root.hero-subtext;
                                     font-size: 12px;
                                 }
                             }
                         }
 
                         HorizontalLayout {
-                            spacing: 8px;
+                            spacing: 6px;
                             alignment: end;
 
                             CompactActionButton {
@@ -88,8 +136,127 @@ export component StartPage inherits Rectangle {
                             }
 
                             CompactActionButton {
-                                label: Theme.dark-mode ? "Light Mode" : "Dark Mode";
+                                label: "Store";
+                                clicked => { root.open-url-requested("kestrel://store"); }
+                            }
+
+                            CompactActionButton {
+                                label: "Settings";
+                                clicked => { root.open-url-requested("kestrel://settings"); }
+                            }
+
+                            CompactActionButton {
+                                label: "Customize";
+                                active: root.show-customize;
+                                clicked => { root.show-customize = !root.show-customize; }
+                            }
+
+                            CompactActionButton {
+                                label: Theme.dark-mode ? "Light" : "Dark";
                                 clicked => { root.toggle-theme-requested(); }
+                            }
+                        }
+                    }
+
+                    // Customize Background & New Tab Drawer Card
+                    if root.show-customize : Rectangle {
+                        border-radius: Theme.radius-lg;
+                        background: Theme.bg-card;
+                        border-width: 1px;
+                        border-color: Theme.accent-primary;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VectorIcon {
+                                        icon-commands: RemixIcons.palette-line;
+                                        icon-color: Theme.accent-primary;
+                                        icon-size: 16px;
+                                    }
+                                    Text {
+                                        text: "Customize New Tab Background & Shortcuts";
+                                        color: Theme.text-primary;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                CompactActionButton {
+                                    height: 26px;
+                                    label: "Done";
+                                    clicked => { root.show-customize = false; }
+                                }
+                            }
+
+                            Text {
+                                text: "Background Theme";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                FilterPillButton {
+                                    label: "Default";
+                                    active: root.background-preset == "default";
+                                    clicked => { root.set-background-preset-requested("default"); }
+                                }
+                                FilterPillButton {
+                                    label: "Aurora";
+                                    active: root.background-preset == "aurora";
+                                    clicked => { root.set-background-preset-requested("aurora"); }
+                                }
+                                FilterPillButton {
+                                    label: "Sunset";
+                                    active: root.background-preset == "sunset";
+                                    clicked => { root.set-background-preset-requested("sunset"); }
+                                }
+                                FilterPillButton {
+                                    label: "Forest";
+                                    active: root.background-preset == "forest";
+                                    clicked => { root.set-background-preset-requested("forest"); }
+                                }
+                                FilterPillButton {
+                                    label: "Midnight";
+                                    active: root.background-preset == "midnight";
+                                    clicked => { root.set-background-preset-requested("midnight"); }
+                                }
+                                FilterPillButton {
+                                    label: "Soft Paper";
+                                    active: root.background-preset == "paper";
+                                    clicked => { root.set-background-preset-requested("paper"); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                CompactActionButton {
+                                    label: "Choose Wallpaper Image from PC...";
+                                    primary: true;
+                                    clicked => { root.pick-background-image-requested(); }
+                                }
+
+                                if root.has-background-image || root.background-preset != "default" : CompactActionButton {
+                                    label: "Reset Background";
+                                    clicked => { root.clear-background-image-requested(); }
+                                }
+
+                                CompactActionButton {
+                                    label: "Restore Default Shortcuts";
+                                    clicked => { root.reset-shortcuts-requested(); }
+                                }
                             }
                         }
                     }
@@ -172,24 +339,203 @@ export component StartPage inherits Rectangle {
                         }
                     }
 
-                    // Quick Access Speed Dial Section
+                    // Quick Link Shortcuts Section (Customizable Grid + Add Shortcut Editor)
                     VerticalLayout {
                         spacing: 10px;
 
-                        Text {
-                            text: "Quick Access";
-                            color: Theme.text-primary;
-                            font-size: 14px;
-                            font-weight: 700;
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            Text {
+                                text: "Quick Shortcuts (" + root.speed-dials.length + "/12)";
+                                color: root.hero-text;
+                                font-size: 14px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            if root.speed-dials.length < 12 : CompactActionButton {
+                                height: 28px;
+                                label: root.show-add-shortcut ? "Close Editor" : "+ Add Shortcut";
+                                primary: !root.show-add-shortcut;
+                                clicked => { root.show-add-shortcut = !root.show-add-shortcut; }
+                            }
                         }
 
-                        HorizontalLayout {
-                            spacing: 10px;
+                        // Inline Add Shortcut Editor
+                        if root.show-add-shortcut : Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.accent-primary;
 
-                            for dial in root.speed-dials : SpeedDialTile {
+                            HorizontalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.bg-input;
+                                    border-width: 1px;
+                                    border-color: Theme.border-hairline;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        OmniboxInput {
+                                            horizontal-stretch: 1;
+                                            height: 32px;
+                                            text <=> root.new-shortcut-title;
+                                            placeholder: "Name (e.g. YouTube)";
+                                            font-size: 12.5px;
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 2;
+                                    height: 34px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.bg-input;
+                                    border-width: 1px;
+                                    border-color: Theme.border-hairline;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        OmniboxInput {
+                                            horizontal-stretch: 1;
+                                            height: 32px;
+                                            text <=> root.new-shortcut-url;
+                                            placeholder: "URL (e.g. youtube.com or https://...)";
+                                            font-size: 12.5px;
+                                            submitted(u) => {
+                                                if (u != "") {
+                                                    root.add-shortcut-requested(root.new-shortcut-title, u);
+                                                    root.new-shortcut-title = "";
+                                                    root.new-shortcut-url = "";
+                                                    root.show-add-shortcut = false;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                CompactActionButton {
+                                    height: 34px;
+                                    label: "Save";
+                                    primary: true;
+                                    clicked => {
+                                        if (root.new-shortcut-url != "") {
+                                            root.add-shortcut-requested(root.new-shortcut-title, root.new-shortcut-url);
+                                            root.new-shortcut-title = "";
+                                            root.new-shortcut-url = "";
+                                            root.show-add-shortcut = false;
+                                        }
+                                    }
+                                }
+
+                                CompactActionButton {
+                                    height: 34px;
+                                    label: "Cancel";
+                                    clicked => {
+                                        root.new-shortcut-title = "";
+                                        root.new-shortcut-url = "";
+                                        root.show-add-shortcut = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.speed-dials.length == 0 : Rectangle {
+                            height: 62px;
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                alignment: space-between;
+
+                                Text {
+                                    text: "No shortcuts pinned on New Tab.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12.5px;
+                                    vertical-alignment: center;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CompactActionButton {
+                                            height: 28px;
+                                            label: "+ Add Shortcut";
+                                            primary: true;
+                                            clicked => { root.show-add-shortcut = true; }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CompactActionButton {
+                                            height: 28px;
+                                            label: "Restore Defaults";
+                                            clicked => { root.reset-shortcuts-requested(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Row 1 (shortcuts 0..3)
+                        if root.speed-dials.length > 0 : HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+
+                            for dial[idx] in root.speed-dials : if (idx >= 0 && idx < 4) : SpeedDialTile {
+                                min-width: 110px;
+                                max-width: 212px;
                                 horizontal-stretch: 1;
                                 item: dial;
+                                removable: true;
                                 open-url(target) => { root.open-url-requested(target); }
+                                remove-id(id) => { root.remove-shortcut-requested(id); }
+                            }
+                        }
+
+                        // Row 2 (shortcuts 4..7)
+                        if root.speed-dials.length > 4 : HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+
+                            for dial[idx] in root.speed-dials : if (idx >= 4 && idx < 8) : SpeedDialTile {
+                                min-width: 110px;
+                                max-width: 212px;
+                                horizontal-stretch: 1;
+                                item: dial;
+                                removable: true;
+                                open-url(target) => { root.open-url-requested(target); }
+                                remove-id(id) => { root.remove-shortcut-requested(id); }
+                            }
+                        }
+
+                        // Row 3 (shortcuts 8..11)
+                        if root.speed-dials.length > 8 : HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+
+                            for dial[idx] in root.speed-dials : if (idx >= 8 && idx < 12) : SpeedDialTile {
+                                min-width: 110px;
+                                max-width: 212px;
+                                horizontal-stretch: 1;
+                                item: dial;
+                                removable: true;
+                                open-url(target) => { root.open-url-requested(target); }
+                                remove-id(id) => { root.remove-shortcut-requested(id); }
                             }
                         }
                     }
@@ -198,11 +544,22 @@ export component StartPage inherits Rectangle {
                     VerticalLayout {
                         spacing: 10px;
 
-                        Text {
-                            text: "Saved Bookmarks";
-                            color: Theme.text-primary;
-                            font-size: 14px;
-                            font-weight: 700;
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            Text {
+                                text: "Saved Bookmarks";
+                                color: root.hero-text;
+                                font-size: 14px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            CompactActionButton {
+                                height: 26px;
+                                label: "Manage Bookmarks";
+                                clicked => { root.open-url-requested("kestrel://bookmarks"); }
+                            }
                         }
 
                         if root.bookmark-dials.length == 0 : Rectangle {
@@ -223,8 +580,11 @@ export component StartPage inherits Rectangle {
 
                         if root.bookmark-dials.length > 0 : HorizontalLayout {
                             spacing: 10px;
+                            alignment: start;
 
                             for bm in root.bookmark-dials : SpeedDialTile {
+                                min-width: 110px;
+                                max-width: 212px;
                                 horizontal-stretch: 1;
                                 item: bm;
                                 removable: true;

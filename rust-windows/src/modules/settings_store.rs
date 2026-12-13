@@ -1,0 +1,303 @@
+use serde::{Deserialize, Serialize};
+use std::any::Any;
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::RwLock;
+
+use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionPermissionPrefs {
+    pub allow_incognito: bool,
+    pub allow_file_urls: bool,
+    pub site_access: String,
+}
+
+impl Default for ExtensionPermissionPrefs {
+    fn default() -> Self {
+        Self {
+            allow_incognito: false,
+            allow_file_urls: false,
+            site_access: "On all sites".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewTabShortcut {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub accent_rgb: (u8, u8, u8),
+}
+
+pub fn default_newtab_shortcuts() -> Vec<NewTabShortcut> {
+    vec![
+        NewTabShortcut {
+            id: "ddg".to_string(),
+            title: "DuckDuckGo".to_string(),
+            url: "https://duckduckgo.com".to_string(),
+            accent_rgb: (222, 88, 51),
+        },
+        NewTabShortcut {
+            id: "github".to_string(),
+            title: "GitHub".to_string(),
+            url: "https://github.com".to_string(),
+            accent_rgb: (36, 41, 47),
+        },
+        NewTabShortcut {
+            id: "rust".to_string(),
+            title: "Rust Docs".to_string(),
+            url: "https://doc.rust-lang.org".to_string(),
+            accent_rgb: (183, 65, 14),
+        },
+        NewTabShortcut {
+            id: "slint".to_string(),
+            title: "Slint UI".to_string(),
+            url: "https://slint.dev".to_string(),
+            accent_rgb: (37, 99, 235),
+        },
+    ]
+}
+
+fn default_bg_preset() -> String {
+    "default".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserSettings {
+    pub dark_mode: bool,
+    pub developer_mode: bool,
+    pub default_search_engine: String,
+    pub show_home_button: bool,
+    pub tracking_prevention: String,
+    pub do_not_track: bool,
+    pub block_third_party_cookies: bool,
+    pub hardware_acceleration: bool,
+    pub startup_url: String,
+    #[serde(default = "default_bg_preset")]
+    pub newtab_bg_preset: String,
+    pub newtab_bg_image_path: String,
+    #[serde(default = "default_newtab_shortcuts")]
+    pub newtab_shortcuts: Vec<NewTabShortcut>,
+    pub extension_prefs: HashMap<String, ExtensionPermissionPrefs>,
+    pub disabled_extensions: Vec<String>,
+}
+
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            dark_mode: false,
+            developer_mode: false,
+            default_search_engine: "duckduckgo".to_string(),
+            show_home_button: true,
+            tracking_prevention: "balanced".to_string(),
+            do_not_track: true,
+            block_third_party_cookies: true,
+            hardware_acceleration: true,
+            startup_url: "kestrel://start".to_string(),
+            newtab_bg_preset: default_bg_preset(),
+            newtab_bg_image_path: String::new(),
+            newtab_shortcuts: default_newtab_shortcuts(),
+            extension_prefs: HashMap::new(),
+            disabled_extensions: Vec::new(),
+        }
+    }
+}
+
+pub struct SettingsStoreModule {
+    storage_file: PathBuf,
+    settings: RwLock<BrowserSettings>,
+}
+
+impl SettingsStoreModule {
+    pub fn new(storage_file: PathBuf) -> Self {
+        Self {
+            storage_file,
+            settings: RwLock::new(BrowserSettings::default()),
+        }
+    }
+
+    pub fn get(&self) -> BrowserSettings {
+        self.settings.read().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    pub fn update<F: FnOnce(&mut BrowserSettings)>(&self, updater: F) -> BrowserSettings {
+        let snapshot = if let Ok(mut s) = self.settings.write() {
+            updater(&mut s);
+            s.clone()
+        } else {
+            BrowserSettings::default()
+        };
+        let _ = self.persist_value(&snapshot);
+        snapshot
+    }
+
+    pub fn add_shortcut(&self, raw_title: &str, raw_url: &str) -> BrowserSettings {
+        let trimmed_url = raw_url.trim();
+        if trimmed_url.is_empty() {
+            return self.get();
+        }
+        let normalized_url = if trimmed_url.starts_with("http://")
+            || trimmed_url.starts_with("https://")
+            || trimmed_url.starts_with("kestrel://")
+        {
+            trimmed_url.to_string()
+        } else if trimmed_url.starts_with("localhost") {
+            format!("http://{}", trimmed_url)
+        } else {
+            format!("https://{}", trimmed_url)
+        };
+        let title = if raw_title.trim().is_empty() {
+            derive_shortcut_title(&normalized_url)
+        } else {
+            raw_title.trim().to_string()
+        };
+        let accent_rgb = pick_shortcut_accent(&normalized_url);
+        let entry = NewTabShortcut {
+            id: uuid::Uuid::new_v4().to_string(),
+            title,
+            url: normalized_url,
+            accent_rgb,
+        };
+        self.update(|s| {
+            if s.newtab_shortcuts.len() < 12 {
+                s.newtab_shortcuts.push(entry);
+            }
+        })
+    }
+
+    pub fn remove_shortcut(&self, id: &str) -> BrowserSettings {
+        self.update(|s| {
+            s.newtab_shortcuts.retain(|sc| sc.id != id);
+        })
+    }
+
+    pub fn reset_shortcuts(&self) -> BrowserSettings {
+        self.update(|s| {
+            s.newtab_shortcuts = default_newtab_shortcuts();
+        })
+    }
+
+    pub fn ext_prefs(&self, ext_id: &str) -> ExtensionPermissionPrefs {
+        self.settings
+            .read()
+            .ok()
+            .and_then(|s| s.extension_prefs.get(ext_id).cloned())
+            .unwrap_or_default()
+    }
+
+    fn persist_value(&self, value: &BrowserSettings) -> Result<(), String> {
+        if let Some(parent) = self.storage_file.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+        fs::write(&self.storage_file, json).map_err(|e| e.to_string())
+    }
+}
+
+fn derive_shortcut_title(url: &str) -> String {
+    let stripped = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .or_else(|| url.strip_prefix("kestrel://"))
+        .unwrap_or(url);
+    let host = stripped.split('/').next().unwrap_or(stripped);
+    let clean = host.strip_prefix("www.").unwrap_or(host);
+    if clean.is_empty() {
+        url.to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
+fn pick_shortcut_accent(url: &str) -> (u8, u8, u8) {
+    const PALETTE: &[(u8, u8, u8)] = &[
+        (37, 99, 235),
+        (222, 88, 51),
+        (22, 163, 74),
+        (147, 51, 234),
+        (14, 116, 144),
+        (217, 119, 6),
+        (225, 29, 72),
+        (79, 70, 229),
+    ];
+    let sum: usize = url.bytes().map(|b| b as usize).sum();
+    PALETTE[sum % PALETTE.len()]
+}
+
+#[cfg(target_os = "windows")]
+pub fn pick_wallpaper_image_file(owner_hwnd: isize) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+
+    let mut file_buf = vec![0u16; 1024];
+    let filter: Vec<u16> = "Image Files (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0All Files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "Choose New Tab Background Image\0"
+        .encode_utf16()
+        .collect();
+
+    unsafe {
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner_hwnd as HWND;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+
+        if GetOpenFileNameW(&mut ofn) != 0 {
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
+            if len > 0 {
+                return Some(PathBuf::from(OsString::from_wide(&file_buf[..len])));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_wallpaper_image_file(_owner_hwnd: isize) -> Option<PathBuf> {
+    None
+}
+
+impl BrowserModule for SettingsStoreModule {
+    fn descriptor(&self) -> ModuleDescriptor {
+        ModuleDescriptor {
+            id: "browser.settings_store",
+            name: "Browser & Extension Settings Store",
+            version: APP_VERSION,
+            dependencies: &["core.command_bus"],
+            phase: ModulePhase::Initialized,
+        }
+    }
+
+    fn on_init(&self, _registry: &ModuleRegistry) -> Result<(), String> {
+        if self.storage_file.exists() {
+            if let Ok(raw) = fs::read_to_string(&self.storage_file) {
+                if let Ok(parsed) = serde_json::from_str::<BrowserSettings>(&raw) {
+                    if let Ok(mut s) = self.settings.write() {
+                        *s = parsed;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}

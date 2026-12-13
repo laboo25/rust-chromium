@@ -1,0 +1,791 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../styles/theme.slint";
+import { RemixIcons } from "../styles/remix_icons.slint";
+import {
+    ExtensionItemData,
+    StoreExtensionData,
+    CompactActionButton,
+    FilterPillButton,
+    MenuRowButton,
+    OmniboxInput,
+    ToggleSwitch,
+    VectorIcon
+} from "../components/reusable.slint";
+
+export component ExtensionsAndStorePage inherits Rectangle {
+    in property <string> active-page: "installed";
+    in-out property <[ExtensionItemData]> filtered-extensions: [];
+    in-out property <[StoreExtensionData]> store-items: [];
+    in property <int> active-extension-count: 0;
+    in property <bool> developer-mode: false;
+    in-out property <string> ext-search-query: "";
+    in-out property <string> store-search-query: "";
+    in-out property <string> store-category: "All";
+    in property <string> status-banner: "";
+    in-out property <string> expanded-ext-id: "";
+
+    callback navigate-page(string);
+    callback ext-search-edited(string);
+    callback store-filter-changed(string, string);
+    callback toggle-developer-mode(bool);
+    callback load-unpacked();
+    callback reload-extensions();
+    callback open-extensions-folder();
+    callback toggle-extension(string, bool);
+    callback uninstall-extension(string);
+    callback toggle-ext-incognito(string, bool);
+    callback toggle-ext-file-urls(string, bool);
+    callback cycle-ext-site-access(string);
+    callback install-store-extension(string);
+
+    background: Theme.bg-canvas;
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        // Left Edge-style Navigation Sidebar
+        Rectangle {
+            width: 230px;
+            background: Theme.bg-chrome;
+            border-width: 1px;
+            border-color: Theme.border-hairline;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    padding-bottom: 8px;
+
+                    VectorIcon {
+                        width: 22px;
+                        height: 22px;
+                        icon-size: 18px;
+                        icon-commands: RemixIcons.puzzle-fill;
+                        icon-color: Theme.accent-primary;
+                    }
+
+                    Text {
+                        text: "Extensions";
+                        color: Theme.text-primary;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                MenuRowButton {
+                    title: "Installed Extensions";
+                    active: root.active-page == "installed";
+                    clicked => { root.navigate-page("kestrel://extensions"); }
+                }
+
+                MenuRowButton {
+                    title: "Kestrel Store";
+                    active: root.active-page == "store";
+                    clicked => { root.navigate-page("kestrel://store"); }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border-hairline;
+                }
+
+                // Developer Mode Card (like edge://extensions left rail)
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+
+                            Text {
+                                text: "Developer mode";
+                                color: Theme.text-primary;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            ToggleSwitch {
+                                checked: root.developer-mode;
+                                toggled(val) => { root.toggle-developer-mode(val); }
+                            }
+                        }
+
+                        Text {
+                            text: "Load unpacked MV2/MV3 folders and inspect local extension manifests.";
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border-hairline;
+                }
+
+                MenuRowButton {
+                    title: "Browser Settings";
+                    compact: true;
+                    clicked => { root.navigate-page("kestrel://settings"); }
+                }
+                MenuRowButton {
+                    title: "History";
+                    compact: true;
+                    clicked => { root.navigate-page("kestrel://history"); }
+                }
+                MenuRowButton {
+                    title: "Bookmarks";
+                    compact: true;
+                    clicked => { root.navigate-page("kestrel://bookmarks"); }
+                }
+                MenuRowButton {
+                    title: "Downloads";
+                    compact: true;
+                    clicked => { root.navigate-page("kestrel://downloads"); }
+                }
+            }
+        }
+
+        // Main Extensions / Store Workspace
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+
+            // Sticky Top Header Bar
+            Rectangle {
+                height: 62px;
+                background: Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border-hairline;
+
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 14px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+
+                        Text {
+                            text: root.active-page == "store" ? "Kestrel Extension Store" : "Manage Extensions";
+                            color: Theme.text-primary;
+                            font-size: 18px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            height: 24px;
+                            border-radius: 12px;
+                            background: Theme.accent-subtle;
+                            y: (parent.height - self.height) / 2;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+
+                                Text {
+                                    text: root.active-extension-count + " Active";
+                                    color: Theme.accent-primary;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // Search Extensions / Store Input
+                    if root.active-page == "installed" : Rectangle {
+                        width: 280px;
+                        height: 34px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 17px;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: ext-search-field.has-focus ? Theme.accent-primary : Theme.border-hairline;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 6px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                VectorIcon {
+                                    icon-commands: RemixIcons.search-line;
+                                    icon-color: Theme.text-secondary;
+                                    icon-size: 14px;
+                                }
+                            }
+
+                            ext-search-field := OmniboxInput {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                text <=> root.ext-search-query;
+                                placeholder: "Search installed extensions...";
+                                font-size: 12.5px;
+                                edited(q) => { root.ext-search-edited(q); }
+                            }
+                        }
+                    }
+
+                    if root.active-page == "store" : Rectangle {
+                        width: 280px;
+                        height: 34px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 17px;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: store-search-field.has-focus ? Theme.accent-primary : Theme.border-hairline;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 6px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                VectorIcon {
+                                    icon-commands: RemixIcons.search-line;
+                                    icon-color: Theme.text-secondary;
+                                    icon-size: 14px;
+                                }
+                            }
+
+                            store-search-field := OmniboxInput {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                text <=> root.store-search-query;
+                                placeholder: "Search Kestrel Extension Store...";
+                                font-size: 12.5px;
+                                edited(q) => { root.store-filter-changed(q, root.store-category); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Scrollable Body
+            ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: start;
+
+                    if root.status-banner != "" : Rectangle {
+                        border-radius: Theme.radius-md;
+                        background: Theme.accent-subtle;
+                        border-width: 1px;
+                        border-color: Theme.accent-primary;
+
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+
+                            VectorIcon {
+                                icon-commands: RemixIcons.shield-check-line;
+                                icon-color: Theme.accent-primary;
+                                icon-size: 16px;
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.status-banner;
+                                color: Theme.text-primary;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // INSTALLED EXTENSIONS VIEW (edge://extensions style)
+                    if root.active-page == "installed" : VerticalLayout {
+                        spacing: 14px;
+
+                        // Action Bar (Developer mode tools + Store shortcut)
+                        Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            HorizontalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    if root.developer-mode : CompactActionButton {
+                                        label: "Load unpacked";
+                                        primary: true;
+                                        clicked => { root.load-unpacked(); }
+                                    }
+
+                                    CompactActionButton {
+                                        label: "Reload extensions";
+                                        clicked => { root.reload-extensions(); }
+                                    }
+
+                                    CompactActionButton {
+                                        label: "Open extensions folder";
+                                        clicked => { root.open-extensions-folder(); }
+                                    }
+                                }
+
+                                CompactActionButton {
+                                    label: "Get extensions from Store";
+                                    primary: !root.developer-mode;
+                                    clicked => { root.navigate-page("kestrel://store"); }
+                                }
+                            }
+                        }
+
+                        if root.filtered-extensions.length == 0 : Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 36px;
+                                spacing: 12px;
+                                alignment: center;
+
+                                Text {
+                                    text: root.ext-search-query == ""
+                                        ? "No Chromium extensions installed yet"
+                                        : "No installed extensions match \"" + root.ext-search-query + "\"";
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+
+                                Text {
+                                    text: "Install free MV3 extensions directly from the Kestrel Extension Store or turn on Developer mode to load an unpacked extension folder.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12.5px;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 10px;
+
+                                    CompactActionButton {
+                                        label: "Browse Kestrel Store";
+                                        primary: true;
+                                        clicked => { root.navigate-page("kestrel://store"); }
+                                    }
+
+                                    CompactActionButton {
+                                        label: "Load unpacked...";
+                                        clicked => { root.load-unpacked(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        for ext in root.filtered-extensions : Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: ext.enabled ? Theme.border-hairline : Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 12px;
+
+                                        Rectangle {
+                                            width: 42px;
+                                            height: 42px;
+                                            border-radius: Theme.radius-md;
+                                            background: ext.enabled ? Theme.accent-subtle : Theme.bg-chrome;
+
+                                            VectorIcon {
+                                                x: 11px;
+                                                y: 11px;
+                                                icon-commands: RemixIcons.puzzle-fill;
+                                                icon-color: ext.enabled ? Theme.accent-primary : Theme.text-muted;
+                                                icon-size: 20px;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 4px;
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+
+                                                Text {
+                                                    text: ext.name;
+                                                    color: Theme.text-primary;
+                                                    font-size: 14.5px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                Text {
+                                                    text: "v" + ext.version + " · MV" + ext.manifest_version + " · " + ext.source_kind;
+                                                    color: Theme.text-secondary;
+                                                    font-size: 11.5px;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            Text {
+                                                text: ext.description;
+                                                color: Theme.text-secondary;
+                                                font-size: 12.5px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: start;
+                                        ToggleSwitch {
+                                            checked: ext.enabled;
+                                            toggled(val) => { root.toggle-extension(ext.id, val); }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        CompactActionButton {
+                                            height: 28px;
+                                            label: root.expanded-ext-id == ext.id ? "Hide Details" : "Details";
+                                            active: root.expanded-ext-id == ext.id;
+                                            clicked => {
+                                                if (root.expanded-ext-id == ext.id) {
+                                                    root.expanded-ext-id = "";
+                                                } else {
+                                                    root.expanded-ext-id = ext.id;
+                                                }
+                                            }
+                                        }
+
+                                        CompactActionButton {
+                                            height: 28px;
+                                            label: "Remove";
+                                            clicked => { root.uninstall-extension(ext.id); }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: ext.enabled ? "Enabled in Chromium runtime" : "Disabled";
+                                        color: ext.enabled ? Theme.status-success : Theme.text-muted;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                // Expandable Edge-style Extension Details Panel
+                                if root.expanded-ext-id == ext.id : Rectangle {
+                                    border-radius: Theme.radius-md;
+                                    background: Theme.bg-canvas;
+                                    border-width: 1px;
+                                    border-color: Theme.border-hairline;
+
+                                    VerticalLayout {
+                                        padding: 14px;
+                                        spacing: 10px;
+
+                                        Text {
+                                            text: "Extension ID: " + ext.id + (ext.has_popup ? " · Has Browser Action Popup" : "");
+                                            color: Theme.text-secondary;
+                                            font-size: 11.5px;
+                                        }
+
+                                        Text {
+                                            text: "Permissions: " + ext.permissions;
+                                            color: Theme.text-primary;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: "Allow in InPrivate / Incognito";
+                                                color: Theme.text-primary;
+                                                font-size: 12.5px;
+                                                vertical-alignment: center;
+                                            }
+                                            ToggleSwitch {
+                                                checked: ext.allow_incognito;
+                                                toggled(val) => { root.toggle-ext-incognito(ext.id, val); }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: "Allow access to file URLs";
+                                                color: Theme.text-primary;
+                                                font-size: 12.5px;
+                                                vertical-alignment: center;
+                                            }
+                                            ToggleSwitch {
+                                                checked: ext.allow_file_urls;
+                                                toggled(val) => { root.toggle-ext-file-urls(ext.id, val); }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: "Site access policy";
+                                                color: Theme.text-primary;
+                                                font-size: 12.5px;
+                                                vertical-alignment: center;
+                                            }
+                                            CompactActionButton {
+                                                height: 28px;
+                                                label: ext.site_access;
+                                                clicked => { root.cycle-ext-site-access(ext.id); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // KESTREL EXTENSION STORE VIEW (kestrel://store)
+                    if root.active-page == "store" : VerticalLayout {
+                        spacing: 16px;
+
+                        // Store Hero & Category Filter Bar
+                        Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 12px;
+
+                                Text {
+                                    text: "Free & Open-Source Chromium MV3 Add-ons";
+                                    color: Theme.text-primary;
+                                    font-size: 16px;
+                                    font-weight: 700;
+                                }
+
+                                Text {
+                                    text: "One-click install installs real manifest.json, declarativeNetRequest rules, content scripts, and stylesheets directly into Kestrel's extensions/ directory.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12.5px;
+                                    wrap: word-wrap;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+
+                                    FilterPillButton {
+                                        label: "All";
+                                        active: root.store-category == "All" || root.store-category == "";
+                                        clicked => { root.store-filter-changed(root.store-search-query, "All"); }
+                                    }
+                                    FilterPillButton {
+                                        label: "Privacy & Security";
+                                        active: root.store-category == "Privacy & Security";
+                                        clicked => { root.store-filter-changed(root.store-search-query, "Privacy & Security"); }
+                                    }
+                                    FilterPillButton {
+                                        label: "Appearance";
+                                        active: root.store-category == "Appearance";
+                                        clicked => { root.store-filter-changed(root.store-search-query, "Appearance"); }
+                                    }
+                                    FilterPillButton {
+                                        label: "Developer Tools";
+                                        active: root.store-category == "Developer Tools";
+                                        clicked => { root.store-filter-changed(root.store-search-query, "Developer Tools"); }
+                                    }
+                                    FilterPillButton {
+                                        label: "Productivity";
+                                        active: root.store-category == "Productivity";
+                                        clicked => { root.store-filter-changed(root.store-search-query, "Productivity"); }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.store-items.length == 0 : Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 32px;
+                                alignment: center;
+                                spacing: 8px;
+
+                                Text {
+                                    text: "No matching extensions found in the Store.";
+                                    color: Theme.text-primary;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                }
+
+                                HorizontalLayout {
+                                    alignment: center;
+                                    CompactActionButton {
+                                        label: "Reset Store Filters";
+                                        clicked => { root.store-filter-changed("", "All"); }
+                                    }
+                                }
+                            }
+                        }
+
+                        for pkg in root.store-items : Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            HorizontalLayout {
+                                padding: 16px;
+                                spacing: 14px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 14px;
+
+                                    Rectangle {
+                                        width: 48px;
+                                        height: 48px;
+                                        border-radius: Theme.radius-md;
+                                        background: pkg.accent;
+
+                                        VectorIcon {
+                                            x: 14px;
+                                            y: 14px;
+                                            icon-commands: RemixIcons.store-2-line;
+                                            icon-color: #FFFFFF;
+                                            icon-size: 20px;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            Text {
+                                                text: pkg.name;
+                                                color: Theme.text-primary;
+                                                font-size: 14.5px;
+                                                font-weight: 700;
+                                                vertical-alignment: center;
+                                            }
+
+                                            Text {
+                                                text: "v" + pkg.version + " · " + pkg.category;
+                                                color: Theme.text-secondary;
+                                                font-size: 11.5px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: pkg.description;
+                                            color: Theme.text-secondary;
+                                            font-size: 12.5px;
+                                            wrap: word-wrap;
+                                        }
+
+                                        Text {
+                                            text: "By " + pkg.author + " · Rating " + pkg.rating + " · " + pkg.users_label + " · Permissions: " + pkg.permissions;
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 8px;
+
+                                    if !pkg.installed : CompactActionButton {
+                                        width: 116px;
+                                        height: 34px;
+                                        label: "Get (Free)";
+                                        primary: true;
+                                        clicked => { root.install-store-extension(pkg.id); }
+                                    }
+
+                                    if pkg.installed : HorizontalLayout {
+                                        spacing: 8px;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            ToggleSwitch {
+                                                checked: pkg.enabled;
+                                                toggled(val) => { root.toggle-extension(pkg.id, val); }
+                                            }
+                                        }
+
+                                        CompactActionButton {
+                                            height: 30px;
+                                            label: "Remove";
+                                            clicked => { root.uninstall-extension(pkg.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

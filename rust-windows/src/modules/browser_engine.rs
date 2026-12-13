@@ -7,9 +7,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use crate::modules::cef_bindings::{
-    cef_string_to_rust, CefApp, CefBaseRefCounted, CefBrowser, CefBrowserSettings, CefClient,
-    CefCommandLine, CefDisplayHandler, CefFrame, CefLifeSpanHandler, CefMainArgs, CefRect,
-    CefSettings, CefStringUtf16, CefWindowInfo, LoadedCefApi, OwnedCefString,
+    cef_string_to_rust, consume_cef_userfree_string, extract_cef_string_list, CefApp,
+    CefBaseRefCounted, CefBrowser, CefBrowserSettings, CefClient, CefCommandLine,
+    CefContextMenuHandler, CefContextMenuParams, CefDisplayHandler, CefFrame, CefLifeSpanHandler,
+    CefLoadHandler, CefMainArgs, CefMenuModel, CefRect, CefRunContextMenuCallback, CefSettings,
+    CefStringUtf16, CefWindowInfo, LoadedCefApi, OwnedCefString,
 };
 use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
 
@@ -56,6 +58,8 @@ pub struct TabCefUpdate {
     pub tab_id: String,
     pub title: Option<String>,
     pub url: Option<String>,
+    pub favicon_url: Option<String>,
+    pub is_loading: Option<bool>,
     pub can_go_back: bool,
     pub can_go_forward: bool,
 }
@@ -65,8 +69,23 @@ struct TabCefEntry {
     child_hwnd: Option<isize>,
     title: Option<String>,
     url: Option<String>,
+    favicon_url: Option<String>,
+    is_loading: Option<bool>,
     can_go_back: bool,
     can_go_forward: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PageContextMenuEvent {
+    pub tab_id: String,
+    pub x: i32,
+    pub y: i32,
+    pub link_url: String,
+    pub src_url: String,
+    pub page_url: String,
+    pub selection_text: String,
+    pub is_editable: bool,
+    pub is_image: bool,
 }
 
 #[derive(Default)]
@@ -74,6 +93,7 @@ struct CefRuntimeShared {
     tabs: HashMap<String, TabCefEntry>,
     browser_to_tab: HashMap<usize, String>,
     pending_popup_urls: Vec<String>,
+    pending_context_menus: Vec<PageContextMenuEvent>,
     app_args: Vec<String>,
 }
 
@@ -328,6 +348,8 @@ unsafe extern "system" fn lsh_on_after_created(
                 child_hwnd,
                 title: None,
                 url: None,
+                favicon_url: None,
+                is_loading: Some(true),
                 can_go_back: false,
                 can_go_forward: false,
             },
@@ -408,6 +430,92 @@ unsafe extern "system" fn lsh_on_before_close(
 }
 
 #[repr(C)]
+struct KestrelLoadHandler {
+    raw: CefLoadHandler,
+    ref_count: AtomicUsize,
+}
+
+impl KestrelLoadHandler {
+    fn new_raw() -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefLoadHandler {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefLoadHandler>(),
+                    add_ref: Some(lh_add_ref),
+                    release: Some(lh_release),
+                    has_one_ref: Some(lh_has_one_ref),
+                    has_at_least_one_ref: Some(lh_has_at_least_one_ref),
+                },
+                on_loading_state_change: Some(lh_on_loading_state_change),
+                on_load_start: std::ptr::null(),
+                on_load_end: std::ptr::null(),
+                on_load_error: std::ptr::null(),
+            },
+            ref_count: AtomicUsize::new(1),
+        }))
+    }
+}
+
+unsafe extern "system" fn lh_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelLoadHandler);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn lh_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelLoadHandler;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn lh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelLoadHandler);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn lh_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelLoadHandler);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn lh_on_loading_state_change(
+    _self: *mut CefLoadHandler,
+    browser: *mut CefBrowser,
+    is_loading: c_int,
+    can_go_back: c_int,
+    can_go_forward: c_int,
+) {
+    if browser.is_null() {
+        return;
+    }
+    let bptr = browser as usize;
+    if let Ok(mut shared) = shared_state().lock() {
+        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            if let Some(entry) = shared.tabs.get_mut(&tab_id) {
+                entry.is_loading = Some(is_loading != 0);
+                entry.can_go_back = can_go_back != 0;
+                entry.can_go_forward = can_go_forward != 0;
+            }
+        }
+    }
+}
+
+#[repr(C)]
 struct KestrelDisplayHandler {
     raw: CefDisplayHandler,
     ref_count: AtomicUsize,
@@ -426,7 +534,7 @@ impl KestrelDisplayHandler {
                 },
                 on_address_change: Some(dh_on_address_change),
                 on_title_change: Some(dh_on_title_change),
-                on_favicon_urlchange: std::ptr::null(),
+                on_favicon_urlchange: Some(dh_on_favicon_urlchange),
                 on_fullscreen_mode_change: std::ptr::null(),
                 on_tooltip: std::ptr::null(),
                 on_status_message: std::ptr::null(),
@@ -533,18 +641,209 @@ unsafe extern "system" fn dh_on_title_change(
     }
 }
 
+unsafe extern "system" fn dh_on_favicon_urlchange(
+    _self: *mut CefDisplayHandler,
+    browser: *mut CefBrowser,
+    icon_urls: *mut c_void,
+) {
+    if browser.is_null() || icon_urls.is_null() {
+        return;
+    }
+    let urls = extract_cef_string_list(icon_urls);
+    if urls.is_empty() {
+        return;
+    }
+    let chosen = urls
+        .iter()
+        .find(|u| {
+            let low = u.to_ascii_lowercase();
+            low.ends_with(".png") || low.ends_with(".ico") || low.contains(".png?") || low.contains(".ico?")
+        })
+        .or_else(|| {
+            urls.iter()
+                .find(|u| !u.to_ascii_lowercase().contains(".svg"))
+        })
+        .or_else(|| urls.first())
+        .cloned();
+    let Some(fav_url) = chosen else {
+        return;
+    };
+    let bptr = browser as usize;
+    if let Ok(mut shared) = shared_state().lock() {
+        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            if let Some(entry) = shared.tabs.get_mut(&tab_id) {
+                entry.favicon_url = Some(fav_url);
+            }
+        }
+    }
+}
+
+#[repr(C)]
+struct KestrelContextMenuHandler {
+    raw: CefContextMenuHandler,
+    ref_count: AtomicUsize,
+}
+
+impl KestrelContextMenuHandler {
+    fn new_raw() -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefContextMenuHandler {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefContextMenuHandler>(),
+                    add_ref: Some(cmh_add_ref),
+                    release: Some(cmh_release),
+                    has_one_ref: Some(cmh_has_one_ref),
+                    has_at_least_one_ref: Some(cmh_has_at_least_one_ref),
+                },
+                on_before_context_menu: Some(cmh_on_before_context_menu),
+                run_context_menu: Some(cmh_run_context_menu),
+                on_context_menu_command: std::ptr::null(),
+                on_context_menu_dismissed: std::ptr::null(),
+                run_quick_menu: std::ptr::null(),
+                on_quick_menu_command: std::ptr::null(),
+                on_quick_menu_dismissed: std::ptr::null(),
+            },
+            ref_count: AtomicUsize::new(1),
+        }))
+    }
+}
+
+unsafe extern "system" fn cmh_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelContextMenuHandler);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn cmh_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelContextMenuHandler;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn cmh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelContextMenuHandler);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn cmh_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelContextMenuHandler);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn cmh_on_before_context_menu(
+    _self: *mut CefContextMenuHandler,
+    _browser: *mut CefBrowser,
+    _frame: *mut CefFrame,
+    _params: *mut CefContextMenuParams,
+    model: *mut CefMenuModel,
+) {
+    if !model.is_null() {
+        if let Some(clear_fn) = (*model).clear {
+            clear_fn(model);
+        }
+    }
+}
+
+unsafe extern "system" fn cmh_run_context_menu(
+    _self: *mut CefContextMenuHandler,
+    browser: *mut CefBrowser,
+    _frame: *mut CefFrame,
+    params: *mut CefContextMenuParams,
+    _model: *mut CefMenuModel,
+    callback: *mut CefRunContextMenuCallback,
+) -> c_int {
+    if !callback.is_null() {
+        if let Some(cancel_fn) = (*callback).cancel {
+            cancel_fn(callback);
+        }
+    }
+    if browser.is_null() || params.is_null() {
+        return 1;
+    }
+
+    let x = (*params).get_xcoord.map(|f| f(params)).unwrap_or(160);
+    let y = (*params).get_ycoord.map(|f| f(params)).unwrap_or(120);
+    let link_url = (*params)
+        .get_unfiltered_link_url
+        .map(|f| consume_cef_userfree_string(f(params)))
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            (*params)
+                .get_link_url
+                .map(|f| consume_cef_userfree_string(f(params)))
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+    let src_url = (*params)
+        .get_source_url
+        .map(|f| consume_cef_userfree_string(f(params)))
+        .unwrap_or_default();
+    let page_url = (*params)
+        .get_page_url
+        .map(|f| consume_cef_userfree_string(f(params)))
+        .unwrap_or_default();
+    let selection_text = (*params)
+        .get_selection_text
+        .map(|f| consume_cef_userfree_string(f(params)))
+        .unwrap_or_default();
+    let is_editable = (*params).is_editable.map(|f| f(params) != 0).unwrap_or(false);
+    let has_img = (*params)
+        .has_image_contents
+        .map(|f| f(params) != 0)
+        .unwrap_or(false);
+    let media_type = (*params).get_media_type.map(|f| f(params)).unwrap_or(0);
+    let is_image = has_img || media_type == 1;
+
+    let bptr = browser as usize;
+    if let Ok(mut shared) = shared_state().lock() {
+        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            shared.pending_context_menus.push(PageContextMenuEvent {
+                tab_id,
+                x,
+                y,
+                link_url,
+                src_url,
+                page_url,
+                selection_text,
+                is_editable,
+                is_image,
+            });
+        }
+    }
+    1
+}
+
 #[repr(C)]
 struct KestrelClient {
     raw: CefClient,
     ref_count: AtomicUsize,
     life_span: *mut KestrelLifeSpanHandler,
     display: *mut KestrelDisplayHandler,
+    load: *mut KestrelLoadHandler,
+    context_menu: *mut KestrelContextMenuHandler,
 }
 
 impl KestrelClient {
     fn new_raw(tab_id: String) -> *mut CefClient {
         let life_span = KestrelLifeSpanHandler::new_raw(tab_id);
         let display = KestrelDisplayHandler::new_raw();
+        let load = KestrelLoadHandler::new_raw();
+        let context_menu = KestrelContextMenuHandler::new_raw();
         let boxed = Box::new(Self {
             raw: CefClient {
                 base: CefBaseRefCounted {
@@ -556,7 +855,7 @@ impl KestrelClient {
                 },
                 get_audio_handler: std::ptr::null(),
                 get_command_handler: std::ptr::null(),
-                get_context_menu_handler: std::ptr::null(),
+                get_context_menu_handler: Some(client_get_context_menu_handler),
                 get_dialog_handler: std::ptr::null(),
                 get_display_handler: Some(client_get_display_handler),
                 get_download_handler: std::ptr::null(),
@@ -568,7 +867,7 @@ impl KestrelClient {
                 get_jsdialog_handler: std::ptr::null(),
                 get_keyboard_handler: std::ptr::null(),
                 get_life_span_handler: Some(client_get_life_span_handler),
-                get_load_handler: std::ptr::null(),
+                get_load_handler: Some(client_get_load_handler),
                 get_print_handler: std::ptr::null(),
                 get_render_handler: std::ptr::null(),
                 get_request_handler: std::ptr::null(),
@@ -577,6 +876,8 @@ impl KestrelClient {
             ref_count: AtomicUsize::new(1),
             life_span,
             display,
+            load,
+            context_menu,
         });
         Box::into_raw(boxed) as *mut CefClient
     }
@@ -604,6 +905,12 @@ unsafe extern "system" fn client_release(base: *mut CefBaseRefCounted) -> c_int 
         if !boxed.display.is_null() {
             dh_release(&mut (*boxed.display).raw.base);
         }
+        if !boxed.load.is_null() {
+            lh_release(&mut (*boxed.load).raw.base);
+        }
+        if !boxed.context_menu.is_null() {
+            cmh_release(&mut (*boxed.context_menu).raw.base);
+        }
         return 1;
     }
     0
@@ -623,6 +930,19 @@ unsafe extern "system" fn client_has_at_least_one_ref(base: *mut CefBaseRefCount
     }
     let this = &*(base as *const KestrelClient);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn client_get_context_menu_handler(
+    self_: *mut CefClient,
+) -> *mut CefContextMenuHandler {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelClient);
+    if !this.context_menu.is_null() {
+        cmh_add_ref(&mut (*this.context_menu).raw.base);
+    }
+    this.context_menu as *mut CefContextMenuHandler
 }
 
 unsafe extern "system" fn client_get_life_span_handler(
@@ -649,6 +969,19 @@ unsafe extern "system" fn client_get_display_handler(
         dh_add_ref(&mut (*this.display).raw.base);
     }
     this.display as *mut CefDisplayHandler
+}
+
+unsafe extern "system" fn client_get_load_handler(
+    self_: *mut CefClient,
+) -> *mut CefLoadHandler {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelClient);
+    if !this.load.is_null() {
+        lh_add_ref(&mut (*this.load).raw.base);
+    }
+    this.load as *mut CefLoadHandler
 }
 
 // ============================================================================
@@ -1072,11 +1405,17 @@ impl BrowserEngineModule {
         let mut popups = Vec::new();
         if let Ok(mut shared) = shared_state().lock() {
             for (tab_id, entry) in shared.tabs.iter_mut() {
-                if entry.title.is_some() || entry.url.is_some() {
+                if entry.title.is_some()
+                    || entry.url.is_some()
+                    || entry.favicon_url.is_some()
+                    || entry.is_loading.is_some()
+                {
                     updates.push(TabCefUpdate {
                         tab_id: tab_id.clone(),
                         title: entry.title.take(),
                         url: entry.url.take(),
+                        favicon_url: entry.favicon_url.take(),
+                        is_loading: entry.is_loading.take(),
                         can_go_back: entry.can_go_back,
                         can_go_forward: entry.can_go_forward,
                     });
@@ -1093,6 +1432,112 @@ impl BrowserEngineModule {
             popups.extend(shared.pending_popup_urls.drain(..));
         }
         (updates, popups)
+    }
+
+    pub fn drain_context_menu_events(&self) -> Vec<PageContextMenuEvent> {
+        shared_state()
+            .lock()
+            .map(|mut s| s.pending_context_menus.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn exec_frame_edit_cmd(&self, tab_id: &str, cmd: &str) -> bool {
+        let bptr = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
+        let Some(ptr) = bptr else {
+            return false;
+        };
+        let browser = ptr as *mut CefBrowser;
+        if browser.is_null() {
+            return false;
+        }
+        unsafe {
+            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+            if !valid {
+                return false;
+            }
+            if let Some(get_frame) = (*browser).get_main_frame {
+                let frame = get_frame(browser);
+                if !frame.is_null() {
+                    let ok = match cmd {
+                        "undo" => {
+                            if let Some(f) = (*frame).undo {
+                                f(frame);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        "redo" => {
+                            if let Some(f) = (*frame).redo {
+                                f(frame);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        "cut" => {
+                            if let Some(f) = (*frame).cut {
+                                f(frame);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        "copy" => {
+                            if let Some(f) = (*frame).copy {
+                                f(frame);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        "paste" => {
+                            if let Some(f) = (*frame).paste {
+                                f(frame);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        "select_all" => {
+                            if let Some(f) = (*frame).select_all {
+                                f(frame);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        "view_source" => {
+                            if let Some(f) = (*frame).view_source {
+                                f(frame);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        "print" => {
+                            if let Some(f) = (*frame).execute_java_script {
+                                let js = OwnedCefString::from_str("window.print();");
+                                let src = OwnedCefString::from_str("kestrel://page-action");
+                                f(frame, &js.raw, &src.raw, 0);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    };
+                    if let Some(rel) = (*frame).base.release {
+                        rel(&mut (*frame).base);
+                    }
+                    return ok;
+                }
+            }
+        }
+        false
     }
 
     pub fn navigate_existing_tab(&self, tab_id: &str, url: &str) -> bool {
@@ -1148,6 +1593,31 @@ impl BrowserEngineModule {
             }
             if let Some(reload) = (*browser).reload {
                 reload(browser);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn stop_tab_load(&self, tab_id: &str) -> bool {
+        let bptr = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
+        let Some(ptr) = bptr else {
+            return false;
+        };
+        let browser = ptr as *mut CefBrowser;
+        if browser.is_null() {
+            return false;
+        }
+        unsafe {
+            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+            if !valid {
+                return false;
+            }
+            if let Some(stop_fn) = (*browser).stop_load {
+                stop_fn(browser);
                 return true;
             }
         }

@@ -3,4 +3,7 @@ pub mod browser_engine;
 pub mod cef_bindings;
 pub mod command_bus;
 pub mod extension_host;
+pub mod favicon_cache;
+pub mod history_store;
+pub mod settings_store;
 pub mod tab_manager;

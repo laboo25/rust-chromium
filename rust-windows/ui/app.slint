@@ -1,9 +1,14 @@
 import { Theme } from "styles/theme.slint";
 import { RemixIcons } from "styles/remix_icons.slint";
 import { StartPage } from "views/start_page.slint";
+import { ExtensionsAndStorePage } from "views/extensions_page.slint";
+import { BrowserSystemPages } from "views/browser_pages.slint";
 import {
     TabItemData,
+    OmniboxSuggestionData,
     ExtensionItemData,
+    StoreExtensionData,
+    HistoryItemData,
     DownloadItemData,
     UserProfileData,
     SpeedDialItemData,
@@ -16,10 +21,21 @@ import {
     DrawerHeader,
     PopupCard,
     ExtensionRow,
-    MenuRowButton
+    MenuRowButton,
+    MenuDivider
 } from "components/reusable.slint";
 
-export { TabItemData, ExtensionItemData, DownloadItemData, UserProfileData, SpeedDialItemData }
+export {
+    Theme,
+    TabItemData,
+    OmniboxSuggestionData,
+    ExtensionItemData,
+    StoreExtensionData,
+    HistoryItemData,
+    DownloadItemData,
+    UserProfileData,
+    SpeedDialItemData
+}
 
 export component AppWindow inherits Window {
     no-frame: true;
@@ -32,46 +48,103 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.19";
+    in-out property <string> app-version: "v0.1.0-alpha.22";
     in-out property <[TabItemData]> tabs: [];
+    in-out property <[OmniboxSuggestionData]> omnibox-suggestions: [];
     in-out property <[ExtensionItemData]> extensions: [];
+    in-out property <[ExtensionItemData]> filtered-extensions: [];
+    in-out property <[StoreExtensionData]> store-items: [];
+    in-out property <[HistoryItemData]> history-items: [];
     in-out property <[DownloadItemData]> downloads: [];
     in-out property <[UserProfileData]> profiles: [];
     in-out property <[SpeedDialItemData]> speed-dials: [];
     in-out property <[SpeedDialItemData]> bookmark-dials: [];
+    in-out property <[SpeedDialItemData]> bookmark-list-items: [];
+    in-out property <string> newtab-bg-preset: "default";
+    in-out property <bool> newtab-has-bg-image: false;
+    in-out property <image> newtab-bg-image;
     in-out property <int> active-extension-count: 0;
     in-out property <string> active-page-url: "kestrel://start";
+    in-out property <bool> is-internal-page: true;
     in-out property <string> url-input: "";
     in-out property <string> current-title: "New Tab";
     in-out property <string> active-profile-name: "Default";
     in-out property <bool> can-go-back: false;
     in-out property <bool> can-go-forward: false;
+    in-out property <bool> is-page-loading: false;
+    in-out property <bool> is-secure-https: false;
+    in-out property <bool> url-copied: false;
     in-out property <bool> is-bookmarked: false;
     in-out property <bool> active-tab-pinned: false;
+    in-out property <bool> has-closed-tab: false;
     in-out property <bool> is-maximized: false;
     in-out property <bool> cef-runtime-ready: false;
     in-out property <string> cef-error-message: "";
     in-out property <bool> split-tabs-enabled: false;
     in-out property <string> split-url: "";
-    // Active relative popup: "", "extensions", "downloads", "users", "menu", "tab-menu"
+    out property <bool> url-bar-focused: address-bar.has-focus;
+
+    // Persisted Settings & Page Search/Filter State
+    in-out property <bool> developer-mode: false;
+    in-out property <bool> show-home-button: true;
+    in-out property <string> default-search-engine: "duckduckgo";
+    in-out property <string> tracking-prevention: "balanced";
+    in-out property <bool> do-not-track: true;
+    in-out property <bool> block-third-party-cookies: true;
+    in-out property <string> startup-url: "kestrel://start";
+    in-out property <string> ext-search-query: "";
+    in-out property <string> store-search-query: "";
+    in-out property <string> store-category: "All";
+    in-out property <string> history-search-query: "";
+    in-out property <string> bookmarks-search-query: "";
+    in-out property <string> ext-status-banner: "";
+    in-out property <string> settings-status-banner: "";
+
+    // Active relative popup: "", "omnibox", "extensions", "downloads", "users", "menu", "tab-menu", "url-menu", "page-menu"
     in-out property <string> active-panel: "";
     in-out property <string> context-tab-id: "";
     in-out property <string> context-tab-title: "";
     in-out property <bool> context-tab-pinned: false;
+    in-out property <bool> context-tab-is-start: true;
+    in-out property <bool> context-tab-bookmarked: false;
+    in-out property <bool> context-has-other-tabs: false;
+    in-out property <bool> context-has-tabs-right: false;
     in-out property <length> context-tab-anchor-x: 42px;
-    out property <float> popup-rect-x: root.active-panel == "" ? 0.0 : popup-card.x / 1px;
-    out property <float> popup-rect-y: root.active-panel == "" ? 0.0 : popup-card.y / 1px;
-    out property <float> popup-rect-w: root.active-panel == "" ? 0.0 : popup-card.width / 1px;
-    out property <float> popup-rect-h: root.active-panel == "" ? 0.0 : popup-card.height / 1px;
+
+    in-out property <bool> clipboard-has-text: false;
+    in-out property <string> paste-go-label: "Paste and Go";
+    in-out property <length> url-menu-anchor-x: 160px;
+
+    in-out property <float> ctx-page-x: 160.0;
+    in-out property <float> ctx-page-y: 140.0;
+    in-out property <string> ctx-link-url: "";
+    in-out property <string> ctx-src-url: "";
+    in-out property <string> ctx-selection-text: "";
+    in-out property <bool> ctx-page-editable: false;
+    in-out property <bool> ctx-page-is-image: false;
+
+    out property <bool> has-visible-popup: root.active-panel != "" && (root.active-panel != "omnibox" || root.omnibox-suggestions.length > 0);
+    out property <float> popup-rect-x: root.has-visible-popup ? popup-card.x / 1px : 0.0;
+    out property <float> popup-rect-y: root.has-visible-popup ? popup-card.y / 1px : 0.0;
+    out property <float> popup-rect-w: root.has-visible-popup ? popup-card.width / 1px : 0.0;
+    out property <float> popup-rect-h: root.has-visible-popup ? popup-card.height / 1px : 0.0;
 
     callback navigate-requested(string);
+    callback open-url-new-tab-requested(string);
+    callback omnibox-query-edited(string);
     callback reload-requested();
+    callback stop-load-requested();
     callback reload-tab-requested(string);
+    callback copy-url-requested();
+    callback copy-text-requested(string);
     callback start-search-requested(string, string);
     callback go-back-requested();
     callback go-forward-requested();
     callback go-home-requested();
+
     callback new-tab-requested();
+    callback new-tab-after-requested(string);
+    callback reopen-closed-tab-requested();
     callback duplicate-tab-requested();
     callback duplicate-specific-tab-requested(string);
     callback select-tab-requested(string);
@@ -79,14 +152,59 @@ export component AppWindow inherits Window {
     callback close-active-tab-requested();
     callback close-other-tabs-requested();
     callback close-other-tabs-except-requested(string);
+    callback close-tabs-to-right-requested(string);
     callback cycle-next-tab-requested();
     callback toggle-pin-tab-requested(string);
     callback toggle-pin-active-tab-requested();
+    callback prepare-tab-context-menu(string);
+    callback toggle-bookmark-tab-requested(string);
+    callback copy-tab-url-requested(string);
+    callback open-tab-in-split-requested(string);
+
+    callback prepare-url-context-menu();
+    callback url-menu-cut-requested();
+    callback url-menu-copy-requested();
+    callback url-menu-paste-requested();
+    callback url-menu-paste-and-go-requested();
+    callback page-menu-edit-cmd-requested(string);
+
     callback toggle-bookmark-requested();
+    callback add-bookmark-manual-requested(string, string);
     callback remove-bookmark-requested(string);
+    callback history-search-edited(string);
+    callback remove-history-item-requested(string);
+    callback clear-history-requested();
+    callback bookmarks-search-edited(string);
+
     callback toggle-extension-requested(string, bool);
+    callback toggle-ext-incognito-requested(string, bool);
+    callback toggle-ext-file-urls-requested(string, bool);
+    callback cycle-ext-site-access-requested(string);
+    callback install-store-extension-requested(string);
+    callback uninstall-extension-requested(string);
+    callback load-unpacked-extension-requested();
     callback reload-extensions-requested();
     callback open-extensions-folder-requested();
+    callback ext-search-edited(string);
+    callback store-filter-changed(string, string);
+
+    callback toggle-theme-requested();
+    callback toggle-developer-mode-requested(bool);
+    callback toggle-home-button-requested(bool);
+    callback set-default-search-engine-requested(string);
+    callback set-tracking-prevention-requested(string);
+    callback toggle-do-not-track-requested(bool);
+    callback toggle-block-cookies-requested(bool);
+    callback save-startup-url-requested(string);
+    callback clear-browsing-data-requested();
+
+    callback set-newtab-bg-preset-requested(string);
+    callback pick-newtab-bg-image-requested();
+    callback clear-newtab-bg-image-requested();
+    callback add-newtab-shortcut-requested(string, string);
+    callback remove-newtab-shortcut-requested(string);
+    callback reset-newtab-shortcuts-requested();
+
     callback open-downloads-folder-requested();
     callback clear-downloads-requested();
     callback toggle-split-tabs-requested();
@@ -114,8 +232,16 @@ export component AppWindow inherits Window {
         root.context-tab-title = title;
         root.context-tab-pinned = pinned;
         root.context-tab-anchor-x = anchor-x;
+        root.prepare-tab-context-menu(id);
         root.active-panel = "tab-menu";
         root.panel-changed("tab-menu");
+    }
+
+    function open-url-context-menu(anchor-x: length) {
+        root.url-menu-anchor-x = anchor-x;
+        root.prepare-url-context-menu();
+        root.active-panel = "url-menu";
+        root.panel-changed("url-menu");
     }
 
     public function focus-address-bar() {
@@ -131,6 +257,18 @@ export component AppWindow inherits Window {
                 root.toggle-panel("");
                 return EventResult.accept;
             }
+            if (ev.modifiers.control && ev.modifiers.shift && (ev.text == "t" || ev.text == "T")) {
+                root.reopen-closed-tab-requested();
+                return EventResult.accept;
+            }
+            if (ev.modifiers.control && ev.modifiers.shift && (ev.text == "o" || ev.text == "O")) {
+                root.navigate-requested("kestrel://bookmarks");
+                return EventResult.accept;
+            }
+            if (ev.modifiers.control && ev.modifiers.shift && (ev.text == "e" || ev.text == "E")) {
+                root.navigate-requested("kestrel://extensions");
+                return EventResult.accept;
+            }
             if (ev.modifiers.control && (ev.text == "t" || ev.text == "T")) {
                 root.new-tab-requested();
                 return EventResult.accept;
@@ -139,7 +277,19 @@ export component AppWindow inherits Window {
                 root.close-active-tab-requested();
                 return EventResult.accept;
             }
-            if (ev.modifiers.control && (ev.text == "l" || ev.text == "L")) {
+            if (ev.modifiers.control && (ev.text == "h" || ev.text == "H")) {
+                root.navigate-requested("kestrel://history");
+                return EventResult.accept;
+            }
+            if (ev.modifiers.control && (ev.text == "j" || ev.text == "J")) {
+                root.navigate-requested("kestrel://downloads");
+                return EventResult.accept;
+            }
+            if (ev.modifiers.control && ev.text == ",") {
+                root.navigate-requested("kestrel://settings");
+                return EventResult.accept;
+            }
+            if ((ev.modifiers.control && (ev.text == "l" || ev.text == "L")) || (ev.modifiers.alt && (ev.text == "d" || ev.text == "D"))) {
                 address-bar.focus-input();
                 return EventResult.accept;
             }
@@ -207,17 +357,19 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Scrollable Capsule Tab Island (clean single-layer inset, never pushes window controls off-screen)
+                    // Scrollable Capsule Tab Island
                     Rectangle {
-                        width: min(tabs-row.preferred-width + 33px, max(190px, root.width - 268px));
+                        width: min(tabs-row.preferred-width + 36px, max(190px, root.width - 268px));
                         height: 30px;
                         border-radius: Theme.radius-island;
                         background: Theme.bg-tab-island;
+                        border-width: 1px;
+                        border-color: Theme.border-hairline;
                         clip: true;
 
                         HorizontalLayout {
-                            padding-left: 2px;
-                            padding-right: 2px;
+                            padding-left: 3px;
+                            padding-right: 3px;
                             padding-top: 2px;
                             padding-bottom: 2px;
                             spacing: 3px;
@@ -276,7 +428,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Draggable Window Space (uses winit native drag_window)
+                    // Draggable Window Space
                     Rectangle {
                         horizontal-stretch: 1;
                         height: 100%;
@@ -336,7 +488,7 @@ export component AppWindow inherits Window {
                     padding-bottom: 4px;
                     spacing: 6px;
 
-                    // Navigation (Prev, Next, Refresh, Home)
+                    // Navigation (Prev, Next, Stop/Reload, Home)
                     VerticalLayout {
                         alignment: center;
                         HorizontalLayout {
@@ -347,7 +499,10 @@ export component AppWindow inherits Window {
                                 icon-size: 17px;
                                 icon-commands: RemixIcons.arrow-left-s-line;
                                 enabled: root.can-go-back;
-                                clicked => { root.go-back-requested(); }
+                                clicked => {
+                                    root-scope.focus();
+                                    root.go-back-requested();
+                                }
                             }
 
                             SvgIconButton {
@@ -355,26 +510,39 @@ export component AppWindow inherits Window {
                                 icon-size: 17px;
                                 icon-commands: RemixIcons.arrow-right-s-line;
                                 enabled: root.can-go-forward;
-                                clicked => { root.go-forward-requested(); }
+                                clicked => {
+                                    root-scope.focus();
+                                    root.go-forward-requested();
+                                }
                             }
 
                             SvgIconButton {
                                 corner-radius: 14px;
                                 icon-size: 15px;
-                                icon-commands: RemixIcons.refresh-line;
-                                clicked => { root.reload-requested(); }
+                                icon-commands: root.is-page-loading ? RemixIcons.close-line : RemixIcons.refresh-line;
+                                clicked => {
+                                    root-scope.focus();
+                                    if (root.is-page-loading) {
+                                        root.stop-load-requested();
+                                    } else {
+                                        root.reload-requested();
+                                    }
+                                }
                             }
 
-                            SvgIconButton {
+                            if root.show-home-button : SvgIconButton {
                                 corner-radius: 14px;
                                 icon-size: 15px;
                                 icon-commands: RemixIcons.home-4-line;
-                                clicked => { root.go-home-requested(); }
+                                clicked => {
+                                    root-scope.focus();
+                                    root.go-home-requested();
+                                }
                             }
                         }
                     }
 
-                    // URL Bar (Protocol Badge + Native TextInput Omnibox + Go Arrow + Bookmark Star)
+                    // URL Bar (Protocol Security Badge + Native TextInput Omnibox + Clear + Copy + Go + Bookmark Star)
                     Rectangle {
                         horizontal-stretch: 1;
                         height: 30px;
@@ -388,15 +556,17 @@ export component AppWindow inherits Window {
                             padding-right: 4px;
                             padding-top: 1px;
                             padding-bottom: 1px;
-                            spacing: 6px;
+                            spacing: 4px;
 
                             VerticalLayout {
                                 alignment: center;
                                 VectorIcon {
-                                    icon-commands: root.active-page-url == "kestrel://start"
+                                    icon-commands: root.is-internal-page
                                         ? RemixIcons.search-line
-                                        : RemixIcons.lock-2-fill;
-                                    icon-color: root.active-page-url == "kestrel://start" ? Theme.text-secondary : Theme.status-success;
+                                        : (root.is-secure-https ? RemixIcons.lock-2-fill : RemixIcons.lock-unlock-line);
+                                    icon-color: root.is-internal-page
+                                        ? Theme.text-secondary
+                                        : (root.is-secure-https ? Theme.status-success : Theme.status-warning);
                                     icon-size: 13px;
                                 }
                             }
@@ -405,20 +575,62 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 height: 28px;
                                 text <=> root.url-input;
-                                placeholder: "Search with DuckDuckGo or enter URL (Ctrl+L)";
+                                placeholder: "Search or enter URL (e.g. edge://extensions, kestrel://store)";
                                 font-size: 12.5px;
+                                edited(val) => { root.omnibox-query-edited(val); }
                                 submitted(val) => {
+                                    if (root.active-panel == "omnibox") {
+                                        root.toggle-panel("");
+                                    }
                                     root.navigate-requested(val);
                                     root-scope.focus();
                                 }
                                 escaped => {
+                                    if (root.active-panel == "omnibox") {
+                                        root.toggle-panel("");
+                                    }
                                     root.url-input = root.active-page-url == "kestrel://start" ? "" : root.active-page-url;
                                     root-scope.focus();
                                 }
+                                context-menu-requested(ax, ay) => {
+                                    root.open-url-context-menu(ax);
+                                }
                             }
 
-                            // Go / Navigate button
-                            VerticalLayout {
+                            // Clear URL text button while typing
+                            if address-bar.has-focus && root.url-input != "" : VerticalLayout {
+                                alignment: center;
+                                SvgIconButton {
+                                    width: 22px;
+                                    height: 22px;
+                                    corner-radius: 11px;
+                                    icon-size: 13px;
+                                    icon-commands: RemixIcons.close-line;
+                                    clicked => {
+                                        root.url-input = "";
+                                        root.omnibox-query-edited("");
+                                        address-bar.focus-input();
+                                    }
+                                }
+                            }
+
+                            // Copy URL button when viewing a web page
+                            if !address-bar.has-focus && !root.is-internal-page : VerticalLayout {
+                                alignment: center;
+                                SvgIconButton {
+                                    width: 24px;
+                                    height: 24px;
+                                    corner-radius: 12px;
+                                    icon-size: 13px;
+                                    icon-commands: RemixIcons.file-copy-line;
+                                    active-icon-commands: RemixIcons.check-line;
+                                    active: root.url-copied;
+                                    clicked => { root.copy-url-requested(); }
+                                }
+                            }
+
+                            // Go / Navigate button while typing or on Start Page
+                            if address-bar.has-focus || root.active-page-url == "kestrel://start" : VerticalLayout {
                                 alignment: center;
                                 SvgIconButton {
                                     width: 24px;
@@ -427,14 +639,17 @@ export component AppWindow inherits Window {
                                     icon-size: 14px;
                                     icon-commands: RemixIcons.arrow-right-line;
                                     clicked => {
+                                        if (root.active-panel == "omnibox") {
+                                            root.toggle-panel("");
+                                        }
                                         root.navigate-requested(root.url-input);
                                         root-scope.focus();
                                     }
                                 }
                             }
 
-                            // Bookmark Star
-                            VerticalLayout {
+                            // Bookmark Star on loaded web pages
+                            if !root.is-internal-page : VerticalLayout {
                                 alignment: center;
                                 SvgIconButton {
                                     width: 24px;
@@ -472,7 +687,7 @@ export component AppWindow inherits Window {
                                 icon-size: 15px;
                                 icon-commands: RemixIcons.puzzle-line;
                                 active-icon-commands: RemixIcons.puzzle-fill;
-                                active: root.active-panel == "extensions";
+                                active: root.active-panel == "extensions" || root.active-page-url == "kestrel://extensions" || root.active-page-url == "kestrel://store";
                                 clicked => { root.toggle-panel("extensions"); }
                             }
 
@@ -483,7 +698,7 @@ export component AppWindow inherits Window {
                                 icon-size: 15px;
                                 icon-commands: RemixIcons.download-2-line;
                                 active-icon-commands: RemixIcons.download-2-fill;
-                                active: root.active-panel == "downloads";
+                                active: root.active-panel == "downloads" || root.active-page-url == "kestrel://downloads";
                                 clicked => { root.toggle-panel("downloads"); }
                             }
 
@@ -525,9 +740,26 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+
+                // Bottom 2px page load progress bar along Nav Bar edge
+                if root.is-page-loading : Rectangle {
+                    x: 0px;
+                    y: parent.height - 2px;
+                    width: parent.width;
+                    height: 2px;
+                    background: Theme.accent-subtle;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width * 0.42;
+                        height: 2px;
+                        background: Theme.accent-primary;
+                    }
+                }
             }
 
-            // 3. MAIN WORKSPACE: Start Page / Chromium Viewport + Split Tabs + Side Drawer
+            // 3. MAIN WORKSPACE: Start Page / System Pages / Chromium Viewport + Split Tabs
             HorizontalLayout {
                 vertical-stretch: 1;
                 spacing: 0px;
@@ -542,16 +774,92 @@ export component AppWindow inherits Window {
                         app-version: root.app-version;
                         active-profile-name: root.active-profile-name;
                         active-extension-count: root.active-extension-count;
+                        selected-engine: root.default-search-engine;
                         speed-dials: root.speed-dials;
                         bookmark-dials: root.bookmark-dials;
+                        background-preset: root.newtab-bg-preset;
+                        has-background-image: root.newtab-has-bg-image;
+                        background-image: root.newtab-bg-image;
                         search-submitted(q, engine) => { root.start-search-requested(q, engine); }
                         open-url-requested(url) => { root.navigate-requested(url); }
                         remove-bookmark-requested(url) => { root.remove-bookmark-requested(url); }
-                        open-extensions-requested => { root.toggle-panel("extensions"); }
-                        toggle-theme-requested => { Theme.dark-mode = !Theme.dark-mode; }
+                        open-extensions-requested => { root.navigate-requested("kestrel://extensions"); }
+                        toggle-theme-requested => { root.toggle-theme-requested(); }
+                        set-background-preset-requested(preset) => { root.set-newtab-bg-preset-requested(preset); }
+                        pick-background-image-requested => { root.pick-newtab-bg-image-requested(); }
+                        clear-background-image-requested => { root.clear-newtab-bg-image-requested(); }
+                        add-shortcut-requested(title, url) => { root.add-newtab-shortcut-requested(title, url); }
+                        remove-shortcut-requested(id) => { root.remove-newtab-shortcut-requested(id); }
+                        reset-shortcuts-requested => { root.reset-newtab-shortcuts-requested(); }
                     }
 
-                    if root.active-page-url != "kestrel://start" : VerticalLayout {
+                    if root.active-page-url == "kestrel://extensions" || root.active-page-url == "kestrel://store" : ExtensionsAndStorePage {
+                        width: 100%;
+                        height: 100%;
+                        active-page: root.active-page-url == "kestrel://store" ? "store" : "installed";
+                        filtered-extensions: root.filtered-extensions;
+                        store-items: root.store-items;
+                        active-extension-count: root.active-extension-count;
+                        developer-mode: root.developer-mode;
+                        ext-search-query <=> root.ext-search-query;
+                        store-search-query <=> root.store-search-query;
+                        store-category: root.store-category;
+                        status-banner: root.ext-status-banner;
+                        navigate-page(url) => { root.navigate-requested(url); }
+                        ext-search-edited(q) => { root.ext-search-edited(q); }
+                        store-filter-changed(q, cat) => { root.store-filter-changed(q, cat); }
+                        toggle-developer-mode(val) => { root.toggle-developer-mode-requested(val); }
+                        load-unpacked => { root.load-unpacked-extension-requested(); }
+                        reload-extensions => { root.reload-extensions-requested(); }
+                        open-extensions-folder => { root.open-extensions-folder-requested(); }
+                        toggle-extension(id, en) => { root.toggle-extension-requested(id, en); }
+                        uninstall-extension(id) => { root.uninstall-extension-requested(id); }
+                        toggle-ext-incognito(id, val) => { root.toggle-ext-incognito-requested(id, val); }
+                        toggle-ext-file-urls(id, val) => { root.toggle-ext-file-urls-requested(id, val); }
+                        cycle-ext-site-access(id) => { root.cycle-ext-site-access-requested(id); }
+                        install-store-extension(id) => { root.install-store-extension-requested(id); }
+                    }
+
+                    if root.active-page-url == "kestrel://settings" || root.active-page-url == "kestrel://history" || root.active-page-url == "kestrel://bookmarks" || root.active-page-url == "kestrel://downloads" : BrowserSystemPages {
+                        width: 100%;
+                        height: 100%;
+                        active-page: root.active-page-url;
+                        app-version: root.app-version;
+                        show-home-button: root.show-home-button;
+                        developer-mode: root.developer-mode;
+                        default-search-engine: root.default-search-engine;
+                        tracking-prevention: root.tracking-prevention;
+                        do-not-track: root.do-not-track;
+                        block-third-party-cookies: root.block-third-party-cookies;
+                        startup-url <=> root.startup-url;
+                        settings-status-banner: root.settings-status-banner;
+                        history-search-query <=> root.history-search-query;
+                        history-items: root.history-items;
+                        bookmarks-search-query <=> root.bookmarks-search-query;
+                        bookmark-list-items: root.bookmark-list-items;
+                        downloads: root.downloads;
+                        navigate-page(url) => { root.navigate-requested(url); }
+                        open-url(url) => { root.navigate-requested(url); }
+                        toggle-theme => { root.toggle-theme-requested(); }
+                        toggle-home-button(val) => { root.toggle-home-button-requested(val); }
+                        toggle-developer-mode(val) => { root.toggle-developer-mode-requested(val); }
+                        set-default-search-engine(eng) => { root.set-default-search-engine-requested(eng); }
+                        set-tracking-prevention(mode) => { root.set-tracking-prevention-requested(mode); }
+                        toggle-do-not-track(val) => { root.toggle-do-not-track-requested(val); }
+                        toggle-block-cookies(val) => { root.toggle-block-cookies-requested(val); }
+                        save-startup-url(url) => { root.save-startup-url-requested(url); }
+                        clear-browsing-data => { root.clear-browsing-data-requested(); }
+                        history-search-edited(q) => { root.history-search-edited(q); }
+                        remove-history-item(url) => { root.remove-history-item-requested(url); }
+                        clear-history => { root.clear-history-requested(); }
+                        bookmarks-search-edited(q) => { root.bookmarks-search-edited(q); }
+                        add-bookmark-manual(u, t) => { root.add-bookmark-manual-requested(u, t); }
+                        remove-bookmark(url) => { root.remove-bookmark-requested(url); }
+                        open-downloads-folder => { root.open-downloads-folder-requested(); }
+                        clear-downloads => { root.clear-downloads-requested(); }
+                    }
+
+                    if !root.is-internal-page : VerticalLayout {
                         alignment: center;
                         padding: 24px;
                         spacing: 12px;
@@ -674,15 +982,25 @@ export component AppWindow inherits Window {
                             app-version: root.app-version;
                             active-profile-name: root.active-profile-name;
                             active-extension-count: root.active-extension-count;
+                            selected-engine: root.default-search-engine;
                             speed-dials: root.speed-dials;
                             bookmark-dials: root.bookmark-dials;
+                            background-preset: root.newtab-bg-preset;
+                            has-background-image: root.newtab-has-bg-image;
+                            background-image: root.newtab-bg-image;
                             search-submitted(q, engine) => {
                                 root.split-navigate-requested(q);
                             }
                             open-url-requested(url) => { root.split-navigate-requested(url); }
                             remove-bookmark-requested(url) => { root.remove-bookmark-requested(url); }
-                            open-extensions-requested => { root.toggle-panel("extensions"); }
-                            toggle-theme-requested => { Theme.dark-mode = !Theme.dark-mode; }
+                            open-extensions-requested => { root.navigate-requested("kestrel://extensions"); }
+                            toggle-theme-requested => { root.toggle-theme-requested(); }
+                            set-background-preset-requested(preset) => { root.set-newtab-bg-preset-requested(preset); }
+                            pick-background-image-requested => { root.pick-newtab-bg-image-requested(); }
+                            clear-background-image-requested => { root.clear-newtab-bg-image-requested(); }
+                            add-shortcut-requested(title, url) => { root.add-newtab-shortcut-requested(title, url); }
+                            remove-shortcut-requested(id) => { root.remove-newtab-shortcut-requested(id); }
+                            reset-shortcuts-requested => { root.reset-newtab-shortcuts-requested(); }
                         }
 
                         if root.split-url != "" && root.split-url != "kestrel://start" : VerticalLayout {
@@ -734,13 +1052,13 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                    }
                 }
             }
         }
-        }
 
         // Click-outside scrim closes any open relative popup
-        if root.active-panel != "" : TouchArea {
+        if root.has-visible-popup : TouchArea {
             x: 0px;
             y: root.active-panel == "tab-menu" ? Theme.top-bar-height : (Theme.top-bar-height + Theme.nav-bar-height);
             width: 100%;
@@ -748,25 +1066,54 @@ export component AppWindow inherits Window {
             clicked => { root.toggle-panel(""); }
         }
 
-        // Relative floating popup anchored beneath Extensions / Downloads / Users / 3-Dot / Tab Header
+        // Relative floating popup anchored beneath Omnibox / Context Menus / Extensions / Downloads / Users / 3-Dot
         popup-card := PopupCard {
-            visible: root.active-panel != "";
-            width: root.active-panel == "tab-menu" ? 228px : 316px;
+            visible: root.has-visible-popup;
+            width: (root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu") ? 252px :
+                   root.active-panel == "omnibox" ? max(360px, min(680px, root.width - 340px)) :
+                                                    320px;
             height: popup-body.preferred-height;
-            y: root.active-panel == "tab-menu" ? (Theme.top-bar-height + 4px) : (Theme.top-bar-height + Theme.nav-bar-height + 6px);
+            y: root.active-panel == "tab-menu"  ? (Theme.top-bar-height + 4px) :
+               root.active-panel == "url-menu"  ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
+               root.active-panel == "omnibox"   ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
+               root.active-panel == "page-menu" ? max(Theme.top-bar-height + Theme.nav-bar-height + 4px, min(root.height - popup-body.preferred-height - 8px, root.ctx-page-y * 1px)) :
+                                                  (Theme.top-bar-height + Theme.nav-bar-height + 6px);
             x: root.active-panel == "tab-menu"
-                ? max(8px, min(root.width - 228px - 8px, root.context-tab-anchor-x - 16px))
-                : max(12px, min(root.width - 316px - 8px,
-                    root.active-panel == "extensions" ? root.width - 316px - 133px :
-                    root.active-panel == "downloads"  ? root.width - 316px - 105px :
-                    root.active-panel == "users"      ? root.width - 316px - 40px :
-                                                        root.width - 316px - 8px));
+                ? max(8px, min(root.width - 252px - 8px, root.context-tab-anchor-x - 16px))
+                : (root.active-panel == "url-menu"
+                    ? max(8px, min(root.width - 252px - 8px, root.url-menu-anchor-x - 16px))
+                    : (root.active-panel == "page-menu"
+                        ? max(8px, min(root.width - 252px - 8px, root.ctx-page-x * 1px))
+                        : (root.active-panel == "omnibox"
+                            ? 132px
+                            : max(12px, min(root.width - 320px - 8px,
+                                root.active-panel == "extensions" ? root.width - 320px - 133px :
+                                root.active-panel == "downloads"  ? root.width - 320px - 105px :
+                                root.active-panel == "users"      ? root.width - 320px - 40px :
+                                                                    root.width - 320px - 8px)))));
 
             popup-body := VerticalLayout {
-                padding: 14px;
-                spacing: 12px;
+                padding: (root.active-panel == "omnibox" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu") ? 8px : 14px;
+                spacing: (root.active-panel == "omnibox" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu") ? 4px : 10px;
                 alignment: start;
 
+                // OMNIBOX SUGGESTIONS
+                if root.active-panel == "omnibox" : VerticalLayout {
+                    spacing: 4px;
+
+                    for s in root.omnibox-suggestions : MenuRowButton {
+                        title: s.title;
+                        subtitle: s.url;
+                        active: s.kind == "bookmark" || s.kind == "page";
+                        clicked => {
+                            root.toggle-panel("");
+                            root.navigate-requested(s.url);
+                            root-scope.focus();
+                        }
+                    }
+                }
+
+                // TAB RIGHT-CLICK CONTEXT MENU
                 if root.active-panel == "tab-menu" : VerticalLayout {
                     spacing: 4px;
 
@@ -776,20 +1123,25 @@ export component AppWindow inherits Window {
                     }
 
                     MenuRowButton {
-                        title: "New Tab";
+                        compact: true;
+                        title: "New Tab to the Right";
+                        shortcut: "Ctrl+T";
                         clicked => {
-                            root.new-tab-requested();
+                            root.new-tab-after-requested(root.context-tab-id);
                             root.toggle-panel("");
                         }
                     }
                     MenuRowButton {
+                        compact: true;
                         title: "Reload Tab";
+                        shortcut: "Ctrl+R";
                         clicked => {
                             root.reload-tab-requested(root.context-tab-id);
                             root.toggle-panel("");
                         }
                     }
                     MenuRowButton {
+                        compact: true;
                         title: "Duplicate Tab";
                         clicked => {
                             root.duplicate-specific-tab-requested(root.context-tab-id);
@@ -797,21 +1149,69 @@ export component AppWindow inherits Window {
                         }
                     }
                     MenuRowButton {
+                        compact: true;
                         title: root.context-tab-pinned ? "Unpin Tab" : "Pin Tab";
                         clicked => {
                             root.toggle-pin-tab-requested(root.context-tab-id);
                             root.toggle-panel("");
                         }
                     }
+                    if !root.context-tab-is-start : MenuRowButton {
+                        compact: true;
+                        title: root.context-tab-bookmarked ? "Remove Bookmark" : "Bookmark This Tab";
+                        clicked => {
+                            root.toggle-bookmark-tab-requested(root.context-tab-id);
+                            root.toggle-panel("");
+                        }
+                    }
+                    if !root.context-tab-is-start : MenuRowButton {
+                        compact: true;
+                        title: "Copy Tab URL";
+                        clicked => {
+                            root.copy-tab-url-requested(root.context-tab-id);
+                            root.toggle-panel("");
+                        }
+                    }
+                    if !root.context-tab-is-start : MenuRowButton {
+                        compact: true;
+                        title: "Open in Split View";
+                        clicked => {
+                            root.open-tab-in-split-requested(root.context-tab-id);
+                            root.toggle-panel("");
+                        }
+                    }
+                    if root.has-closed-tab : MenuRowButton {
+                        compact: true;
+                        title: "Reopen Closed Tab";
+                        shortcut: "Ctrl+Shift+T";
+                        clicked => {
+                            root.reopen-closed-tab-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuDivider {}
                     MenuRowButton {
+                        compact: true;
+                        title: "Close Tabs to the Right";
+                        enabled: root.context-has-tabs-right;
+                        clicked => {
+                            root.close-tabs-to-right-requested(root.context-tab-id);
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
                         title: "Close Other Tabs";
+                        enabled: root.context-has-other-tabs;
                         clicked => {
                             root.close-other-tabs-except-requested(root.context-tab-id);
                             root.toggle-panel("");
                         }
                     }
                     MenuRowButton {
+                        compact: true;
                         title: "Close Tab";
+                        shortcut: "Ctrl+W";
                         danger: true;
                         clicked => {
                             root.close-tab-requested(root.context-tab-id);
@@ -820,32 +1220,314 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // URL BAR RIGHT-CLICK CONTEXT MENU
+                if root.active-panel == "url-menu" : VerticalLayout {
+                    spacing: 4px;
+
+                    MenuRowButton {
+                        compact: true;
+                        title: "Cut";
+                        shortcut: "Ctrl+X";
+                        enabled: root.url-input != "";
+                        clicked => {
+                            root.url-menu-cut-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "Copy";
+                        shortcut: "Ctrl+C";
+                        enabled: root.url-input != "";
+                        clicked => {
+                            root.url-menu-copy-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "Paste";
+                        shortcut: "Ctrl+V";
+                        enabled: root.clipboard-has-text;
+                        clicked => {
+                            root.url-menu-paste-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: root.paste-go-label;
+                        enabled: root.clipboard-has-text;
+                        clicked => {
+                            root.url-menu-paste-and-go-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuDivider {}
+                    MenuRowButton {
+                        compact: true;
+                        title: "Select All";
+                        shortcut: "Ctrl+A";
+                        clicked => {
+                            address-bar.select-all-input();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "Clear Address Bar";
+                        enabled: root.url-input != "";
+                        clicked => {
+                            root.url-input = "";
+                            root.omnibox-query-edited("");
+                            address-bar.focus-input();
+                            root.toggle-panel("");
+                        }
+                    }
+                    if !root.is-internal-page : MenuRowButton {
+                        compact: true;
+                        title: root.is-bookmarked ? "Remove Bookmark" : "Bookmark This Page";
+                        clicked => {
+                            root.toggle-bookmark-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                }
+
+                // BROWSER PAGE RIGHT-CLICK CONTEXT MENU (intercepted from Chromium CEF)
+                if root.active-panel == "page-menu" : VerticalLayout {
+                    spacing: 3px;
+
+                    if root.ctx-link-url != "" : VerticalLayout {
+                        spacing: 3px;
+                        MenuRowButton {
+                            compact: true;
+                            title: "Open Link in New Tab";
+                            clicked => {
+                                root.open-url-new-tab-requested(root.ctx-link-url);
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            title: "Open Link in Split View";
+                            clicked => {
+                                if (!root.split-tabs-enabled) {
+                                    root.toggle-split-tabs-requested();
+                                }
+                                root.split-navigate-requested(root.ctx-link-url);
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            title: "Copy Link Address";
+                            clicked => {
+                                root.copy-text-requested(root.ctx-link-url);
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuDivider {}
+                    }
+
+                    if root.ctx-page-is-image && root.ctx-src-url != "" : VerticalLayout {
+                        spacing: 3px;
+                        MenuRowButton {
+                            compact: true;
+                            title: "Open Image in New Tab";
+                            clicked => {
+                                root.open-url-new-tab-requested(root.ctx-src-url);
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            title: "Copy Image Address";
+                            clicked => {
+                                root.copy-text-requested(root.ctx-src-url);
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuDivider {}
+                    }
+
+                    if root.ctx-selection-text != "" : VerticalLayout {
+                        spacing: 3px;
+                        MenuRowButton {
+                            compact: true;
+                            title: "Copy Selection";
+                            shortcut: "Ctrl+C";
+                            clicked => {
+                                root.copy-text-requested(root.ctx-selection-text);
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            title: "Search Web for Selection";
+                            clicked => {
+                                root.start-search-requested(root.ctx-selection-text, root.default-search-engine);
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuDivider {}
+                    }
+
+                    if root.ctx-page-editable : VerticalLayout {
+                        spacing: 3px;
+                        MenuRowButton {
+                            compact: true;
+                            title: "Undo";
+                            shortcut: "Ctrl+Z";
+                            clicked => {
+                                root.page-menu-edit-cmd-requested("undo");
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            title: "Cut";
+                            shortcut: "Ctrl+X";
+                            clicked => {
+                                root.page-menu-edit-cmd-requested("cut");
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            title: "Copy";
+                            shortcut: "Ctrl+C";
+                            clicked => {
+                                root.page-menu-edit-cmd-requested("copy");
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            title: "Paste";
+                            shortcut: "Ctrl+V";
+                            clicked => {
+                                root.page-menu-edit-cmd-requested("paste");
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuDivider {}
+                    }
+
+                    MenuRowButton {
+                        compact: true;
+                        title: "Back";
+                        shortcut: "Alt+Left";
+                        enabled: root.can-go-back;
+                        clicked => {
+                            root.go-back-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "Forward";
+                        shortcut: "Alt+Right";
+                        enabled: root.can-go-forward;
+                        clicked => {
+                            root.go-forward-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: root.is-page-loading ? "Stop Loading" : "Reload Page";
+                        shortcut: "Ctrl+R";
+                        clicked => {
+                            if (root.is-page-loading) {
+                                root.stop-load-requested();
+                            } else {
+                                root.reload-requested();
+                            }
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuDivider {}
+                    MenuRowButton {
+                        compact: true;
+                        title: "Copy Page URL";
+                        enabled: !root.is-internal-page;
+                        clicked => {
+                            root.copy-url-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: root.is-bookmarked ? "Remove Bookmark" : "Bookmark This Page";
+                        enabled: !root.is-internal-page;
+                        clicked => {
+                            root.toggle-bookmark-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "Select All";
+                        shortcut: "Ctrl+A";
+                        clicked => {
+                            root.page-menu-edit-cmd-requested("select_all");
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "View Page Source";
+                        clicked => {
+                            root.page-menu-edit-cmd-requested("view_source");
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "Print Page...";
+                        shortcut: "Ctrl+P";
+                        clicked => {
+                            root.page-menu-edit-cmd-requested("print");
+                            root.toggle-panel("");
+                        }
+                    }
+                }
+
+                // EXTENSIONS POPOVER
                 if root.active-panel == "extensions" : VerticalLayout {
                     spacing: 10px;
 
                     DrawerHeader {
-                        title: "Extensions (MV2/MV3)";
+                        title: "Extensions (" + root.active-extension-count + ")";
                         close-requested => { root.toggle-panel(""); }
                     }
 
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: 6px;
 
                         CompactActionButton {
                             horizontal-stretch: 1;
-                            label: "Reload";
-                            clicked => { root.reload-extensions-requested(); }
+                            label: "Manage Extensions";
+                            primary: true;
+                            clicked => {
+                                root.navigate-requested("kestrel://extensions");
+                                root.toggle-panel("");
+                            }
                         }
 
                         CompactActionButton {
                             horizontal-stretch: 1;
-                            label: "Open Folder";
-                            clicked => { root.open-extensions-folder-requested(); }
+                            label: "Get More";
+                            clicked => {
+                                root.navigate-requested("kestrel://store");
+                                root.toggle-panel("");
+                            }
                         }
                     }
 
                     if root.extensions.length == 0 : Text {
-                        text: "No unpacked extensions found in extensions/ folder.";
+                        text: "No extensions installed yet. Open Extension Store to install add-ons.";
                         color: Theme.text-secondary;
                         font-size: 12px;
                         wrap: word-wrap;
@@ -855,8 +1537,25 @@ export component AppWindow inherits Window {
                         ext: ext;
                         toggled(id, en) => { root.toggle-extension-requested(id, en); }
                     }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            height: 28px;
+                            label: "Reload";
+                            clicked => { root.reload-extensions-requested(); }
+                        }
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            height: 28px;
+                            label: "Open Folder";
+                            clicked => { root.open-extensions-folder-requested(); }
+                        }
+                    }
                 }
 
+                // DOWNLOADS POPOVER
                 if root.active-panel == "downloads" : VerticalLayout {
                     spacing: 10px;
 
@@ -870,14 +1569,18 @@ export component AppWindow inherits Window {
 
                         CompactActionButton {
                             horizontal-stretch: 1;
-                            label: "Open Folder";
-                            clicked => { root.open-downloads-folder-requested(); }
+                            label: "All Downloads";
+                            primary: true;
+                            clicked => {
+                                root.navigate-requested("kestrel://downloads");
+                                root.toggle-panel("");
+                            }
                         }
 
                         CompactActionButton {
                             horizontal-stretch: 1;
-                            label: "Clear";
-                            clicked => { root.clear-downloads-requested(); }
+                            label: "Open Folder";
+                            clicked => { root.open-downloads-folder-requested(); }
                         }
                     }
 
@@ -890,9 +1593,11 @@ export component AppWindow inherits Window {
                     for item in root.downloads : MenuRowButton {
                         title: item.filename;
                         subtitle: item.size_label + " · " + item.status;
+                        clicked => { root.open-downloads-folder-requested(); }
                     }
                 }
 
+                // PROFILES POPOVER
                 if root.active-panel == "users" : VerticalLayout {
                     spacing: 10px;
 
@@ -909,8 +1614,9 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // 3-DOT MAIN BROWSER MENU
                 if root.active-panel == "menu" : VerticalLayout {
-                    spacing: 6px;
+                    spacing: 4px;
 
                     DrawerHeader {
                         title: "Kestrel Menu (" + root.app-version + ")";
@@ -918,13 +1624,25 @@ export component AppWindow inherits Window {
                     }
 
                     MenuRowButton {
-                        title: "New Tab (Ctrl+T)";
+                        compact: true;
+                        title: "New Tab";
+                        shortcut: "Ctrl+T";
                         clicked => {
                             root.new-tab-requested();
                             root.toggle-panel("");
                         }
                     }
+                    if root.has-closed-tab : MenuRowButton {
+                        compact: true;
+                        title: "Reopen Closed Tab";
+                        shortcut: "Ctrl+Shift+T";
+                        clicked => {
+                            root.reopen-closed-tab-requested();
+                            root.toggle-panel("");
+                        }
+                    }
                     MenuRowButton {
+                        compact: true;
                         title: "Duplicate Current Tab";
                         clicked => {
                             root.duplicate-tab-requested();
@@ -932,55 +1650,80 @@ export component AppWindow inherits Window {
                         }
                     }
                     MenuRowButton {
-                        title: "Reload Current Tab (Ctrl+R)";
-                        clicked => {
-                            root.reload-requested();
-                            root.toggle-panel("");
-                        }
-                    }
-                    MenuRowButton {
-                        title: root.active-tab-pinned ? "Unpin Current Tab" : "Pin Current Tab";
-                        clicked => {
-                            root.toggle-pin-active-tab-requested();
-                            root.toggle-panel("");
-                        }
-                    }
-                    MenuRowButton {
+                        compact: true;
                         title: root.split-tabs-enabled ? "Exit Split Tabs" : "Enable Split Tabs";
                         clicked => {
                             root.toggle-split-tabs-requested();
                             root.toggle-panel("");
                         }
                     }
+                    MenuDivider {}
                     MenuRowButton {
-                        title: Theme.dark-mode ? "Switch to Light Theme" : "Switch to Dark Theme";
+                        compact: true;
+                        title: "History";
+                        shortcut: "Ctrl+H";
                         clicked => {
-                            Theme.dark-mode = !Theme.dark-mode;
-                        }
-                    }
-                    MenuRowButton {
-                        title: "Extensions Manager";
-                        clicked => {
-                            root.active-panel = "extensions";
-                            root.panel-changed("extensions");
-                        }
-                    }
-                    MenuRowButton {
-                        title: "Downloads";
-                        clicked => {
-                            root.active-panel = "downloads";
-                            root.panel-changed("downloads");
-                        }
-                    }
-                    MenuRowButton {
-                        title: "Close Other Tabs";
-                        clicked => {
-                            root.close-other-tabs-requested();
+                            root.navigate-requested("kestrel://history");
                             root.toggle-panel("");
                         }
                     }
                     MenuRowButton {
-                        title: "Close Current Tab (Ctrl+W)";
+                        compact: true;
+                        title: "Bookmarks";
+                        shortcut: "Ctrl+Shift+O";
+                        clicked => {
+                            root.navigate-requested("kestrel://bookmarks");
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "Downloads";
+                        shortcut: "Ctrl+J";
+                        clicked => {
+                            root.navigate-requested("kestrel://downloads");
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "Extensions Manager";
+                        shortcut: "Ctrl+Shift+E";
+                        clicked => {
+                            root.navigate-requested("kestrel://extensions");
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "Kestrel Extension Store";
+                        clicked => {
+                            root.navigate-requested("kestrel://store");
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "Settings";
+                        shortcut: "Ctrl+,";
+                        clicked => {
+                            root.navigate-requested("kestrel://settings");
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuDivider {}
+                    MenuRowButton {
+                        compact: true;
+                        title: Theme.dark-mode ? "Switch to Light Theme" : "Switch to Dark Theme";
+                        clicked => {
+                            root.toggle-theme-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        title: "Close Current Tab";
+                        shortcut: "Ctrl+W";
                         danger: true;
                         clicked => {
                             root.close-active-tab-requested();

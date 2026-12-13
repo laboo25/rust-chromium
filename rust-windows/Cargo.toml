@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-browser"
-version = "0.1.0-alpha.19"
+version = "0.1.0-alpha.22"
 edition = "2021"
 authors = ["Kestrel Browser Contributors"]
 description = "Chromium-based desktop browser for Windows built with Rust, Slint UI, and Chromium Embedded Framework (CEF) with extension support."
@@ -16,12 +16,18 @@ uuid = { version = "1.11", features = ["v4"] }
 dirs = "5.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = "2.10"
+image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg", "webp", "bmp", "gif"] }
+arboard = "3.4"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_UI_Controls_Dialogs",
   "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Shell",
+  "Win32_System_Com",
   "Win32_System_LibraryLoader",
 ] }
 

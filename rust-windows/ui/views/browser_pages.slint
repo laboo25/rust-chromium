@@ -1,0 +1,880 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../styles/theme.slint";
+import { RemixIcons } from "../styles/remix_icons.slint";
+import {
+    HistoryItemData,
+    DownloadItemData,
+    SpeedDialItemData,
+    CompactActionButton,
+    FilterPillButton,
+    MenuRowButton,
+    OmniboxInput,
+    ToggleSwitch,
+    VectorIcon
+} from "../components/reusable.slint";
+
+export component BrowserSystemPages inherits Rectangle {
+    in property <string> active-page: "kestrel://settings";
+    in property <string> app-version: "v0.1.0-alpha.22";
+    in property <bool> show-home-button: true;
+    in property <bool> developer-mode: false;
+    in property <string> default-search-engine: "duckduckgo";
+    in property <string> tracking-prevention: "balanced";
+    in property <bool> do-not-track: true;
+    in property <bool> block-third-party-cookies: true;
+    in-out property <string> startup-url: "kestrel://start";
+    in property <string> settings-status-banner: "";
+    in-out property <string> history-search-query: "";
+    in-out property <[HistoryItemData]> history-items: [];
+    in-out property <string> bookmarks-search-query: "";
+    in-out property <[SpeedDialItemData]> bookmark-list-items: [];
+    in-out property <[DownloadItemData]> downloads: [];
+
+    private property <string> new-bm-url: "";
+    private property <string> new-bm-title: "";
+
+    callback navigate-page(string);
+    callback open-url(string);
+    callback toggle-theme();
+    callback toggle-home-button(bool);
+    callback toggle-developer-mode(bool);
+    callback set-default-search-engine(string);
+    callback set-tracking-prevention(string);
+    callback toggle-do-not-track(bool);
+    callback toggle-block-cookies(bool);
+    callback save-startup-url(string);
+    callback clear-browsing-data();
+    callback history-search-edited(string);
+    callback remove-history-item(string);
+    callback clear-history();
+    callback bookmarks-search-edited(string);
+    callback add-bookmark-manual(string, string);
+    callback remove-bookmark(string);
+    callback open-downloads-folder();
+    callback clear-downloads();
+
+    background: Theme.bg-canvas;
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        // Shared Edge-style Left Rail
+        Rectangle {
+            width: 230px;
+            background: Theme.bg-chrome;
+            border-width: 1px;
+            border-color: Theme.border-hairline;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    padding-bottom: 8px;
+
+                    VectorIcon {
+                        width: 22px;
+                        height: 22px;
+                        icon-size: 18px;
+                        icon-commands: root.active-page == "kestrel://history"
+                            ? RemixIcons.history-line
+                            : (root.active-page == "kestrel://bookmarks"
+                                ? RemixIcons.star-fill
+                                : (root.active-page == "kestrel://downloads"
+                                    ? RemixIcons.download-2-fill
+                                    : RemixIcons.settings-3-line));
+                        icon-color: Theme.accent-primary;
+                    }
+
+                    Text {
+                        text: "Kestrel Pages";
+                        color: Theme.text-primary;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                MenuRowButton {
+                    title: "Settings";
+                    active: root.active-page == "kestrel://settings";
+                    clicked => { root.navigate-page("kestrel://settings"); }
+                }
+
+                MenuRowButton {
+                    title: "History";
+                    shortcut: "Ctrl+H";
+                    active: root.active-page == "kestrel://history";
+                    clicked => { root.navigate-page("kestrel://history"); }
+                }
+
+                MenuRowButton {
+                    title: "Bookmarks";
+                    shortcut: "Ctrl+Shift+O";
+                    active: root.active-page == "kestrel://bookmarks";
+                    clicked => { root.navigate-page("kestrel://bookmarks"); }
+                }
+
+                MenuRowButton {
+                    title: "Downloads";
+                    shortcut: "Ctrl+J";
+                    active: root.active-page == "kestrel://downloads";
+                    clicked => { root.navigate-page("kestrel://downloads"); }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border-hairline;
+                }
+
+                MenuRowButton {
+                    title: "Extensions Manager";
+                    compact: true;
+                    clicked => { root.navigate-page("kestrel://extensions"); }
+                }
+
+                MenuRowButton {
+                    title: "Extension Store";
+                    compact: true;
+                    clicked => { root.navigate-page("kestrel://store"); }
+                }
+            }
+        }
+
+        // Main Content Area
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+
+            // Header Bar
+            Rectangle {
+                height: 62px;
+                background: Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border-hairline;
+
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 14px;
+                    alignment: space-between;
+
+                    Text {
+                        text: root.active-page == "kestrel://history"
+                            ? "Browsing History"
+                            : (root.active-page == "kestrel://bookmarks"
+                                ? "Bookmarks & Favorites"
+                                : (root.active-page == "kestrel://downloads"
+                                    ? "Downloads"
+                                    : "Browser Settings"));
+                        color: Theme.text-primary;
+                        font-size: 18px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    if root.active-page == "kestrel://history" : HorizontalLayout {
+                        spacing: 8px;
+
+                        Rectangle {
+                            width: 240px;
+                            height: 34px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 17px;
+                            background: Theme.bg-input;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                OmniboxInput {
+                                    horizontal-stretch: 1;
+                                    height: 32px;
+                                    text <=> root.history-search-query;
+                                    placeholder: "Search history...";
+                                    font-size: 12.5px;
+                                    edited(q) => { root.history-search-edited(q); }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            CompactActionButton {
+                                label: "Clear History";
+                                danger: true;
+                                clicked => { root.clear-history(); }
+                            }
+                        }
+                    }
+
+                    if root.active-page == "kestrel://bookmarks" : Rectangle {
+                        width: 260px;
+                        height: 34px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 17px;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: Theme.border-hairline;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            OmniboxInput {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                text <=> root.bookmarks-search-query;
+                                placeholder: "Search bookmarks...";
+                                font-size: 12.5px;
+                                edited(q) => { root.bookmarks-search-edited(q); }
+                            }
+                        }
+                    }
+
+                    if root.active-page == "kestrel://downloads" : HorizontalLayout {
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            CompactActionButton {
+                                label: "Open Downloads Folder";
+                                primary: true;
+                                clicked => { root.open-downloads-folder(); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            CompactActionButton {
+                                label: "Clear List";
+                                clicked => { root.clear-downloads(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: start;
+
+                    // ============================================================
+                    // SETTINGS PAGE
+                    // ============================================================
+                    if root.active-page == "kestrel://settings" : VerticalLayout {
+                        spacing: 16px;
+
+                        if root.settings-status-banner != "" : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.accent-subtle;
+                            border-width: 1px;
+                            border-color: Theme.accent-primary;
+
+                            HorizontalLayout {
+                                padding: 12px;
+                                Text {
+                                    text: root.settings-status-banner;
+                                    color: Theme.text-primary;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                }
+                            }
+                        }
+
+                        // Appearance & Toolbar
+                        Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 14px;
+
+                                Text {
+                                    text: "Appearance & Toolbar";
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Dark Mode";
+                                            color: Theme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: "Use dark surfaces across tabs, menus, and internal pages.";
+                                            color: Theme.text-secondary;
+                                            font-size: 11.5px;
+                                        }
+                                    }
+                                    ToggleSwitch {
+                                        checked: Theme.dark-mode;
+                                        toggled(_) => { root.toggle-theme(); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Show Home Button";
+                                            color: Theme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: "Display the Home icon button in the navigation toolbar.";
+                                            color: Theme.text-secondary;
+                                            font-size: 11.5px;
+                                        }
+                                    }
+                                    ToggleSwitch {
+                                        checked: root.show-home-button;
+                                        toggled(v) => { root.toggle-home-button(v); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Extension Developer Mode";
+                                            color: Theme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: "Show unpacked folder loading controls on edge://extensions.";
+                                            color: Theme.text-secondary;
+                                            font-size: 11.5px;
+                                        }
+                                    }
+                                    ToggleSwitch {
+                                        checked: root.developer-mode;
+                                        toggled(v) => { root.toggle-developer-mode(v); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Search Engine & Startup
+                        Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 14px;
+
+                                Text {
+                                    text: "Search Engine & Home URL";
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: "Address bar search engine";
+                                        color: Theme.text-primary;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        FilterPillButton {
+                                            label: "DuckDuckGo";
+                                            active: root.default-search-engine == "duckduckgo";
+                                            clicked => { root.set-default-search-engine("duckduckgo"); }
+                                        }
+                                        FilterPillButton {
+                                            label: "Google";
+                                            active: root.default-search-engine == "google";
+                                            clicked => { root.set-default-search-engine("google"); }
+                                        }
+                                        FilterPillButton {
+                                            label: "GitHub";
+                                            active: root.default-search-engine == "github";
+                                            clicked => { root.set-default-search-engine("github"); }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: 34px;
+                                        border-radius: Theme.radius-sm;
+                                        background: Theme.bg-input;
+                                        border-width: 1px;
+                                        border-color: Theme.border-hairline;
+
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            OmniboxInput {
+                                                horizontal-stretch: 1;
+                                                height: 32px;
+                                                text <=> root.startup-url;
+                                                placeholder: "kestrel://start or https://...";
+                                                font-size: 12.5px;
+                                                submitted(v) => { root.save-startup-url(v); }
+                                            }
+                                        }
+                                    }
+
+                                    CompactActionButton {
+                                        label: "Save Home URL";
+                                        primary: true;
+                                        clicked => { root.save-startup-url(root.startup-url); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Privacy & Security
+                        Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 14px;
+
+                                Text {
+                                    text: "Privacy & Security";
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: "Tracking Prevention Level";
+                                        color: Theme.text-primary;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        FilterPillButton {
+                                            label: "Basic";
+                                            active: root.tracking-prevention == "basic";
+                                            clicked => { root.set-tracking-prevention("basic"); }
+                                        }
+                                        FilterPillButton {
+                                            label: "Balanced";
+                                            active: root.tracking-prevention == "balanced";
+                                            clicked => { root.set-tracking-prevention("balanced"); }
+                                        }
+                                        FilterPillButton {
+                                            label: "Strict";
+                                            active: root.tracking-prevention == "strict";
+                                            clicked => { root.set-tracking-prevention("strict"); }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: "Send \"Do Not Track\" header";
+                                        color: Theme.text-primary;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                    ToggleSwitch {
+                                        checked: root.do-not-track;
+                                        toggled(v) => { root.toggle-do-not-track(v); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: "Block third-party cookies";
+                                        color: Theme.text-primary;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                    ToggleSwitch {
+                                        checked: root.block-third-party-cookies;
+                                        toggled(v) => { root.toggle-block-cookies(v); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: "Clear stored browsing history & session cache";
+                                        color: Theme.text-secondary;
+                                        font-size: 12.5px;
+                                        vertical-alignment: center;
+                                    }
+                                    CompactActionButton {
+                                        label: "Clear Browsing Data";
+                                        danger: true;
+                                        clicked => { root.clear-browsing-data(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // About Kestrel Browser
+                        Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 6px;
+
+                                Text {
+                                    text: "About Kestrel Browser";
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                }
+
+                                Text {
+                                    text: "Version " + root.app-version + " · Rust + Slint UI 1.9 + Chromium Embedded Framework (CEF 131) · 100% Free & Open Source";
+                                    color: Theme.text-secondary;
+                                    font-size: 12.5px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // ============================================================
+                    // HISTORY PAGE
+                    // ============================================================
+                    if root.active-page == "kestrel://history" : VerticalLayout {
+                        spacing: 10px;
+
+                        if root.history-items.length == 0 : Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 36px;
+                                spacing: 6px;
+                                alignment: center;
+
+                                Text {
+                                    text: "No browsing history recorded yet.";
+                                    color: Theme.text-primary;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: "Visited websites will appear here automatically and persist locally.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+
+                        for item in root.history-items : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            HorizontalLayout {
+                                padding: 12px;
+                                spacing: 12px;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: item.title;
+                                        color: Theme.text-primary;
+                                        font-size: 13.5px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: item.url + " · " + item.visit_count + " visits · " + item.time_label;
+                                        color: Theme.text-secondary;
+                                        font-size: 11.5px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    CompactActionButton {
+                                        height: 28px;
+                                        label: "Open";
+                                        primary: true;
+                                        clicked => { root.open-url(item.url); }
+                                    }
+                                    CompactActionButton {
+                                        height: 28px;
+                                        label: "Remove";
+                                        clicked => { root.remove-history-item(item.url); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ============================================================
+                    // BOOKMARKS PAGE
+                    // ============================================================
+                    if root.active-page == "kestrel://bookmarks" : VerticalLayout {
+                        spacing: 14px;
+
+                        // Add Bookmark Form
+                        Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            HorizontalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+
+                                Rectangle {
+                                    horizontal-stretch: 2;
+                                    height: 34px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.bg-input;
+                                    border-width: 1px;
+                                    border-color: Theme.border-hairline;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        OmniboxInput {
+                                            horizontal-stretch: 1;
+                                            height: 32px;
+                                            text <=> root.new-bm-url;
+                                            placeholder: "https://example.com";
+                                            font-size: 12.5px;
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.bg-input;
+                                    border-width: 1px;
+                                    border-color: Theme.border-hairline;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        OmniboxInput {
+                                            horizontal-stretch: 1;
+                                            height: 32px;
+                                            text <=> root.new-bm-title;
+                                            placeholder: "Bookmark Title (optional)";
+                                            font-size: 12.5px;
+                                        }
+                                    }
+                                }
+
+                                CompactActionButton {
+                                    height: 34px;
+                                    label: "Add Bookmark";
+                                    primary: true;
+                                    clicked => {
+                                        root.add-bookmark-manual(root.new-bm-url, root.new-bm-title);
+                                        root.new-bm-url = "";
+                                        root.new-bm-title = "";
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.bookmark-list-items.length == 0 : Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 36px;
+                                alignment: center;
+                                Text {
+                                    text: "No saved bookmarks yet.";
+                                    color: Theme.text-secondary;
+                                    font-size: 13px;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+
+                        for bm in root.bookmark-list-items : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            HorizontalLayout {
+                                padding: 12px;
+                                spacing: 12px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 12px;
+
+                                    Rectangle {
+                                        width: 34px;
+                                        height: 34px;
+                                        border-radius: Theme.radius-sm;
+                                        background: bm.accent;
+                                        Text {
+                                            text: bm.monogram;
+                                            color: #FFFFFF;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text {
+                                            text: bm.title;
+                                            color: Theme.text-primary;
+                                            font-size: 13.5px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: bm.url;
+                                            color: Theme.text-secondary;
+                                            font-size: 11.5px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    CompactActionButton {
+                                        height: 28px;
+                                        label: "Open";
+                                        primary: true;
+                                        clicked => { root.open-url(bm.url); }
+                                    }
+                                    CompactActionButton {
+                                        height: 28px;
+                                        label: "Delete";
+                                        clicked => { root.remove-bookmark(bm.url); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ============================================================
+                    // DOWNLOADS PAGE
+                    // ============================================================
+                    if root.active-page == "kestrel://downloads" : VerticalLayout {
+                        spacing: 10px;
+
+                        if root.downloads.length == 0 : Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 36px;
+                                spacing: 8px;
+                                alignment: center;
+
+                                Text {
+                                    text: "No downloads in this session.";
+                                    color: Theme.text-primary;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: "Use Open Downloads Folder above to browse files saved on your PC.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+
+                        for dl in root.downloads : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            HorizontalLayout {
+                                padding: 14px;
+                                spacing: 12px;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text {
+                                        text: dl.filename;
+                                        color: Theme.text-primary;
+                                        font-size: 13.5px;
+                                        font-weight: 600;
+                                    }
+                                    Text {
+                                        text: dl.size_label + " · " + dl.status;
+                                        color: Theme.text-secondary;
+                                        font-size: 11.5px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

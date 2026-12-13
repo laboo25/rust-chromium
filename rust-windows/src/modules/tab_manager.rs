@@ -3,6 +3,7 @@ use std::any::Any;
 use std::sync::RwLock;
 use uuid::Uuid;
 
+use crate::modules::bookmark_store::BookmarkEntry;
 use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10,7 +11,7 @@ pub struct BrowserTab {
     pub id: String,
     pub title: String,
     pub url: String,
-    #[allow(dead_code)]
+    pub favicon_url: Option<String>,
     pub is_loading: bool,
     pub is_pinned: bool,
     pub can_go_back: bool,
@@ -21,9 +22,18 @@ pub struct BrowserTab {
     pub history_index: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct OmniboxSuggestion {
+    pub title: String,
+    pub url: String,
+    pub kind: &'static str,
+}
+
 pub struct TabManagerModule {
     tabs: RwLock<Vec<BrowserTab>>,
     active_tab_id: RwLock<Option<String>>,
+    closed_tabs: RwLock<Vec<(String, String)>>,
+    default_search_engine: RwLock<String>,
 }
 
 impl TabManagerModule {
@@ -33,6 +43,7 @@ impl TabManagerModule {
             id: initial_id.clone(),
             title: "New Tab".to_string(),
             url: "kestrel://start".to_string(),
+            favicon_url: None,
             is_loading: false,
             is_pinned: false,
             can_go_back: false,
@@ -44,12 +55,28 @@ impl TabManagerModule {
         Self {
             tabs: RwLock::new(vec![initial_tab]),
             active_tab_id: RwLock::new(Some(initial_id)),
+            closed_tabs: RwLock::new(Vec::new()),
+            default_search_engine: RwLock::new("duckduckgo".to_string()),
         }
+    }
+
+    pub fn set_default_search_engine(&self, engine: &str) {
+        if let Ok(mut e) = self.default_search_engine.write() {
+            *e = engine.to_string();
+        }
+    }
+
+    pub fn get_default_search_engine(&self) -> String {
+        self.default_search_engine
+            .read()
+            .map(|e| e.clone())
+            .unwrap_or_else(|_| "duckduckgo".to_string())
     }
 
     pub fn open_tab(&self, url: &str, title: Option<&str>) -> BrowserTab {
         let id = Uuid::new_v4().to_string();
-        let normalized = normalize_omnibox_input(url);
+        let engine = self.get_default_search_engine();
+        let normalized = normalize_omnibox_input_with_engine(url, &engine);
         let derived_title = title
             .map(|t| t.to_string())
             .unwrap_or_else(|| derive_tab_title(&normalized));
@@ -57,6 +84,7 @@ impl TabManagerModule {
             id: id.clone(),
             title: derived_title,
             url: normalized.clone(),
+            favicon_url: None,
             is_loading: !normalized.starts_with("kestrel://"),
             is_pinned: false,
             can_go_back: false,
@@ -74,6 +102,42 @@ impl TabManagerModule {
         tab
     }
 
+    pub fn open_tab_after(&self, anchor_id: &str, url: &str, title: Option<&str>) -> BrowserTab {
+        let id = Uuid::new_v4().to_string();
+        let engine = self.get_default_search_engine();
+        let normalized = normalize_omnibox_input_with_engine(url, &engine);
+        let derived_title = title
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| derive_tab_title(&normalized));
+        let tab = BrowserTab {
+            id: id.clone(),
+            title: derived_title,
+            url: normalized.clone(),
+            favicon_url: None,
+            is_loading: !normalized.starts_with("kestrel://"),
+            is_pinned: false,
+            can_go_back: false,
+            can_go_forward: false,
+            blocked_requests: 0,
+            history: vec![normalized],
+            history_index: 0,
+        };
+        if let Ok(mut list) = self.tabs.write() {
+            let first_unpinned = list.iter().position(|t| !t.is_pinned).unwrap_or(list.len());
+            let insert_idx = list
+                .iter()
+                .position(|t| t.id == anchor_id)
+                .map(|pos| (pos + 1).max(first_unpinned))
+                .unwrap_or(list.len())
+                .min(list.len());
+            list.insert(insert_idx, tab.clone());
+        }
+        if let Ok(mut active) = self.active_tab_id.write() {
+            *active = Some(id);
+        }
+        tab
+    }
+
     pub fn get_tab(&self, tab_id: &str) -> Option<BrowserTab> {
         let list = self.tabs.read().ok()?;
         list.iter().find(|t| t.id == tab_id).cloned()
@@ -81,23 +145,55 @@ impl TabManagerModule {
 
     pub fn duplicate_tab(&self, tab_id: &str) -> Option<BrowserTab> {
         let target = self.get_tab(tab_id)?;
-        Some(self.open_tab(&target.url, Some(&target.title)))
+        Some(self.open_tab_after(tab_id, &target.url, Some(&target.title)))
     }
 
     pub fn duplicate_active_tab(&self) -> Option<BrowserTab> {
         let current = self.active_tab()?;
-        Some(self.open_tab(&current.url, Some(&current.title)))
+        Some(self.open_tab_after(&current.id, &current.url, Some(&current.title)))
+    }
+
+    fn push_closed_history(&self, url: &str, title: &str) {
+        if url.is_empty() || url == "kestrel://start" {
+            return;
+        }
+        if let Ok(mut closed) = self.closed_tabs.write() {
+            closed.push((url.to_string(), title.to_string()));
+            if closed.len() > 15 {
+                let overflow = closed.len() - 15;
+                closed.drain(0..overflow);
+            }
+        }
+    }
+
+    pub fn has_closed_tabs(&self) -> bool {
+        self.closed_tabs
+            .read()
+            .map(|c| !c.is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn reopen_last_closed_tab(&self) -> Option<BrowserTab> {
+        let (url, title) = {
+            let mut closed = self.closed_tabs.write().ok()?;
+            closed.pop()?
+        };
+        Some(self.open_tab(&url, Some(&title)))
     }
 
     pub fn close_tab(&self, tab_id: &str) -> bool {
+        let mut closed_record: Option<(String, String)> = None;
+        let mut closed_ok = false;
         if let Ok(mut list) = self.tabs.write() {
             if list.len() <= 1 {
                 if let Some(only) = list.first_mut() {
                     if only.id == tab_id {
+                        closed_record = Some((only.url.clone(), only.title.clone()));
                         let fresh_id = Uuid::new_v4().to_string();
                         only.id = fresh_id.clone();
                         only.title = "New Tab".to_string();
                         only.url = "kestrel://start".to_string();
+                        only.favicon_url = None;
                         only.is_loading = false;
                         only.is_pinned = false;
                         only.can_go_back = false;
@@ -107,13 +203,12 @@ impl TabManagerModule {
                         if let Ok(mut active) = self.active_tab_id.write() {
                             *active = Some(fresh_id);
                         }
-                        return true;
+                        closed_ok = true;
                     }
                 }
-                return false;
-            }
-            if let Some(pos) = list.iter().position(|t| t.id == tab_id) {
-                list.remove(pos);
+            } else if let Some(pos) = list.iter().position(|t| t.id == tab_id) {
+                let removed = list.remove(pos);
+                closed_record = Some((removed.url, removed.title));
                 let next_id = list
                     .get(pos.min(list.len().saturating_sub(1)))
                     .map(|t| t.id.clone());
@@ -122,10 +217,13 @@ impl TabManagerModule {
                         *active = next_id;
                     }
                 }
-                return true;
+                closed_ok = true;
             }
         }
-        false
+        if let Some((url, title)) = closed_record {
+            self.push_closed_history(&url, &title);
+        }
+        closed_ok
     }
 
     pub fn close_active_tab(&self) -> Option<String> {
@@ -139,6 +237,7 @@ impl TabManagerModule {
 
     pub fn close_other_tabs_except(&self, keep_id: &str) -> Vec<String> {
         let mut closed_ids = Vec::new();
+        let mut closed_records = Vec::new();
         let mut keep_exists = false;
         if let Ok(mut list) = self.tabs.write() {
             keep_exists = list.iter().any(|t| t.id == keep_id);
@@ -150,9 +249,13 @@ impl TabManagerModule {
                     true
                 } else {
                     closed_ids.push(t.id.clone());
+                    closed_records.push((t.url.clone(), t.title.clone()));
                     false
                 }
             });
+        }
+        for (url, title) in closed_records {
+            self.push_closed_history(&url, &title);
         }
         if keep_exists {
             if let Ok(mut active) = self.active_tab_id.write() {
@@ -172,6 +275,59 @@ impl TabManagerModule {
             None => return Vec::new(),
         };
         self.close_other_tabs_except(&active_id)
+    }
+
+    pub fn has_other_closable_tabs(&self, keep_id: &str) -> bool {
+        self.tabs
+            .read()
+            .map(|list| list.iter().any(|t| t.id != keep_id && !t.is_pinned))
+            .unwrap_or(false)
+    }
+
+    pub fn has_closable_tabs_to_right(&self, anchor_id: &str) -> bool {
+        let Ok(list) = self.tabs.read() else {
+            return false;
+        };
+        let Some(pos) = list.iter().position(|t| t.id == anchor_id) else {
+            return false;
+        };
+        list.iter()
+            .skip(pos + 1)
+            .any(|t| !t.is_pinned)
+    }
+
+    pub fn close_tabs_to_right(&self, anchor_id: &str) -> Vec<String> {
+        let mut closed_ids = Vec::new();
+        let mut closed_records = Vec::new();
+        let mut anchor_exists = false;
+        if let Ok(mut list) = self.tabs.write() {
+            if let Some(pos) = list.iter().position(|t| t.id == anchor_id) {
+                anchor_exists = true;
+                let mut idx = 0usize;
+                list.retain(|t| {
+                    let keep = idx <= pos || t.is_pinned;
+                    idx += 1;
+                    if !keep {
+                        closed_ids.push(t.id.clone());
+                        closed_records.push((t.url.clone(), t.title.clone()));
+                    }
+                    keep
+                });
+            }
+        }
+        for (url, title) in closed_records {
+            self.push_closed_history(&url, &title);
+        }
+        if anchor_exists {
+            if let Ok(mut active) = self.active_tab_id.write() {
+                if let Some(cur) = active.as_ref() {
+                    if closed_ids.iter().any(|c| c == cur) {
+                        *active = Some(anchor_id.to_string());
+                    }
+                }
+            }
+        }
+        closed_ids
     }
 
     pub fn toggle_pin_tab(&self, tab_id: &str) -> Option<bool> {
@@ -206,14 +362,20 @@ impl TabManagerModule {
     }
 
     pub fn navigate_active(&self, raw_input: &str) -> Option<BrowserTab> {
-        let target = normalize_omnibox_input(raw_input);
+        let engine = self.get_default_search_engine();
+        let target = normalize_omnibox_input_with_engine(raw_input, &engine);
         let active_id = self.active_tab_id.read().ok()?.clone()?;
         let mut list = self.tabs.write().ok()?;
         let tab = list.iter_mut().find(|t| t.id == active_id)?;
+        let prev_host = derive_tab_title(&tab.url);
+        let next_host = derive_tab_title(&target);
         if tab.url != target {
             tab.history.truncate(tab.history_index + 1);
             tab.history.push(target.clone());
             tab.history_index = tab.history.len() - 1;
+        }
+        if target == "kestrel://start" || prev_host != next_host {
+            tab.favicon_url = None;
         }
         tab.url = target.clone();
         tab.title = derive_tab_title(&target);
@@ -285,11 +447,21 @@ impl TabManagerModule {
         }
     }
 
+    pub fn set_tab_loading(&self, tab_id: &str, loading: bool) {
+        if let Ok(mut list) = self.tabs.write() {
+            if let Some(tab) = list.iter_mut().find(|t| t.id == tab_id) {
+                tab.is_loading = loading;
+            }
+        }
+    }
+
     pub fn update_tab_metadata(
         &self,
         tab_id: &str,
         title: Option<String>,
         url: Option<String>,
+        favicon_url: Option<String>,
+        is_loading: Option<bool>,
         cef_can_go_back: bool,
         cef_can_go_forward: bool,
     ) -> bool {
@@ -299,7 +471,7 @@ impl TabManagerModule {
         let Some(tab) = list.iter_mut().find(|t| t.id == tab_id) else {
             return false;
         };
-        if tab.url == "kestrel://start" {
+        if tab.url.starts_with("kestrel://") {
             return false;
         }
         let mut changed = false;
@@ -313,10 +485,26 @@ impl TabManagerModule {
         if let Some(new_url) = url {
             let trimmed = new_url.trim();
             if !trimmed.is_empty() && !trimmed.starts_with("about:") && tab.url != trimmed {
+                if derive_tab_title(&tab.url) != derive_tab_title(trimmed) {
+                    tab.favicon_url = None;
+                }
                 tab.url = trimmed.to_string();
                 if let Some(last) = tab.history.get_mut(tab.history_index) {
                     *last = trimmed.to_string();
                 }
+                changed = true;
+            }
+        }
+        if let Some(new_fav) = favicon_url {
+            let trimmed = new_fav.trim();
+            if !trimmed.is_empty() && tab.favicon_url.as_deref() != Some(trimmed) {
+                tab.favicon_url = Some(trimmed.to_string());
+                changed = true;
+            }
+        }
+        if let Some(loading) = is_loading {
+            if tab.is_loading != loading {
+                tab.is_loading = loading;
                 changed = true;
             }
         }
@@ -331,6 +519,103 @@ impl TabManagerModule {
             changed = true;
         }
         changed
+    }
+
+    pub fn suggest_omnibox(
+        &self,
+        raw_query: &str,
+        bookmarks: &[BookmarkEntry],
+    ) -> Vec<OmniboxSuggestion> {
+        let q = raw_query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<OmniboxSuggestion> = Vec::new();
+        let mut seen_urls = std::collections::HashSet::new();
+
+        for bm in bookmarks {
+            if bm.title.to_ascii_lowercase().contains(&q)
+                || bm.url.to_ascii_lowercase().contains(&q)
+            {
+                if seen_urls.insert(bm.url.clone()) {
+                    out.push(OmniboxSuggestion {
+                        title: bm.title.clone(),
+                        url: bm.url.clone(),
+                        kind: "bookmark",
+                    });
+                }
+            }
+            if out.len() >= 4 {
+                break;
+            }
+        }
+
+        if let Ok(list) = self.tabs.read() {
+            for tab in list.iter() {
+                if tab.url == "kestrel://start" {
+                    continue;
+                }
+                if tab.title.to_ascii_lowercase().contains(&q)
+                    || tab.url.to_ascii_lowercase().contains(&q)
+                {
+                    if seen_urls.insert(tab.url.clone()) {
+                        out.push(OmniboxSuggestion {
+                            title: tab.title.clone(),
+                            url: tab.url.clone(),
+                            kind: "tab",
+                        });
+                    }
+                }
+                if out.len() >= 6 {
+                    break;
+                }
+            }
+        }
+
+        let builtin_pages = [
+            ("Kestrel Extension Store", "kestrel://store"),
+            ("Extensions Manager (edge://extensions)", "kestrel://extensions"),
+            ("Browser Settings (edge://settings)", "kestrel://settings"),
+            ("Browsing History (edge://history)", "kestrel://history"),
+            ("Bookmarks Manager (edge://favorites)", "kestrel://bookmarks"),
+            ("Downloads Manager (edge://downloads)", "kestrel://downloads"),
+        ];
+        for (ptitle, purl) in builtin_pages {
+            if ptitle.to_ascii_lowercase().contains(&q) || purl.contains(&q) {
+                if seen_urls.insert(purl.to_string()) {
+                    out.push(OmniboxSuggestion {
+                        title: ptitle.to_string(),
+                        url: purl.to_string(),
+                        kind: "page",
+                    });
+                }
+            }
+            if out.len() >= 5 {
+                break;
+            }
+        }
+
+        let engine = self.get_default_search_engine();
+        let normalized = normalize_omnibox_input_with_engine(raw_query, &engine);
+        if normalized != "kestrel://start" && seen_urls.insert(normalized.clone()) {
+            let engine_label = match engine.as_str() {
+                "google" => "Google",
+                "github" => "GitHub",
+                _ => "DuckDuckGo",
+            };
+            let label = if raw_query.contains('.') && !raw_query.contains(' ') {
+                format!("Open {}", normalized)
+            } else {
+                format!("Search {} for \"{}\"", engine_label, raw_query.trim())
+            };
+            out.push(OmniboxSuggestion {
+                title: label,
+                url: normalized,
+                kind: "search",
+            });
+        }
+        out.truncate(6);
+        out
     }
 }
 
@@ -354,10 +639,35 @@ pub fn encode_query_component(input: &str) -> String {
     out
 }
 
-pub fn normalize_omnibox_input(input: &str) -> String {
+pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String {
     let trimmed = input.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("kestrel://start") {
         return "kestrel://start".to_string();
+    }
+    let lowered = trimmed.trim_end_matches('/').to_ascii_lowercase();
+    match lowered.as_str() {
+        "kestrel://extensions" | "edge://extensions" | "chrome://extensions" => {
+            return "kestrel://extensions".to_string();
+        }
+        "kestrel://store" | "kestrel://extensions/store" | "edge://extensions/store" => {
+            return "kestrel://store".to_string();
+        }
+        "kestrel://settings" | "edge://settings" | "chrome://settings" => {
+            return "kestrel://settings".to_string();
+        }
+        "kestrel://history" | "edge://history" | "chrome://history" => {
+            return "kestrel://history".to_string();
+        }
+        "kestrel://bookmarks" | "edge://favorites" | "chrome://bookmarks" => {
+            return "kestrel://bookmarks".to_string();
+        }
+        "kestrel://downloads" | "edge://downloads" | "chrome://downloads" => {
+            return "kestrel://downloads".to_string();
+        }
+        "edge://newtab" | "chrome://newtab" => {
+            return "kestrel://start".to_string();
+        }
+        _ => {}
     }
     if trimmed.starts_with("http://")
         || trimmed.starts_with("https://")
@@ -372,15 +682,28 @@ pub fn normalize_omnibox_input(input: &str) -> String {
     if trimmed.contains('.') && !trimmed.contains(' ') {
         return format!("https://{}", trimmed);
     }
-    format!(
-        "https://duckduckgo.com/?q={}",
-        encode_query_component(trimmed)
-    )
+    let encoded = encode_query_component(trimmed);
+    match engine {
+        "google" => format!("https://www.google.com/search?q={}", encoded),
+        "github" => format!("https://github.com/search?q={}", encoded),
+        _ => format!("https://duckduckgo.com/?q={}", encoded),
+    }
+}
+
+pub fn normalize_omnibox_input(input: &str) -> String {
+    normalize_omnibox_input_with_engine(input, "duckduckgo")
 }
 
 pub fn derive_tab_title(url: &str) -> String {
-    if url == "kestrel://start" {
-        return "New Tab".to_string();
+    match url {
+        "kestrel://start" => return "New Tab".to_string(),
+        "kestrel://extensions" => return "Extensions".to_string(),
+        "kestrel://store" => return "Extension Store".to_string(),
+        "kestrel://settings" => return "Settings".to_string(),
+        "kestrel://history" => return "History".to_string(),
+        "kestrel://bookmarks" => return "Bookmarks".to_string(),
+        "kestrel://downloads" => return "Downloads".to_string(),
+        _ => {}
     }
     if let Some(stripped) = url
         .strip_prefix("https://")

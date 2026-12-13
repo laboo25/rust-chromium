@@ -8,14 +8,53 @@ export struct TabItemData {
     url: string,
     active: bool,
     pinned: bool,
+    is_loading: bool,
+    has_favicon: bool,
+    favicon: image,
+}
+
+export struct OmniboxSuggestionData {
+    title: string,
+    url: string,
+    kind: string,
 }
 
 export struct ExtensionItemData {
     id: string,
     name: string,
     version: string,
+    description: string,
+    permissions: string,
+    source_kind: string,
     enabled: bool,
     manifest_version: int,
+    allow_incognito: bool,
+    allow_file_urls: bool,
+    site_access: string,
+    has_popup: bool,
+}
+
+export struct StoreExtensionData {
+    id: string,
+    name: string,
+    author: string,
+    version: string,
+    category: string,
+    rating: string,
+    users_label: string,
+    description: string,
+    permissions: string,
+    accent: color,
+    installed: bool,
+    enabled: bool,
+}
+
+export struct HistoryItemData {
+    id: string,
+    title: string,
+    url: string,
+    time_label: string,
+    visit_count: int,
 }
 
 export struct DownloadItemData {
@@ -103,20 +142,59 @@ export component VectorIcon inherits Rectangle {
     }
 }
 
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: checked ? Theme.accent-primary : (Theme.dark-mode ? #334155 : #CBD5E1);
+    opacity: enabled ? 1.0 : 0.5;
+    animate background { duration: 130ms; }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(!root.checked); }
+    }
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        y: 3px;
+        x: root.checked ? 21px : 3px;
+        background: #FFFFFF;
+        animate x { duration: 130ms; }
+    }
+}
+
 export component OmniboxInput inherits Rectangle {
     in-out property <string> text: "";
     in property <string> placeholder: "Search or enter URL...";
     in property <length> font-size: 13px;
     in property <bool> has-border: false;
     out property <bool> has-focus: input.has-focus;
+    callback edited(string);
     callback submitted(string);
     callback escaped();
+    callback context-menu-requested(length, length);
 
     public function focus-input() {
         input.focus();
         input.select-all();
     }
 
+    public function select-all-input() {
+        input.focus();
+        input.select-all();
+    }
+
+    min-width: 60px;
     height: 28px;
     clip: true;
     border-radius: Theme.radius-sm;
@@ -124,11 +202,33 @@ export component OmniboxInput inherits Rectangle {
     border-width: has-border ? 1px : 0px;
     border-color: input.has-focus ? Theme.accent-primary : Theme.border-hairline;
 
+    // Right-click handler sitting behind TextInput (receives rejected right-clicks even when focused)
     TouchArea {
         width: 100%;
         height: 100%;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                root.context-menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    if !input.has-focus : TouchArea {
+        width: 100%;
+        height: 100%;
         mouse-cursor: MouseCursor.text;
-        clicked => { input.focus(); }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                if (ev.button == PointerEventButton.left) {
+                    input.focus();
+                    input.select-all();
+                } else if (ev.button == PointerEventButton.right) {
+                    input.focus();
+                    input.select-all();
+                    root.context-menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
     }
 
     if root.text == "" : Text {
@@ -153,6 +253,7 @@ export component OmniboxInput inherits Rectangle {
         selection-background-color: Theme.accent-subtle;
         selection-foreground-color: Theme.text-primary;
         vertical-alignment: center;
+        edited => { root.edited(self.text); }
         accepted => { root.submitted(self.text); }
         key-pressed(ev) => {
             if (ev.text == Key.Escape) {
@@ -168,15 +269,18 @@ export component CompactActionButton inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
     in property <bool> active: false;
+    in property <bool> danger: false;
     callback clicked();
 
     min-width: 44px;
     height: 32px;
     border-radius: Theme.radius-sm;
-    background: (primary || active)
-        ? (touch.has-hover ? Theme.accent-hover : Theme.accent-primary)
-        : (touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
-    border-width: (primary || active) ? 0px : 1px;
+    background: danger
+        ? (touch.has-hover ? #B91C1C : Theme.status-danger)
+        : ((primary || active)
+            ? (touch.has-hover ? Theme.accent-hover : Theme.accent-primary)
+            : (touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface));
+    border-width: (primary || active || danger) ? 0px : 1px;
     border-color: Theme.border-hairline;
     animate background { duration: 120ms; }
 
@@ -193,12 +297,46 @@ export component CompactActionButton inherits Rectangle {
 
         Text {
             text: label;
-            color: (primary || active) ? #FFFFFF : Theme.text-primary;
+            color: (primary || active || danger) ? #FFFFFF : Theme.text-primary;
             font-size: 12px;
             font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
+        }
+    }
+}
+
+export component FilterPillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 14px;
+    background: active ? Theme.accent-primary : (touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
+    border-width: active ? 0px : 1px;
+    border-color: Theme.border-hairline;
+    animate background { duration: 110ms; }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+
+        Text {
+            text: label;
+            color: active ? #FFFFFF : Theme.text-secondary;
+            font-size: 11.5px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }
@@ -243,12 +381,14 @@ export component BrowserTabItem inherits Rectangle {
     callback middle-clicked(string);
     callback context-menu-requested(string, length);
 
-    min-width: tab.pinned ? 40px : 112px;
-    preferred-width: tab.pinned ? 40px : 156px;
-    max-width: tab.pinned ? 44px : 196px;
+    min-width: tab.pinned ? 44px : 122px;
+    preferred-width: tab.pinned ? 46px : 164px;
+    max-width: tab.pinned ? 50px : 204px;
     height: 26px;
     border-radius: 13px;
     background: tab.active ? Theme.bg-surface : (touch.has-hover ? Theme.bg-surface-hover : transparent);
+    border-width: tab.active ? 1px : 0px;
+    border-color: tab.active ? Theme.border-hairline : transparent;
     drop-shadow-blur: tab.active ? 5px : 0px;
     drop-shadow-offset-y: tab.active ? 1px : 0px;
     drop-shadow-color: tab.active ? (Theme.dark-mode ? #00000048 : #0F172A18) : transparent;
@@ -272,16 +412,16 @@ export component BrowserTabItem inherits Rectangle {
     }
 
     if tab.pinned : HorizontalLayout {
-        padding-left: 6px;
-        padding-right: 6px;
-        spacing: 3px;
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 4px;
         alignment: center;
 
         VerticalLayout {
             alignment: center;
             Path {
-                width: 10px;
-                height: 10px;
+                width: 9px;
+                height: 9px;
                 viewbox-x: 0;
                 viewbox-y: 0;
                 viewbox-width: 24;
@@ -292,27 +432,87 @@ export component BrowserTabItem inherits Rectangle {
             }
         }
 
-        Text {
-            text: tab.monogram;
-            color: tab.active ? Theme.text-primary : Theme.text-secondary;
-            font-size: 11px;
-            font-weight: 700;
-            vertical-alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                background: transparent;
+
+                if tab.has_favicon : Image {
+                    width: 14px;
+                    height: 14px;
+                    source: tab.favicon;
+                    image-fit: contain;
+                }
+
+                if !tab.has_favicon : Path {
+                    width: 13px;
+                    height: 13px;
+                    x: 0.5px;
+                    y: 0.5px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: RemixIcons.global-line;
+                    fill: Theme.text-muted;
+                    stroke: transparent;
+                }
+
+                if tab.is_loading : Rectangle {
+                    width: 5px;
+                    height: 5px;
+                    x: 9px;
+                    y: 9px;
+                    border-radius: 2.5px;
+                    background: Theme.accent-primary;
+                }
+            }
         }
     }
 
     if !tab.pinned : HorizontalLayout {
-        padding-left: 10px;
+        padding-left: 9px;
         padding-right: 6px;
-        spacing: 7px;
+        spacing: 6px;
 
         VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 6px;
-                height: 6px;
-                border-radius: 3px;
-                background: tab.active ? Theme.accent-primary : Theme.border-hairline;
+                width: 14px;
+                height: 14px;
+                background: transparent;
+
+                if tab.has_favicon : Image {
+                    width: 14px;
+                    height: 14px;
+                    source: tab.favicon;
+                    image-fit: contain;
+                }
+
+                if !tab.has_favicon : Path {
+                    width: 13.5px;
+                    height: 13.5px;
+                    x: 0.25px;
+                    y: 0.25px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: RemixIcons.global-line;
+                    fill: Theme.text-muted;
+                    stroke: transparent;
+                }
+
+                if tab.is_loading : Rectangle {
+                    width: 5px;
+                    height: 5px;
+                    x: 9.5px;
+                    y: 9.5px;
+                    border-radius: 2.5px;
+                    background: Theme.accent-primary;
+                }
             }
         }
 
@@ -333,7 +533,7 @@ export component BrowserTabItem inherits Rectangle {
                 width: 16px;
                 height: 16px;
                 border-radius: 8px;
-                background: close-touch.has-hover ? Theme.border-hairline : transparent;
+                background: close-touch.has-hover ? (Theme.dark-mode ? #FFFFFF22 : #0F172A18) : transparent;
 
                 close-touch := TouchArea {
                     width: 100%;
@@ -352,7 +552,7 @@ export component BrowserTabItem inherits Rectangle {
                     viewbox-width: 24;
                     viewbox-height: 24;
                     commands: RemixIcons.close-line;
-                    fill: Theme.text-secondary;
+                    fill: close-touch.has-hover ? Theme.status-danger : Theme.text-secondary;
                     stroke: transparent;
                 }
             }
@@ -433,35 +633,18 @@ export component ExtensionRow inherits Rectangle {
             }
 
             Text {
-                text: "v" + ext.version + " · MV" + ext.manifest_version;
+                text: "v" + ext.version + " · MV" + ext.manifest_version + " · " + ext.source_kind;
                 color: Theme.text-secondary;
                 font-size: 11px;
+                overflow: elide;
             }
         }
 
         VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: 60px;
-                height: 26px;
-                border-radius: Theme.radius-sm;
-                background: ext.enabled ? Theme.accent-primary : Theme.bg-chrome;
-
-                touch := TouchArea {
-                    width: 100%;
-                    height: 100%;
-                    mouse-cursor: pointer;
-                    clicked => { root.toggled(ext.id, !ext.enabled); }
-                }
-
-                Text {
-                    text: ext.enabled ? "Active" : "Off";
-                    color: ext.enabled ? #FFFFFF : Theme.text-secondary;
-                    font-size: 11px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            ToggleSwitch {
+                checked: ext.enabled;
+                toggled(val) => { root.toggled(ext.id, val); }
             }
         }
     }
@@ -470,45 +653,66 @@ export component ExtensionRow inherits Rectangle {
 export component MenuRowButton inherits Rectangle {
     in property <string> title;
     in property <string> subtitle: "";
+    in property <string> shortcut: "";
     in property <bool> active: false;
     in property <bool> danger: false;
+    in property <bool> compact: false;
+    in property <bool> enabled: true;
     callback clicked();
 
-    height: subtitle == "" ? 36px : 48px;
+    height: subtitle == "" ? (compact ? 29px : 34px) : 46px;
     border-radius: Theme.radius-sm;
-    background: active ? Theme.accent-subtle : (touch.has-hover ? Theme.bg-surface-hover : transparent);
+    background: active ? Theme.accent-subtle : (touch.has-hover && enabled ? Theme.bg-surface-hover : transparent);
+    opacity: enabled ? 1.0 : 0.45;
     animate background { duration: 110ms; }
 
     touch := TouchArea {
         width: 100%;
         height: 100%;
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
 
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
+        spacing: 12px;
         alignment: space-between;
 
         VerticalLayout {
+            horizontal-stretch: 1;
             alignment: center;
             spacing: 1px;
 
             Text {
                 text: title;
                 color: danger ? Theme.status-danger : (active ? Theme.accent-primary : Theme.text-primary);
-                font-size: 12px;
+                font-size: compact ? 11.5px : 12px;
                 font-weight: 600;
+                overflow: elide;
             }
 
             if subtitle != "" : Text {
                 text: subtitle;
                 color: Theme.text-secondary;
                 font-size: 11px;
+                overflow: elide;
             }
         }
+
+        if shortcut != "" : Text {
+            text: shortcut;
+            color: Theme.text-muted;
+            font-size: 10.5px;
+            vertical-alignment: center;
+        }
     }
+}
+
+export component MenuDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.border-hairline;
 }
 
 export component SearchEngineButton inherits Rectangle {
@@ -548,6 +752,7 @@ export component SpeedDialTile inherits Rectangle {
     in property <bool> removable: false;
     callback open-url(string);
     callback remove-url(string);
+    callback remove-id(string);
 
     height: 74px;
     border-radius: Theme.radius-lg;
@@ -620,7 +825,10 @@ export component SpeedDialTile inherits Rectangle {
                     width: 100%;
                     height: 100%;
                     mouse-cursor: pointer;
-                    clicked => { root.remove-url(item.url); }
+                    clicked => {
+                        root.remove-url(item.url);
+                        root.remove-id(item.id);
+                    }
                 }
 
                 Path {
