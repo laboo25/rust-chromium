@@ -1,4 +1,4 @@
-# Kestrel Browser — Alpha Version Roadmap (`v0.1.0-alpha.24`)
+# Kestrel Browser — Alpha Version Roadmap (`v0.1.0-alpha.25`)
 
 Main Desktop Project: `rust-windows/` (Rust + Slint UI + Chromium Embedded Framework / CEF).
 React Simulator: `src/` (Interactive preview & architecture simulator only).
@@ -9,7 +9,7 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 - Central `ModuleRegistry` (`rust-windows/src/registry/mod.rs`) with dependency ordering and lifecycle hooks (`on_init`, `on_shutdown`).
 - Decoupled `CommandBusModule` for browser actions (`NewTab`, `Navigate`, `ToggleBookmark`, `TriggerExtensionAction`).
 - Persistent local stores: `BookmarkStoreModule`, `HistoryStoreModule` (`history.json`), and `SettingsStoreModule` (`settings.json`) under `%LOCALAPPDATA%\KestrelBrowser\`.
-- Version single source of truth via `rust-windows/VERSION` (`0.1.0-alpha.24`) injected at compile time via `build.rs`.
+- Version single source of truth via `rust-windows/VERSION` (`0.1.0-alpha.25`) injected at compile time via `build.rs`.
 
 ### Phase 2: Slint Global Styling, Context Menus, System Pages & Window Chrome
 - Global design tokens in `rust-windows/ui/styles/theme.slint` (Light & Dark modes persisted via `SettingsStoreModule`, compact `38px` top & nav bars, `15px` capsule radii).
@@ -35,9 +35,9 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 
 ### Phase 5: Automated Windows Build & GitHub Release Pipeline
 - Free GitHub Actions workflow (`.github/workflows/release-rust-windows.yml`) targeting `windows-latest`.
-- Version-tagged portable build artifact (`kestrel-browser-windows-x64-v0.1.0-alpha.24.zip`) automatically published to GitHub Releases upon successful build.
+- Version-tagged portable build artifact (`kestrel-browser-windows-x64-v0.1.0-alpha.25.zip`) automatically published to GitHub Releases upon successful build.
 
 ---
 
 ## Transition Gate to Beta (`beta-version.md`)
-All 5 Alpha phases above are implemented in `v0.1.0-alpha.24`. Once you verify the Windows release build runs cleanly on live sites, update `rust-windows/VERSION` to `0.2.0-beta.1` and proceed to **`rust-windows/docs/beta-version.md`** to begin Beta hardening (multi-pane split Chromium viewports, automatic extension updates & hot-reload, hardware-accelerated WebGPU, and signed MSI/NSIS installer).
+All 5 Alpha phases above are implemented in `v0.1.0-alpha.25`. Once you verify the Windows release build runs cleanly on live sites, update `rust-windows/VERSION` to `0.2.0-beta.1` and proceed to **`rust-windows/docs/beta-version.md`** to begin Beta hardening (multi-pane split Chromium viewports, automatic extension updates & hot-reload, hardware-accelerated WebGPU, and signed MSI/NSIS installer).

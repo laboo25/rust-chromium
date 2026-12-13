@@ -991,7 +991,7 @@ pub fn pick_unpacked_extension_folder(owner_hwnd: isize) -> Option<PathBuf> {
         let mut display_buf = [0u16; 260];
         let mut bi = BROWSEINFOW {
             hwndOwner: owner_hwnd as windows_sys::Win32::Foundation::HWND,
-            pidlRoot: std::ptr::null(),
+            pidlRoot: std::ptr::null_mut(),
             pszDisplayName: display_buf.as_mut_ptr(),
             lpszTitle: title.as_ptr(),
             ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
