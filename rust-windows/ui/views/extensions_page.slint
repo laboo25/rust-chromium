@@ -22,6 +22,8 @@ export component ExtensionsAndStorePage inherits Rectangle {
     in-out property <string> store-search-query: "";
     in-out property <string> store-category: "All";
     in property <string> status-banner: "";
+    in property <bool> store-installing: false;
+    in-out property <string> store-import-input: "";
     in-out property <string> expanded-ext-id: "";
 
     callback navigate-page(string);
@@ -29,6 +31,7 @@ export component ExtensionsAndStorePage inherits Rectangle {
     callback store-filter-changed(string, string);
     callback toggle-developer-mode(bool);
     callback load-unpacked();
+    callback install-extension-archive();
     callback reload-extensions();
     callback open-extensions-folder();
     callback toggle-extension(string, bool);
@@ -37,6 +40,7 @@ export component ExtensionsAndStorePage inherits Rectangle {
     callback toggle-ext-file-urls(string, bool);
     callback cycle-ext-site-access(string);
     callback install-store-extension(string);
+    callback install-chromium-extension(string);
 
     background: Theme.bg-canvas;
 
@@ -344,6 +348,11 @@ export component ExtensionsAndStorePage inherits Rectangle {
                                     }
 
                                     CompactActionButton {
+                                        label: "Install .crx / .zip...";
+                                        clicked => { root.install-extension-archive(); }
+                                    }
+
+                                    CompactActionButton {
                                         label: "Reload extensions";
                                         clicked => { root.reload-extensions(); }
                                     }
@@ -396,9 +405,14 @@ export component ExtensionsAndStorePage inherits Rectangle {
                                     spacing: 10px;
 
                                     CompactActionButton {
-                                        label: "Browse Kestrel Store";
+                                        label: "Browse Extension Store";
                                         primary: true;
                                         clicked => { root.navigate-page("kestrel://store"); }
+                                    }
+
+                                    CompactActionButton {
+                                        label: "Install .crx / .zip...";
+                                        clicked => { root.install-extension-archive(); }
                                     }
 
                                     CompactActionButton {
@@ -591,9 +605,99 @@ export component ExtensionsAndStorePage inherits Rectangle {
                         }
                     }
 
-                    // KESTREL EXTENSION STORE VIEW (kestrel://store)
+                    // CHROMIUM & KESTREL EXTENSION STORE VIEW (kestrel://store)
                     if root.active-page == "store" : VerticalLayout {
                         spacing: 16px;
+
+                        // Direct Chrome Web Store / Edge Add-ons / .CRX Importer Card
+                        Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.accent-primary;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 12px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+
+                                        Text {
+                                            text: "Chromium Extension Store (Chrome Web Store + Edge Add-ons + CRX)";
+                                            color: Theme.text-primary;
+                                            font-size: 15.5px;
+                                            font-weight: 700;
+                                        }
+
+                                        Text {
+                                            text: "Paste any Chrome Web Store URL, Edge Add-ons URL, or 32-character Extension ID—or open Chrome Web Store to install extensions directly.";
+                                            color: Theme.text-secondary;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    CompactActionButton {
+                                        height: 32px;
+                                        label: "Open Chrome Web Store";
+                                        clicked => { root.navigate-page("https://chromewebstore.google.com"); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: 36px;
+                                        border-radius: Theme.radius-md;
+                                        background: Theme.bg-input;
+                                        border-width: 1px;
+                                        border-color: Theme.border-hairline;
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            OmniboxInput {
+                                                horizontal-stretch: 1;
+                                                height: 34px;
+                                                text <=> root.store-import-input;
+                                                placeholder: "https://chromewebstore.google.com/detail/... or 32-char ID (e.g. ddkjiahejlhfcafbddmgiahcphecmpfh)";
+                                                font-size: 12.5px;
+                                                submitted(val) => {
+                                                    if (val != "" && !root.store-installing) {
+                                                        root.install-chromium-extension(val);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    CompactActionButton {
+                                        height: 36px;
+                                        label: root.store-installing ? "Downloading CRX..." : "Install from Web Store";
+                                        primary: true;
+                                        clicked => {
+                                            if (root.store-import-input != "" && !root.store-installing) {
+                                                root.install-chromium-extension(root.store-import-input);
+                                            }
+                                        }
+                                    }
+
+                                    CompactActionButton {
+                                        height: 36px;
+                                        label: "Import .crx / .zip...";
+                                        clicked => { root.install-extension-archive(); }
+                                    }
+                                }
+                            }
+                        }
 
                         // Store Hero & Category Filter Bar
                         Rectangle {
@@ -607,16 +711,16 @@ export component ExtensionsAndStorePage inherits Rectangle {
                                 spacing: 12px;
 
                                 Text {
-                                    text: "Free & Open-Source Chromium MV3 Add-ons";
+                                    text: "Featured Chrome Web Store & Built-in MV3 Add-ons";
                                     color: Theme.text-primary;
-                                    font-size: 16px;
+                                    font-size: 15px;
                                     font-weight: 700;
                                 }
 
                                 Text {
-                                    text: "One-click install installs real manifest.json, declarativeNetRequest rules, content scripts, and stylesheets directly into Kestrel's extensions/ directory.";
+                                    text: "Featured Chrome Web Store packages download and unpack live CRX3 archives; Built-in MV3 packages install offline in one click.";
                                     color: Theme.text-secondary;
-                                    font-size: 12.5px;
+                                    font-size: 12px;
                                     wrap: word-wrap;
                                 }
 
@@ -628,6 +732,11 @@ export component ExtensionsAndStorePage inherits Rectangle {
                                         label: "All";
                                         active: root.store-category == "All" || root.store-category == "";
                                         clicked => { root.store-filter-changed(root.store-search-query, "All"); }
+                                    }
+                                    FilterPillButton {
+                                        label: "Chrome Web Store";
+                                        active: root.store-category == "Chrome Web Store";
+                                        clicked => { root.store-filter-changed(root.store-search-query, "Chrome Web Store"); }
                                     }
                                     FilterPillButton {
                                         label: "Privacy & Security";
@@ -727,8 +836,26 @@ export component ExtensionsAndStorePage inherits Rectangle {
                                                 vertical-alignment: center;
                                             }
 
+                                            Rectangle {
+                                                height: 20px;
+                                                border-radius: 10px;
+                                                background: pkg.is_web_store ? Theme.accent-subtle : Theme.bg-chrome;
+
+                                                HorizontalLayout {
+                                                    padding-left: 8px;
+                                                    padding-right: 8px;
+                                                    Text {
+                                                        text: pkg.source_badge;
+                                                        color: pkg.is_web_store ? Theme.accent-primary : Theme.text-secondary;
+                                                        font-size: 10.5px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+
                                             Text {
-                                                text: "v" + pkg.version + " · " + pkg.category;
+                                                text: pkg.category;
                                                 color: Theme.text-secondary;
                                                 font-size: 11.5px;
                                                 vertical-alignment: center;
@@ -756,11 +883,15 @@ export component ExtensionsAndStorePage inherits Rectangle {
                                     spacing: 8px;
 
                                     if !pkg.installed : CompactActionButton {
-                                        width: 116px;
+                                        width: 132px;
                                         height: 34px;
-                                        label: "Get (Free)";
+                                        label: root.store-installing ? "Installing..." : (pkg.is_web_store ? "Get from Store" : "Get (Free)");
                                         primary: true;
-                                        clicked => { root.install-store-extension(pkg.id); }
+                                        clicked => {
+                                            if (!root.store-installing) {
+                                                root.install-store-extension(pkg.id);
+                                            }
+                                        }
                                     }
 
                                     if pkg.installed : HorizontalLayout {

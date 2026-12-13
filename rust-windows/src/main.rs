@@ -6,7 +6,7 @@ mod registry;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use slint::winit_030::WinitWindowAccessor;
@@ -48,6 +48,7 @@ struct AppCtx {
     downloads_state: Rc<RefCell<Vec<SessionDownload>>>,
     last_synced_url_tab: Rc<RefCell<String>>,
     cached_bg_image: Rc<RefCell<(String, Option<slint::Image>)>>,
+    pending_store_installs: Arc<Mutex<Vec<Result<modules::extension_host::LoadedExtension, String>>>>,
     suppress_window_close_until: Rc<RefCell<Option<Instant>>>,
 }
 
@@ -441,6 +442,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         downloads_state: Rc::new(RefCell::new(Vec::<SessionDownload>::new())),
         last_synced_url_tab: Rc::new(RefCell::new(String::new())),
         cached_bg_image: Rc::new(RefCell::new((String::new(), None))),
+        pending_store_installs: Arc::new(Mutex::new(Vec::new())),
         suppress_window_close_until: Rc::new(RefCell::new(None)),
     };
 
@@ -1352,17 +1354,105 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_install_store_extension_requested(move |store_id| {
-            let msg = match c.eh.install_store_extension(store_id.as_str()) {
-                Ok(ext) => {
-                    c.ss.update(|s| {
-                        s.disabled_extensions.retain(|id| id != &ext.id);
-                    });
-                    c.eng.attach_extension_flags(c.eh.cef_extension_flags());
-                    format!("Installed \"{}\" (v{}) from Kestrel Store.", ext.manifest.name, ext.manifest.version)
+            let sid = store_id.to_string();
+            let is_remote = c
+                .eh
+                .store_catalog()
+                .iter()
+                .find(|p| p.id == sid)
+                .map(|p| p.cws_id.is_some())
+                .unwrap_or_else(|| modules::extension_host::parse_chromium_store_target(&sid).is_some());
+
+            if is_remote {
+                if let Some(ui) = c.ui() {
+                    ui.set_store_installing(true);
+                    ui.set_ext_status_banner(SharedString::from(
+                        "Downloading and unpacking CRX package from Chrome Web Store...",
+                    ));
                 }
-                Err(err) => format!("Failed to install extension: {}", err),
-            };
+                let eh = c.eh.clone();
+                let queue = c.pending_store_installs.clone();
+                std::thread::spawn(move || {
+                    let res = eh.install_store_extension(&sid);
+                    if let Ok(mut q) = queue.lock() {
+                        q.push(res);
+                    }
+                });
+            } else {
+                let msg = match c.eh.install_store_extension(&sid) {
+                    Ok(ext) => {
+                        c.ss.update(|s| {
+                            s.disabled_extensions.retain(|id| id != &ext.id);
+                        });
+                        c.eng.attach_extension_flags(c.eh.cef_extension_flags());
+                        format!(
+                            "Installed \"{}\" (v{}) from Kestrel Store.",
+                            ext.manifest.name, ext.manifest.version
+                        )
+                    }
+                    Err(err) => format!("Failed to install extension: {}", err),
+                };
+                if let Some(ui) = c.ui() {
+                    ui.set_ext_status_banner(SharedString::from(msg.as_str()));
+                    c.sync(&ui, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_install_chromium_extension_requested(move |target| {
+            let raw = target.trim().to_string();
+            if raw.is_empty() {
+                return;
+            }
+            if modules::extension_host::parse_chromium_store_target(&raw).is_none() {
+                if let Some(ui) = c.ui() {
+                    ui.set_ext_status_banner(SharedString::from(
+                        "Enter a valid Chrome Web Store URL, Edge Add-ons URL, or 32-character Extension ID.",
+                    ));
+                }
+                return;
+            }
             if let Some(ui) = c.ui() {
+                ui.set_store_installing(true);
+                ui.set_ext_status_banner(SharedString::from(
+                    "Downloading and unpacking Chromium extension (.crx)...",
+                ));
+            }
+            let eh = c.eh.clone();
+            let queue = c.pending_store_installs.clone();
+            std::thread::spawn(move || {
+                let res = eh.install_from_chromium_store(&raw);
+                if let Ok(mut q) = queue.lock() {
+                    q.push(res);
+                }
+            });
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_install_extension_archive_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
+            if let Some(archive_path) = modules::extension_host::pick_extension_archive_file(hwnd) {
+                let msg = match c.eh.install_from_archive_file(&archive_path) {
+                    Ok(ext) => {
+                        c.ss.update(|s| {
+                            s.disabled_extensions.retain(|id| id != &ext.id);
+                        });
+                        c.eng.attach_extension_flags(c.eh.cef_extension_flags());
+                        format!(
+                            "Installed \"{}\" (v{}) from CRX/ZIP archive. Restart Kestrel to load into Chromium runtime.",
+                            ext.manifest.name, ext.manifest.version
+                        )
+                    }
+                    Err(err) => format!("Failed installing package: {}", err),
+                };
                 ui.set_ext_status_banner(SharedString::from(msg.as_str()));
                 c.sync(&ui, false);
             }
@@ -1838,6 +1928,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui_dirty = true;
                 }
 
+                let finished_installs: Vec<Result<modules::extension_host::LoadedExtension, String>> =
+                    c.pending_store_installs
+                        .lock()
+                        .map(|mut q| q.drain(..).collect())
+                        .unwrap_or_default();
+                if !finished_installs.is_empty() {
+                    ui.set_store_installing(false);
+                    for res in finished_installs {
+                        match res {
+                            Ok(ext) => {
+                                c.ss.update(|s| {
+                                    s.disabled_extensions.retain(|id| id != &ext.id);
+                                });
+                                c.eng.attach_extension_flags(c.eh.cef_extension_flags());
+                                ui.set_store_import_input(SharedString::from(""));
+                                ui.set_ext_status_banner(SharedString::from(format!(
+                                    "Installed \"{}\" (v{}) from {}. Restart Kestrel to activate inside Chromium tabs.",
+                                    ext.manifest.name, ext.manifest.version, ext.source_label
+                                )));
+                            }
+                            Err(err) => {
+                                ui.set_ext_status_banner(SharedString::from(format!(
+                                    "Store install failed: {}",
+                                    err
+                                )));
+                            }
+                        }
+                    }
+                    ui_dirty = true;
+                }
+
                 for popup_url in popups {
                     let tab = c.tm.open_tab(&popup_url, None);
                     c.hs.record_visit(&tab.url, &tab.title);
@@ -2021,6 +2142,12 @@ fn sync_ui_from_state(
         ui.set_can_go_forward(tab.can_go_forward);
         ui.set_is_bookmarked(!is_internal && bs.is_bookmarked(&tab.url));
         ui.set_active_tab_pinned(tab.is_pinned);
+        let cws_id = modules::extension_host::extract_store_id_from_browsing_url(&tab.url)
+            .map(|(_, id)| id)
+            .unwrap_or_default();
+        let cws_installed = !cws_id.is_empty() && eh.is_installed(&cws_id);
+        ui.set_active_cws_extension_id(SharedString::from(cws_id));
+        ui.set_active_cws_installed(cws_installed);
     }
     ui.set_cef_runtime_ready(eng.is_cef_ready());
     ui.set_cef_error_message(SharedString::from(eng.last_error().unwrap_or_default()));
@@ -2052,11 +2179,7 @@ fn sync_ui_from_state(
                         .unwrap_or_else(|| "Chromium Manifest extension installed in extensions/".to_string()),
                 ),
                 permissions: SharedString::from(perms),
-                source_kind: SharedString::from(if ext.from_store {
-                    "Kestrel Store"
-                } else {
-                    "Unpacked"
-                }),
+                source_kind: SharedString::from(ext.source_label.clone()),
                 enabled: ext.enabled,
                 manifest_version: ext.manifest.manifest_version as i32,
                 allow_incognito: prefs.allow_incognito,
@@ -2094,11 +2217,15 @@ fn sync_ui_from_state(
         .store_catalog()
         .iter()
         .filter(|pkg| {
-            let cat_ok = store_cat.is_empty() || store_cat == "All" || pkg.category == store_cat;
+            let cat_ok = store_cat.is_empty()
+                || store_cat == "All"
+                || (store_cat == "Chrome Web Store" && pkg.cws_id.is_some())
+                || pkg.category == store_cat;
             let q_ok = store_q.is_empty()
                 || pkg.name.to_ascii_lowercase().contains(&store_q)
                 || pkg.description.to_ascii_lowercase().contains(&store_q)
-                || pkg.category.to_ascii_lowercase().contains(&store_q);
+                || pkg.category.to_ascii_lowercase().contains(&store_q)
+                || pkg.source_badge.to_ascii_lowercase().contains(&store_q);
             cat_ok && q_ok
         })
         .map(|pkg| {
@@ -2113,6 +2240,8 @@ fn sync_ui_from_state(
                 users_label: SharedString::from(pkg.users_label),
                 description: SharedString::from(pkg.description),
                 permissions: SharedString::from(pkg.permissions.join(", ")),
+                source_badge: SharedString::from(pkg.source_badge),
+                is_web_store: pkg.cws_id.is_some(),
                 accent: slint::Color::from_rgb_u8(
                     pkg.accent_rgb.0,
                     pkg.accent_rgb.1,
@@ -2182,7 +2311,14 @@ fn sync_ui_from_state(
             }
         })
         .collect();
-    ui.set_speed_dials(ModelRc::from(Rc::new(VecModel::from(speed_dials))));
+    let speed_dials_count = speed_dials.len() as i32;
+    let row1: Vec<SpeedDialItemData> = speed_dials.iter().take(4).cloned().collect();
+    let row2: Vec<SpeedDialItemData> = speed_dials.iter().skip(4).take(4).cloned().collect();
+    let row3: Vec<SpeedDialItemData> = speed_dials.iter().skip(8).take(4).cloned().collect();
+    ui.set_speed_dials_count(speed_dials_count);
+    ui.set_speed_dials_row1(ModelRc::from(Rc::new(VecModel::from(row1))));
+    ui.set_speed_dials_row2(ModelRc::from(Rc::new(VecModel::from(row2))));
+    ui.set_speed_dials_row3(ModelRc::from(Rc::new(VecModel::from(row3))));
 
     let all_bookmarks = bs.list();
     let bookmark_dials: Vec<SpeedDialItemData> = all_bookmarks

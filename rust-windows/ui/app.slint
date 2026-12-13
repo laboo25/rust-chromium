@@ -48,7 +48,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.22";
+    in-out property <string> app-version: "v0.1.0-alpha.23";
     in-out property <[TabItemData]> tabs: [];
     in-out property <[OmniboxSuggestionData]> omnibox-suggestions: [];
     in-out property <[ExtensionItemData]> extensions: [];
@@ -57,7 +57,10 @@ export component AppWindow inherits Window {
     in-out property <[HistoryItemData]> history-items: [];
     in-out property <[DownloadItemData]> downloads: [];
     in-out property <[UserProfileData]> profiles: [];
-    in-out property <[SpeedDialItemData]> speed-dials: [];
+    in-out property <[SpeedDialItemData]> speed-dials-row1: [];
+    in-out property <[SpeedDialItemData]> speed-dials-row2: [];
+    in-out property <[SpeedDialItemData]> speed-dials-row3: [];
+    in-out property <int> speed-dials-count: 0;
     in-out property <[SpeedDialItemData]> bookmark-dials: [];
     in-out property <[SpeedDialItemData]> bookmark-list-items: [];
     in-out property <string> newtab-bg-preset: "default";
@@ -98,6 +101,10 @@ export component AppWindow inherits Window {
     in-out property <string> history-search-query: "";
     in-out property <string> bookmarks-search-query: "";
     in-out property <string> ext-status-banner: "";
+    in-out property <bool> store-installing: false;
+    in-out property <string> store-import-input: "";
+    in-out property <string> active-cws-extension-id: "";
+    in-out property <bool> active-cws-installed: false;
     in-out property <string> settings-status-banner: "";
 
     // Active relative popup: "", "omnibox", "extensions", "downloads", "users", "menu", "tab-menu", "url-menu", "page-menu"
@@ -181,6 +188,8 @@ export component AppWindow inherits Window {
     callback toggle-ext-file-urls-requested(string, bool);
     callback cycle-ext-site-access-requested(string);
     callback install-store-extension-requested(string);
+    callback install-chromium-extension-requested(string);
+    callback install-extension-archive-requested();
     callback uninstall-extension-requested(string);
     callback load-unpacked-extension-requested();
     callback reload-extensions-requested();
@@ -648,6 +657,25 @@ export component AppWindow inherits Window {
                                 }
                             }
 
+                            // Install from Chrome Web Store / Edge Add-ons when browsing extension detail page
+                            if root.active-cws-extension-id != "" && !address-bar.has-focus : VerticalLayout {
+                                alignment: center;
+                                CompactActionButton {
+                                    height: 22px;
+                                    label: root.active-cws-installed
+                                        ? "Installed"
+                                        : (root.store-installing ? "Installing..." : "Add to Kestrel");
+                                    primary: !root.active-cws-installed;
+                                    clicked => {
+                                        if (root.active-cws-installed) {
+                                            root.navigate-requested("kestrel://extensions");
+                                        } else if (!root.store-installing) {
+                                            root.install-chromium-extension-requested(root.active-cws-extension-id);
+                                        }
+                                    }
+                                }
+                            }
+
                             // Bookmark Star on loaded web pages
                             if !root.is-internal-page : VerticalLayout {
                                 alignment: center;
@@ -775,7 +803,10 @@ export component AppWindow inherits Window {
                         active-profile-name: root.active-profile-name;
                         active-extension-count: root.active-extension-count;
                         selected-engine: root.default-search-engine;
-                        speed-dials: root.speed-dials;
+                        speed-dials-row1: root.speed-dials-row1;
+                        speed-dials-row2: root.speed-dials-row2;
+                        speed-dials-row3: root.speed-dials-row3;
+                        speed-dials-count: root.speed-dials-count;
                         bookmark-dials: root.bookmark-dials;
                         background-preset: root.newtab-bg-preset;
                         has-background-image: root.newtab-has-bg-image;
@@ -805,11 +836,14 @@ export component AppWindow inherits Window {
                         store-search-query <=> root.store-search-query;
                         store-category: root.store-category;
                         status-banner: root.ext-status-banner;
+                        store-installing: root.store-installing;
+                        store-import-input <=> root.store-import-input;
                         navigate-page(url) => { root.navigate-requested(url); }
                         ext-search-edited(q) => { root.ext-search-edited(q); }
                         store-filter-changed(q, cat) => { root.store-filter-changed(q, cat); }
                         toggle-developer-mode(val) => { root.toggle-developer-mode-requested(val); }
                         load-unpacked => { root.load-unpacked-extension-requested(); }
+                        install-extension-archive => { root.install-extension-archive-requested(); }
                         reload-extensions => { root.reload-extensions-requested(); }
                         open-extensions-folder => { root.open-extensions-folder-requested(); }
                         toggle-extension(id, en) => { root.toggle-extension-requested(id, en); }
@@ -818,6 +852,7 @@ export component AppWindow inherits Window {
                         toggle-ext-file-urls(id, val) => { root.toggle-ext-file-urls-requested(id, val); }
                         cycle-ext-site-access(id) => { root.cycle-ext-site-access-requested(id); }
                         install-store-extension(id) => { root.install-store-extension-requested(id); }
+                        install-chromium-extension(target) => { root.install-chromium-extension-requested(target); }
                     }
 
                     if root.active-page-url == "kestrel://settings" || root.active-page-url == "kestrel://history" || root.active-page-url == "kestrel://bookmarks" || root.active-page-url == "kestrel://downloads" : BrowserSystemPages {
@@ -983,7 +1018,10 @@ export component AppWindow inherits Window {
                             active-profile-name: root.active-profile-name;
                             active-extension-count: root.active-extension-count;
                             selected-engine: root.default-search-engine;
-                            speed-dials: root.speed-dials;
+                            speed-dials-row1: root.speed-dials-row1;
+                            speed-dials-row2: root.speed-dials-row2;
+                            speed-dials-row3: root.speed-dials-row3;
+                            speed-dials-count: root.speed-dials-count;
                             bookmark-dials: root.bookmark-dials;
                             background-preset: root.newtab-bg-preset;
                             has-background-image: root.newtab-has-bg-image;
@@ -1518,7 +1556,16 @@ export component AppWindow inherits Window {
 
                         CompactActionButton {
                             horizontal-stretch: 1;
-                            label: "Get More";
+                            label: "Web Store";
+                            clicked => {
+                                root.navigate-requested("https://chromewebstore.google.com");
+                                root.toggle-panel("");
+                            }
+                        }
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: "Kestrel Store";
                             clicked => {
                                 root.navigate-requested("kestrel://store");
                                 root.toggle-panel("");

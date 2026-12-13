@@ -12,12 +12,15 @@ import {
 } from "../components/reusable.slint";
 
 export component StartPage inherits Rectangle {
-    in-out property <string> app-version: "v0.1.0-alpha.22";
+    in-out property <string> app-version: "v0.1.0-alpha.23";
     in-out property <string> active-profile-name: "Default";
     in-out property <int> active-extension-count: 0;
     in-out property <string> search-query: "";
     in-out property <string> selected-engine: "duckduckgo";
-    in-out property <[SpeedDialItemData]> speed-dials: [];
+    in-out property <[SpeedDialItemData]> speed-dials-row1: [];
+    in-out property <[SpeedDialItemData]> speed-dials-row2: [];
+    in-out property <[SpeedDialItemData]> speed-dials-row3: [];
+    in-out property <int> speed-dials-count: 0;
     in-out property <[SpeedDialItemData]> bookmark-dials: [];
 
     in property <string> background-preset: "default";
@@ -347,14 +350,14 @@ export component StartPage inherits Rectangle {
                             alignment: space-between;
 
                             Text {
-                                text: "Quick Shortcuts (" + root.speed-dials.length + "/12)";
+                                text: "Quick Shortcuts (" + root.speed-dials-count + "/12)";
                                 color: root.hero-text;
                                 font-size: 14px;
                                 font-weight: 700;
                                 vertical-alignment: center;
                             }
 
-                            if root.speed-dials.length < 12 : CompactActionButton {
+                            if root.speed-dials-count < 12 : CompactActionButton {
                                 height: 28px;
                                 label: root.show-add-shortcut ? "Close Editor" : "+ Add Shortcut";
                                 primary: !root.show-add-shortcut;
@@ -449,7 +452,7 @@ export component StartPage inherits Rectangle {
                             }
                         }
 
-                        if root.speed-dials.length == 0 : Rectangle {
+                        if root.speed-dials-count == 0 : Rectangle {
                             height: 62px;
                             border-radius: Theme.radius-md;
                             background: Theme.bg-card;
@@ -492,11 +495,11 @@ export component StartPage inherits Rectangle {
                         }
 
                         // Row 1 (shortcuts 0..3)
-                        if root.speed-dials.length > 0 : HorizontalLayout {
+                        if root.speed-dials-row1.length > 0 : HorizontalLayout {
                             spacing: 10px;
                             alignment: start;
 
-                            for dial[idx] in root.speed-dials : if (idx >= 0 && idx < 4) : SpeedDialTile {
+                            for dial in root.speed-dials-row1 : SpeedDialTile {
                                 min-width: 110px;
                                 max-width: 212px;
                                 horizontal-stretch: 1;
@@ -508,11 +511,11 @@ export component StartPage inherits Rectangle {
                         }
 
                         // Row 2 (shortcuts 4..7)
-                        if root.speed-dials.length > 4 : HorizontalLayout {
+                        if root.speed-dials-row2.length > 0 : HorizontalLayout {
                             spacing: 10px;
                             alignment: start;
 
-                            for dial[idx] in root.speed-dials : if (idx >= 4 && idx < 8) : SpeedDialTile {
+                            for dial in root.speed-dials-row2 : SpeedDialTile {
                                 min-width: 110px;
                                 max-width: 212px;
                                 horizontal-stretch: 1;
@@ -524,11 +527,11 @@ export component StartPage inherits Rectangle {
                         }
 
                         // Row 3 (shortcuts 8..11)
-                        if root.speed-dials.length > 8 : HorizontalLayout {
+                        if root.speed-dials-row3.length > 0 : HorizontalLayout {
                             spacing: 10px;
                             alignment: start;
 
-                            for dial[idx] in root.speed-dials : if (idx >= 8 && idx < 12) : SpeedDialTile {
+                            for dial in root.speed-dials-row3 : SpeedDialTile {
                                 min-width: 110px;
                                 max-width: 212px;
                                 horizontal-stretch: 1;
