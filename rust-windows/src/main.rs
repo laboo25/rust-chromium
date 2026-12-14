@@ -4,8 +4,10 @@ mod modules;
 mod registry;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,39 +17,45 @@ use slint::{ModelRc, SharedString, VecModel};
 use modules::bookmark_store::BookmarkStoreModule;
 use modules::browser_engine::{BrowserEngineModule, ChromiumConfig, ViewportLayout};
 use modules::command_bus::{BrowserCommand, CommandBusModule};
+use modules::download_store::{
+    filename_from_url, format_bytes, format_eta, format_speed, now_unix, sanitize_filename,
+    unique_download_path, DownloadRecord, DownloadStoreModule,
+};
 use modules::extension_host::ExtensionHostModule;
 use modules::favicon_cache::FaviconCacheModule;
 use modules::history_store::HistoryStoreModule;
-use modules::settings_store::SettingsStoreModule;
+use modules::settings_store::{effective_download_dir, pick_download_folder, SettingsStoreModule};
 use modules::tab_manager::TabManagerModule;
 use registry::{BrowserModule, ModuleRegistry, APP_VERSION};
 
 slint::include_modules!();
 
 #[derive(Clone)]
-struct SessionDownload {
-    id: String,
-    filename: String,
-    size_label: String,
-    status: String,
+struct DirectDownloadControl {
+    paused: Arc<AtomicBool>,
+    canceled: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
 struct AppCtx {
     app_weak: slint::Weak<AppWindow>,
     app_data_dir: PathBuf,
+    ephemeral_session: bool,
+    is_incognito_window: bool,
     tm: Arc<TabManagerModule>,
     eh: Arc<ExtensionHostModule>,
     bs: Arc<BookmarkStoreModule>,
     hs: Arc<HistoryStoreModule>,
     ss: Arc<SettingsStoreModule>,
+    ds: Arc<DownloadStoreModule>,
     fc: Arc<FaviconCacheModule>,
     cb: Arc<CommandBusModule>,
     eng: Arc<BrowserEngineModule>,
     active_profile_id: Rc<RefCell<String>>,
-    downloads_state: Rc<RefCell<Vec<SessionDownload>>>,
+    direct_download_controls: Arc<Mutex<HashMap<String, DirectDownloadControl>>>,
     last_synced_url_tab: Rc<RefCell<String>>,
     cached_bg_image: Rc<RefCell<(String, Option<slint::Image>)>>,
+    cached_ext_icons: Rc<RefCell<HashMap<String, Option<slint::Image>>>>,
     pending_store_installs: Arc<Mutex<Vec<Result<modules::extension_host::LoadedExtension, String>>>>,
     suppress_window_close_until: Rc<RefCell<Option<Instant>>>,
 }
@@ -55,6 +63,38 @@ struct AppCtx {
 impl AppCtx {
     fn ui(&self) -> Option<AppWindow> {
         self.app_weak.upgrade()
+    }
+
+    fn refresh_live_extensions(&self) {
+        let settings = self.ss.get();
+        let site_access_map: HashMap<String, String> = settings
+            .extension_prefs
+            .iter()
+            .map(|(k, v)| (k.clone(), v.site_access.clone()))
+            .collect();
+        self.eng
+            .set_live_scripts(self.eh.collect_live_scripts(&site_access_map));
+        self.eng
+            .attach_extension_flags(self.eh.cef_extension_flags());
+    }
+
+    fn refresh_download_prefs(&self) {
+        let settings = self.ss.get();
+        self.eng.set_download_preferences(
+            effective_download_dir(&settings),
+            settings.ask_where_to_save,
+        );
+    }
+
+    fn clear_ext_icon_cache(&self, ext_id: Option<&str>) {
+        if let Ok(mut map) = self.cached_ext_icons.try_borrow_mut() {
+            match ext_id {
+                Some(id) => {
+                    map.remove(id);
+                }
+                None => map.clear(),
+            }
+        }
     }
 
     fn sync(&self, ui: &AppWindow, force_url_sync: bool) {
@@ -65,14 +105,38 @@ impl AppCtx {
             &self.bs,
             &self.hs,
             &self.ss,
+            &self.ds,
             &self.eng,
             &self.fc,
             &self.active_profile_id.borrow(),
-            &self.downloads_state.borrow(),
             &self.last_synced_url_tab,
             &self.cached_bg_image,
+            &self.cached_ext_icons,
             force_url_sync,
         );
+    }
+
+    fn persist_session(&self) {
+        if self.ephemeral_session {
+            return;
+        }
+        let session_path = self.app_data_dir.join("session.json");
+        let _ = self.tm.save_session_to_file(&session_path);
+    }
+
+    fn record_visit_if_allowed(&self, tab_id: &str, url: &str, title: &str) {
+        if self.is_incognito_window {
+            return;
+        }
+        if self
+            .tm
+            .get_tab(tab_id)
+            .map(|t| t.is_incognito)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        self.hs.record_visit(url, title);
     }
 
     fn nav_and_sync(&self, ui: &AppWindow, tab_id: &str, url: &str, force_remount: bool) {
@@ -82,7 +146,7 @@ impl AppCtx {
                 .get_tab(tab_id)
                 .map(|t| t.title)
                 .unwrap_or_else(|| url.to_string());
-            self.hs.record_visit(url, &title);
+            self.record_visit_if_allowed(tab_id, url, &title);
         }
         navigate_tab_and_sync(
             ui,
@@ -94,13 +158,15 @@ impl AppCtx {
             &self.bs,
             &self.hs,
             &self.ss,
+            &self.ds,
             &self.eng,
             &self.fc,
             &self.active_profile_id.borrow(),
-            &self.downloads_state.borrow(),
             &self.last_synced_url_tab,
             &self.cached_bg_image,
+            &self.cached_ext_icons,
         );
+        self.persist_session();
     }
 }
 
@@ -119,7 +185,8 @@ fn compute_viewport_layout_rects(ui: &AppWindow) -> ((i32, i32, i32, i32), (i32,
     let scale = ui.window().scale_factor().max(1.0);
     let win_w = size.width as i32;
     let win_h = size.height as i32;
-    let top_offset = (76.0 * scale).round() as i32;
+    let header_logical = 76.0 + if ui.get_find_bar_open() { 38.0 } else { 0.0 };
+    let top_offset = (header_logical * scale).round() as i32;
     let content_h = (win_h - top_offset).max(160);
 
     if ui.get_split_tabs_enabled() {
@@ -159,6 +226,22 @@ fn compute_popup_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
     Some((px, py, pw, ph))
 }
 
+fn compute_ext_popup_rect(ui: &AppWindow) -> (bool, (i32, i32, i32, i32)) {
+    if !ui.get_has_ext_popup_view() {
+        return (false, (0, 0, 200, 160));
+    }
+    let scale = ui.window().scale_factor().max(1.0);
+    let x = (ui.get_ext_popup_view_x() * scale).round() as i32;
+    let y = (ui.get_ext_popup_view_y() * scale).round() as i32;
+    let w = (ui.get_ext_popup_view_w() * scale).round() as i32;
+    let h = (ui.get_ext_popup_view_h() * scale).round() as i32;
+    if w <= 20 || h <= 20 {
+        (false, (0, 0, 200, 160))
+    } else {
+        (true, (x, y, w, h))
+    }
+}
+
 fn sync_cef_viewport_for_active_tab(
     ui: &AppWindow,
     tm: &TabManagerModule,
@@ -166,13 +249,28 @@ fn sync_cef_viewport_for_active_tab(
 ) {
     if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
         if let Some(active) = tm.active_tab() {
+            eng.set_active_tab_snapshot(&active.url, &active.title);
             let main_visible = !active.url.starts_with("kestrel://");
             let split_url = ui.get_split_url().to_string();
             let split_visible = ui.get_split_tabs_enabled()
                 && !split_url.trim().is_empty()
                 && !split_url.starts_with("kestrel://");
             let (main_rect, split_rect) = compute_viewport_layout_rects(ui);
+            if main_visible && !eng.has_tab_browser(&active.id) {
+                let (mx, my, mw, mh) = main_rect;
+                eng.mount_tab_in_hwnd_with_options(
+                    &active.id,
+                    hwnd,
+                    &active.url,
+                    mx,
+                    my,
+                    mw,
+                    mh,
+                    active.is_incognito,
+                );
+            }
             let popup_cutout = compute_popup_cutout(ui);
+            let (ext_popup_visible, ext_popup_rect) = compute_ext_popup_rect(ui);
             eng.sync_viewports(&ViewportLayout {
                 hwnd,
                 active_tab_id: active.id,
@@ -181,6 +279,8 @@ fn sync_cef_viewport_for_active_tab(
                 split_visible,
                 split_rect,
                 popup_cutout,
+                ext_popup_visible,
+                ext_popup_rect,
             });
         }
     }
@@ -197,12 +297,13 @@ fn navigate_tab_and_sync(
     bs: &BookmarkStoreModule,
     hs: &HistoryStoreModule,
     ss: &SettingsStoreModule,
+    ds: &DownloadStoreModule,
     eng: &BrowserEngineModule,
     fc: &FaviconCacheModule,
     active_profile_id: &str,
-    downloads: &[SessionDownload],
     last_synced_url_tab: &Rc<RefCell<String>>,
     cached_bg_image: &Rc<RefCell<(String, Option<slint::Image>)>>,
+    cached_ext_icons: &Rc<RefCell<HashMap<String, Option<slint::Image>>>>,
 ) {
     if ui.get_active_panel() == "omnibox" {
         ui.set_active_panel(SharedString::from(""));
@@ -218,18 +319,20 @@ fn navigate_tab_and_sync(
         bs,
         hs,
         ss,
+        ds,
         eng,
         fc,
         active_profile_id,
-        downloads,
         last_synced_url_tab,
         cached_bg_image,
+        cached_ext_icons,
         true,
     );
     if !url.starts_with("kestrel://") && (force_remount || !eng.has_tab_browser(tab_id)) {
         if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
             let ((mx, my, mw, mh), _) = compute_viewport_layout_rects(ui);
-            eng.mount_tab_in_hwnd(tab_id, hwnd, url, mx, my, mw, mh);
+            let is_incog = tm.get_tab(tab_id).map(|t| t.is_incognito).unwrap_or(false);
+            eng.mount_tab_in_hwnd_with_options(tab_id, hwnd, url, mx, my, mw, mh, is_incog);
         }
     }
     sync_cef_viewport_for_active_tab(ui, tm, eng);
@@ -240,6 +343,313 @@ fn open_folder_in_explorer(path: &PathBuf) {
     #[cfg(target_os = "windows")]
     {
         let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn open_downloaded_file(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    if !path.exists() {
+        return Err("File no longer exists on disk.".to_string());
+    }
+    let op: Vec<u16> = "open\0".encode_utf16().collect();
+    let file: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res as isize) <= 32 {
+        Err("Windows could not open this file.".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_downloaded_file(_path: &std::path::Path) -> Result<(), String> {
+    Err("File opening is supported on Windows builds.".to_string())
+}
+
+fn reveal_file_in_explorer(path: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        if path.exists() {
+            let _ = std::process::Command::new("explorer")
+                .raw_arg(format!("/select,\"{}\"", path.display()))
+                .spawn();
+            return;
+        }
+    }
+    if let Some(parent) = path.parent() {
+        open_folder_in_explorer(&parent.to_path_buf());
+    }
+}
+
+fn normalize_download_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with("kestrel://") || trimmed.starts_with("about:") {
+        return None;
+    }
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("ftp://")
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("blob:")
+    {
+        Some(trimmed.to_string())
+    } else if trimmed.starts_with("localhost") {
+        Some(format!("http://{}", trimmed))
+    } else {
+        Some(format!("https://{}", trimmed))
+    }
+}
+
+fn parse_content_disposition_filename(header: &str) -> Option<String> {
+    for part in header.split(';') {
+        let trimmed = part.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("filename*=") {
+            if let Some(rest) = trimmed.split_once("''").map(|(_, r)| r) {
+                let clean = rest.trim().trim_matches('"');
+                if !clean.is_empty() {
+                    return Some(sanitize_filename(clean));
+                }
+            }
+        } else if lower.starts_with("filename=") {
+            let raw_val = trimmed[9..].trim().trim_matches('"').trim_matches('\'');
+            if !raw_val.is_empty() {
+                return Some(sanitize_filename(raw_val));
+            }
+        }
+    }
+    None
+}
+
+fn spawn_direct_http_download(
+    url: String,
+    save_dir: PathBuf,
+    is_incognito: bool,
+    ds: Arc<DownloadStoreModule>,
+    controls: Arc<Mutex<HashMap<String, DirectDownloadControl>>>,
+) {
+    let dl_id = uuid::Uuid::new_v4().to_string();
+    let initial_name = filename_from_url(&url);
+    let ctrl = DirectDownloadControl {
+        paused: Arc::new(AtomicBool::new(false)),
+        canceled: Arc::new(AtomicBool::new(false)),
+    };
+    if let Ok(mut map) = controls.lock() {
+        map.insert(dl_id.clone(), ctrl.clone());
+    }
+    ds.insert_direct_download(DownloadRecord {
+        id: dl_id.clone(),
+        cef_id: None,
+        filename: initial_name,
+        url: url.clone(),
+        original_url: url.clone(),
+        save_path: String::new(),
+        mime_type: String::new(),
+        total_bytes: -1,
+        received_bytes: 0,
+        percent: -1,
+        speed_bps: 0,
+        status: "in_progress".to_string(),
+        error_message: String::new(),
+        started_at_unix: now_unix(),
+        completed_at_unix: None,
+        is_incognito,
+    });
+
+    std::thread::spawn(move || {
+        use std::io::{BufWriter, Read, Write};
+
+        let result: Result<(), String> = (|| {
+            let resp = ureq::get(&url)
+                .set("User-Agent", "Mozilla/5.0 KestrelBrowser/0.1")
+                .timeout(Duration::from_secs(30))
+                .call()
+                .map_err(|e| format!("Network error: {}", e))?;
+
+            let total_bytes: i64 = resp
+                .header("content-length")
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .unwrap_or(-1);
+            let mime_type = resp
+                .header("content-type")
+                .map(|s| s.split(';').next().unwrap_or("").trim().to_string())
+                .unwrap_or_default();
+            let cd_name = resp
+                .header("content-disposition")
+                .and_then(parse_content_disposition_filename);
+            let final_name = cd_name.unwrap_or_else(|| filename_from_url(&url));
+            let save_path = unique_download_path(&save_dir, &final_name);
+            let display_name = save_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&final_name)
+                .to_string();
+
+            ds.update_direct_download(&dl_id, |rec| {
+                rec.filename = display_name.clone();
+                rec.save_path = save_path.to_string_lossy().to_string();
+                rec.mime_type = mime_type.clone();
+                rec.total_bytes = total_bytes;
+            });
+
+            let file = std::fs::File::create(&save_path)
+                .map_err(|e| format!("Cannot create file: {}", e))?;
+            let mut writer = BufWriter::new(file);
+            let mut reader = resp.into_reader();
+            let mut buf = [0u8; 32 * 1024];
+            let mut received: i64 = 0;
+            let mut window_bytes: i64 = 0;
+            let mut window_started = Instant::now();
+
+            loop {
+                if ctrl.canceled.load(Ordering::Relaxed) {
+                    drop(writer);
+                    let _ = std::fs::remove_file(&save_path);
+                    ds.update_direct_download(&dl_id, |rec| {
+                        rec.status = "canceled".to_string();
+                        rec.speed_bps = 0;
+                        rec.error_message = "Canceled by user".to_string();
+                    });
+                    return Ok(());
+                }
+
+                if ctrl.paused.load(Ordering::Relaxed) {
+                    ds.update_direct_download(&dl_id, |rec| {
+                        if rec.status != "paused" {
+                            rec.status = "paused".to_string();
+                            rec.speed_bps = 0;
+                        }
+                    });
+                    while ctrl.paused.load(Ordering::Relaxed) {
+                        if ctrl.canceled.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    window_bytes = 0;
+                    window_started = Instant::now();
+                    if !ctrl.canceled.load(Ordering::Relaxed) {
+                        ds.update_direct_download(&dl_id, |rec| {
+                            rec.status = "in_progress".to_string();
+                        });
+                    }
+                    continue;
+                }
+
+                let n = reader
+                    .read(&mut buf)
+                    .map_err(|e| format!("Read failed: {}", e))?;
+                if n == 0 {
+                    break;
+                }
+                writer
+                    .write_all(&buf[..n])
+                    .map_err(|e| format!("Write failed: {}", e))?;
+                received += n as i64;
+                window_bytes += n as i64;
+
+                let elapsed_ms = window_started.elapsed().as_millis();
+                if elapsed_ms >= 350 {
+                    let speed = ((window_bytes * 1000) / (elapsed_ms as i64).max(1)).max(0);
+                    let pct = if total_bytes > 0 {
+                        ((received * 100) / total_bytes).clamp(0, 100) as i32
+                    } else {
+                        -1
+                    };
+                    ds.update_direct_download(&dl_id, |rec| {
+                        rec.received_bytes = received;
+                        rec.percent = pct;
+                        rec.speed_bps = speed;
+                        rec.status = "in_progress".to_string();
+                    });
+                    window_bytes = 0;
+                    window_started = Instant::now();
+                }
+            }
+
+            writer
+                .flush()
+                .map_err(|e| format!("Flush failed: {}", e))?;
+            ds.update_direct_download(&dl_id, |rec| {
+                rec.received_bytes = received;
+                rec.total_bytes = received.max(total_bytes);
+                rec.percent = 100;
+                rec.speed_bps = 0;
+                rec.status = "completed".to_string();
+                rec.completed_at_unix = Some(now_unix());
+                rec.error_message.clear();
+            });
+            Ok(())
+        })();
+
+        if let Err(err_msg) = result {
+            ds.update_direct_download(&dl_id, |rec| {
+                rec.status = "interrupted".to_string();
+                rec.speed_bps = 0;
+                rec.error_message = err_msg;
+            });
+        }
+        if let Ok(mut map) = controls.lock() {
+            map.remove(&dl_id);
+        }
+    });
+}
+
+fn trigger_download(ctx: &AppCtx, raw_url: &str) {
+    let Some(url) = normalize_download_url(raw_url) else {
+        if let Some(ui) = ctx.ui() {
+            ui.set_downloads_status_banner(SharedString::from(
+                "Enter a valid HTTP/HTTPS file URL to download.",
+            ));
+        }
+        return;
+    };
+
+    let active_tab = ctx.tm.active_tab();
+    let is_incog = ctx.is_incognito_window
+        || active_tab.as_ref().map(|t| t.is_incognito).unwrap_or(false);
+
+    let used_cef = active_tab
+        .as_ref()
+        .filter(|t| !t.url.starts_with("kestrel://") && ctx.eng.has_tab_browser(&t.id))
+        .map(|t| ctx.eng.start_download(&t.id, &url))
+        .unwrap_or(false);
+
+    if !used_cef {
+        let save_dir = effective_download_dir(&ctx.ss.get());
+        spawn_direct_http_download(
+            url.clone(),
+            save_dir,
+            is_incog,
+            ctx.ds.clone(),
+            ctx.direct_download_controls.clone(),
+        );
+    }
+
+    if let Some(ui) = ctx.ui() {
+        ui.set_downloads_status_banner(SharedString::from(format!(
+            "Download started: {}",
+            filename_from_url(&url)
+        )));
+        ctx.sync(&ui, false);
     }
 }
 
@@ -318,6 +728,44 @@ fn load_wallpaper_image_cached(
     decoded
 }
 
+fn load_extension_icon_cached(
+    ext_id: &str,
+    eh: &ExtensionHostModule,
+    cache: &Rc<RefCell<HashMap<String, Option<slint::Image>>>>,
+) -> Option<slint::Image> {
+    if let Some(existing) = cache.borrow().get(ext_id) {
+        return existing.clone();
+    }
+    let decoded = eh
+        .icon_path_for(ext_id)
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|bytes| image::load_from_memory(&bytes).ok())
+        .and_then(|img| {
+            let resized = if img.width() > 36 || img.height() > 36 {
+                img.resize(32, 32, image::imageops::FilterType::Triangle)
+            } else {
+                img
+            };
+            let rgba = resized.into_rgba8();
+            let width = rgba.width();
+            let height = rgba.height();
+            if width == 0 || height == 0 {
+                None
+            } else {
+                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                    rgba.as_raw(),
+                    width,
+                    height,
+                );
+                Some(slint::Image::from_rgba8(buf))
+            }
+        });
+    cache
+        .borrow_mut()
+        .insert(ext_id.to_string(), decoded.clone());
+    decoded
+}
+
 fn format_relative_time(unix_secs: u64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -348,9 +796,42 @@ fn install_panic_logger() {
     }));
 }
 
+fn spawn_kestrel_window(flag: Option<&str>) {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cmd = std::process::Command::new(exe);
+        if let Some(arg) = flag {
+            cmd.arg(arg);
+        }
+        let _ = cmd.spawn();
+    }
+}
+
+fn step_zoom_percent(current: i32, delta: i32) -> i32 {
+    const STEPS: [i32; 16] = [
+        25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400,
+    ];
+    let idx = STEPS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, v)| (**v - current).abs())
+        .map(|(i, _)| i)
+        .unwrap_or(7);
+    let next_idx = (idx as i32 + delta).clamp(0, (STEPS.len() - 1) as i32) as usize;
+    STEPS[next_idx]
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Handle Chromium child subprocesses before creating any Slint UI window.
-    let engine = BrowserEngineModule::new(ChromiumConfig::default());
+    let cli_args: Vec<String> = std::env::args().collect();
+    let incognito_cli = cli_args.iter().any(|a| a == "--incognito");
+    let new_window_cli = cli_args.iter().any(|a| a == "--new-window");
+    let is_cef_subprocess = cli_args.iter().any(|a| a.starts_with("--type="));
+    let cef_cfg = if is_cef_subprocess {
+        ChromiumConfig::default()
+    } else {
+        ChromiumConfig::for_cli(incognito_cli, new_window_cli)
+    };
+    let engine = BrowserEngineModule::new(cef_cfg);
     if let Some(subprocess_exit) = engine.execute_subprocess_if_needed() {
         std::process::exit(subprocess_exit);
     }
@@ -393,6 +874,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings_store_arc = Arc::new(SettingsStoreModule::new(
         app_data_dir.join("settings.json"),
     ));
+    let download_store_arc = Arc::new(DownloadStoreModule::new(
+        app_data_dir.join("downloads.json"),
+    ));
     let favicon_cache_arc = Arc::new(FaviconCacheModule::new());
     let engine_arc = Arc::new(engine);
 
@@ -402,6 +886,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     registry.register(ArcModuleBridge(bookmark_store_arc.clone()))?;
     registry.register(ArcModuleBridge(history_store_arc.clone()))?;
     registry.register(ArcModuleBridge(settings_store_arc.clone()))?;
+    registry.register(ArcModuleBridge(download_store_arc.clone()))?;
     registry.register(ArcModuleBridge(favicon_cache_arc.clone()))?;
     registry.register(ArcModuleBridge(engine_arc.clone()))?;
 
@@ -411,8 +896,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for disabled_id in &initial_settings.disabled_extensions {
         extension_host_arc.set_enabled(disabled_id, false);
     }
+    let ephemeral_session = incognito_cli || new_window_cli;
     tab_manager_arc.set_default_search_engine(&initial_settings.default_search_engine);
+    if incognito_cli {
+        tab_manager_arc.mark_all_tabs_incognito();
+    } else if !new_window_cli {
+        let session_file = app_data_dir.join("session.json");
+        let _ = tab_manager_arc.load_session_from_file(
+            &session_file,
+            initial_settings.restore_tabs_on_startup,
+        );
+    }
+    let initial_site_access: HashMap<String, String> = initial_settings
+        .extension_prefs
+        .iter()
+        .map(|(k, v)| (k.clone(), v.site_access.clone()))
+        .collect();
+    engine_arc.set_live_scripts(extension_host_arc.collect_live_scripts(&initial_site_access));
     engine_arc.attach_extension_flags(extension_host_arc.cef_extension_flags());
+    engine_arc.set_download_preferences(
+        effective_download_dir(&initial_settings),
+        initial_settings.ask_where_to_save,
+    );
 
     // Pre-initialize Chromium/CEF on the main thread before showing the window so
     // clicking Quick Links or entering URLs never stalls the UI loop with cold DLL loading.
@@ -424,24 +929,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = AppWindow::new()?;
     app.set_app_version(SharedString::from(format!("v{}", APP_VERSION)));
+    app.set_is_incognito_window(incognito_cli);
     app.global::<Theme>()
         .set_dark_mode(initial_settings.dark_mode);
 
     let ctx = AppCtx {
         app_weak: app.as_weak(),
         app_data_dir,
+        ephemeral_session,
+        is_incognito_window: incognito_cli,
         tm: tab_manager_arc,
         eh: extension_host_arc,
         bs: bookmark_store_arc,
         hs: history_store_arc,
         ss: settings_store_arc,
+        ds: download_store_arc,
         fc: favicon_cache_arc,
         cb: command_bus_arc.clone(),
         eng: engine_arc,
         active_profile_id: Rc::new(RefCell::new("default".to_string())),
-        downloads_state: Rc::new(RefCell::new(Vec::<SessionDownload>::new())),
+        direct_download_controls: Arc::new(Mutex::new(HashMap::new())),
         last_synced_url_tab: Rc::new(RefCell::new(String::new())),
         cached_bg_image: Rc::new(RefCell::new((String::new(), None))),
+        cached_ext_icons: Rc::new(RefCell::new(HashMap::new())),
         pending_store_installs: Arc::new(Mutex::new(Vec::new())),
         suppress_window_close_until: Rc::new(RefCell::new(None)),
     };
@@ -517,6 +1027,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let c = ctx.clone();
+        let allow_close = allow_window_close.clone();
+        app.on_exit_browser_requested(move || {
+            allow_close.set(true);
+            if let Some(ui) = c.ui() {
+                let _ = ui.hide();
+            }
+            let _ = slint::quit_event_loop();
+        });
+    }
+
+    {
+        let c = ctx.clone();
         app.on_start_window_drag(move || {
             if let Some(ui) = c.ui() {
                 if !ui.get_is_maximized() {
@@ -563,7 +1085,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_open_url_new_tab_requested(move |url| {
-            let tab = c.tm.open_tab(url.as_str(), None);
+            let use_incog = c.is_incognito_window
+                || c.tm
+                    .active_tab()
+                    .map(|t| t.is_incognito)
+                    .unwrap_or(false);
+            let tab = if use_incog {
+                c.tm.open_incognito_tab(url.as_str())
+            } else {
+                c.tm.open_tab(url.as_str(), None)
+            };
             if let Some(ui) = c.ui() {
                 c.nav_and_sync(&ui, &tab.id, &tab.url, true);
             }
@@ -669,7 +1200,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else if !target.url.starts_with("kestrel://") {
                         if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
                             let ((mx, my, mw, mh), _) = compute_viewport_layout_rects(&ui);
-                            c.eng.mount_tab_in_hwnd(
+                            c.eng.mount_tab_in_hwnd_with_options(
                                 &target.id,
                                 hwnd,
                                 &target.url,
@@ -677,6 +1208,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 my,
                                 mw,
                                 mh,
+                                target.is_incognito,
                             );
                             c.tm.set_tab_loading(&target.id, true);
                             c.sync(&ui, false);
@@ -828,7 +1360,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_new_tab_requested(move || {
-            c.tm.open_tab("kestrel://start", Some("New Tab"));
+            if c.is_incognito_window {
+                c.tm.open_incognito_tab("kestrel://start");
+            } else {
+                c.tm.open_tab("kestrel://start", Some("New Tab"));
+            }
             if let Some(ui) = c.ui() {
                 if ui.get_active_panel() == "omnibox" {
                     ui.set_active_panel(SharedString::from(""));
@@ -842,8 +1378,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let c = ctx.clone();
+        app.on_new_incognito_tab_requested(move || {
+            c.tm.open_incognito_tab("kestrel://start");
+            if let Some(ui) = c.ui() {
+                if ui.get_active_panel() == "omnibox" {
+                    ui.set_active_panel(SharedString::from(""));
+                }
+                c.sync(&ui, true);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                ui.invoke_focus_address_bar();
+            }
+        });
+    }
+
+    {
+        app.on_new_window_requested(move || {
+            spawn_kestrel_window(Some("--new-window"));
+        });
+    }
+
+    {
+        app.on_new_incognito_window_requested(move || {
+            spawn_kestrel_window(Some("--incognito"));
+        });
+    }
+
+    {
+        let c = ctx.clone();
         app.on_new_tab_after_requested(move |anchor_id| {
-            c.tm.open_tab_after(anchor_id.as_str(), "kestrel://start", Some("New Tab"));
+            let created = c
+                .tm
+                .open_tab_after(anchor_id.as_str(), "kestrel://start", Some("New Tab"));
+            if c.is_incognito_window {
+                let _ = c.tm.close_tab(&created.id);
+                c.tm.open_incognito_tab("kestrel://start");
+            }
             if let Some(ui) = c.ui() {
                 if ui.get_active_panel() == "omnibox" {
                     ui.set_active_panel(SharedString::from(""));
@@ -883,6 +1452,251 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(tab) = c.tm.duplicate_tab(tab_id.as_str()) {
                 if let Some(ui) = c.ui() {
                     c.nav_and_sync(&ui, &tab.id, &tab.url, true);
+                }
+            }
+        });
+    }
+
+    // ========================================================================
+    // Find in Page, Zoom, Fullscreen, Mute, DevTools, Print & View Source
+    // ========================================================================
+    {
+        let c = ctx.clone();
+        app.on_open_find_bar_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            ui.set_find_bar_open(true);
+            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+            ui.invoke_focus_find_bar();
+            let q = ui.get_find_query().to_string();
+            if !q.is_empty() {
+                if let Some(active) = c.tm.active_tab() {
+                    if !active.url.starts_with("kestrel://") {
+                        c.eng.find_in_tab(
+                            &active.id,
+                            &q,
+                            true,
+                            ui.get_find_match_case(),
+                            false,
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_find_query_edited(move |query| {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let q = query.to_string();
+            ui.set_find_query(query);
+            if let Some(active) = c.tm.active_tab() {
+                if q.is_empty() {
+                    ui.set_find_match_label(SharedString::from(""));
+                    if !active.url.starts_with("kestrel://") {
+                        c.eng.stop_finding(&active.id, true);
+                    }
+                } else if !active.url.starts_with("kestrel://") {
+                    c.eng.find_in_tab(
+                        &active.id,
+                        &q,
+                        true,
+                        ui.get_find_match_case(),
+                        false,
+                    );
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_find_next_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let q = ui.get_find_query().to_string();
+            if q.is_empty() {
+                return;
+            }
+            if let Some(active) = c.tm.active_tab() {
+                if !active.url.starts_with("kestrel://") {
+                    c.eng
+                        .find_in_tab(&active.id, &q, true, ui.get_find_match_case(), true);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_find_prev_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let q = ui.get_find_query().to_string();
+            if q.is_empty() {
+                return;
+            }
+            if let Some(active) = c.tm.active_tab() {
+                if !active.url.starts_with("kestrel://") {
+                    c.eng
+                        .find_in_tab(&active.id, &q, false, ui.get_find_match_case(), true);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_toggle_find_match_case_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let next = !ui.get_find_match_case();
+            ui.set_find_match_case(next);
+            let q = ui.get_find_query().to_string();
+            if !q.is_empty() {
+                if let Some(active) = c.tm.active_tab() {
+                    if !active.url.starts_with("kestrel://") {
+                        c.eng.find_in_tab(&active.id, &q, true, next, false);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_close_find_bar_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            ui.set_find_bar_open(false);
+            ui.set_find_match_label(SharedString::from(""));
+            if let Some(active) = c.tm.active_tab() {
+                if !active.url.starts_with("kestrel://") {
+                    c.eng.stop_finding(&active.id, true);
+                }
+            }
+            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_zoom_in_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            if let Some(active) = c.tm.active_tab() {
+                if !active.url.starts_with("kestrel://") && c.eng.zoom_tab(&active.id, 2) {
+                    ui.set_zoom_percent(step_zoom_percent(ui.get_zoom_percent(), 1));
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_zoom_out_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            if let Some(active) = c.tm.active_tab() {
+                if !active.url.starts_with("kestrel://") && c.eng.zoom_tab(&active.id, 0) {
+                    ui.set_zoom_percent(step_zoom_percent(ui.get_zoom_percent(), -1));
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_zoom_reset_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            if let Some(active) = c.tm.active_tab() {
+                if !active.url.starts_with("kestrel://") {
+                    let _ = c.eng.zoom_tab(&active.id, 1);
+                }
+            }
+            ui.set_zoom_percent(100);
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_toggle_fullscreen_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let next = ui
+                .window()
+                .with_winit_window(|w| {
+                    let target = w.fullscreen().is_none();
+                    w.set_fullscreen(if target {
+                        Some(slint::winit_030::winit::window::Fullscreen::Borderless(None))
+                    } else {
+                        None
+                    });
+                    target
+                })
+                .unwrap_or_else(|| !ui.get_is_fullscreen());
+            ui.set_is_fullscreen(next);
+            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_toggle_mute_active_tab_requested(move || {
+            if let Some(active) = c.tm.active_tab() {
+                if let Some(muted) = c.tm.toggle_tab_muted(&active.id) {
+                    if !active.url.starts_with("kestrel://") {
+                        let _ = c.eng.set_tab_audio_muted(&active.id, muted);
+                    }
+                    if let Some(ui) = c.ui() {
+                        c.sync(&ui, false);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_open_devtools_requested(move || {
+            if let Some(active) = c.tm.active_tab() {
+                if !active.url.starts_with("kestrel://") {
+                    let _ = c.eng.open_devtools(&active.id);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_print_page_requested(move || {
+            if let Some(active) = c.tm.active_tab() {
+                if !active.url.starts_with("kestrel://") {
+                    let _ = c.eng.print_tab(&active.id);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_view_source_requested(move || {
+            if let Some(active) = c.tm.active_tab() {
+                if !active.url.starts_with("kestrel://") {
+                    let _ = c.eng.exec_frame_edit_cmd(&active.id, "view_source");
                 }
             }
         });
@@ -953,6 +1767,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(ui) = c.ui() {
                 c.sync(&ui, false);
+                c.persist_session();
                 sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
             }
         });
@@ -994,6 +1809,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_toggle_pin_tab_requested(move |tab_id| {
             c.tm.toggle_pin_tab(tab_id.as_str());
+            c.persist_session();
             if let Some(ui) = c.ui() {
                 c.sync(&ui, false);
             }
@@ -1004,6 +1820,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_toggle_pin_active_tab_requested(move || {
             c.tm.toggle_pin_active();
+            c.persist_session();
             if let Some(ui) = c.ui() {
                 c.sync(&ui, false);
             }
@@ -1023,11 +1840,267 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .as_ref()
                     .map(|t| !is_internal && c.bs.is_bookmarked(&t.url))
                     .unwrap_or(false);
+                let gid = target
+                    .as_ref()
+                    .and_then(|t| t.group_id.clone())
+                    .unwrap_or_default();
+                let gtitle = if gid.is_empty() {
+                    String::new()
+                } else {
+                    c.tm
+                        .get_group(&gid)
+                        .map(|g| g.title)
+                        .unwrap_or_default()
+                };
                 ui.set_context_tab_is_start(is_internal);
                 ui.set_context_tab_bookmarked(is_bm);
                 ui.set_context_has_other_tabs(c.tm.has_other_closable_tabs(tab_id.as_str()));
                 ui.set_context_has_tabs_right(c.tm.has_closable_tabs_to_right(tab_id.as_str()));
+                ui.set_context_tab_group_id(SharedString::from(gid));
+                ui.set_context_tab_group_title(SharedString::from(gtitle));
+                ui.set_context_tab_can_move_left(c.tm.can_move_left(tab_id.as_str()));
+                ui.set_context_tab_can_move_right(c.tm.can_move_right(tab_id.as_str()));
                 ui.set_has_closed_tab(c.tm.has_closed_tabs());
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_restore_closed_tab_at_requested(move |idx| {
+            if idx >= 0 {
+                if let Some(tab) = c.tm.restore_closed_tab_at(idx as usize) {
+                    if let Some(ui) = c.ui() {
+                        c.nav_and_sync(&ui, &tab.id, &tab.url, true);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_restore_all_closed_tabs_requested(move || {
+            let restored = c.tm.restore_all_closed_tabs();
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                if let Some(last) = restored.last() {
+                    c.nav_and_sync(&ui, &last.id, &last.url, true);
+                } else {
+                    c.sync(&ui, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_clear_closed_tabs_requested(move || {
+            c.tm.clear_closed_tabs();
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_create_tab_group_requested(move |tab_id| {
+            c.tm.create_group_from_tab(tab_id.as_str(), None, None);
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_add_tab_to_group_requested(move |tab_id, group_id| {
+            c.tm.add_tab_to_group(tab_id.as_str(), group_id.as_str());
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_remove_tab_from_group_requested(move |tab_id| {
+            c.tm.remove_tab_from_group(tab_id.as_str());
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_toggle_group_collapsed_requested(move |group_id| {
+            c.tm.toggle_group_collapsed(group_id.as_str());
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_prepare_tab_group_menu(move |group_id| {
+            if let (Some(ui), Some(grp)) = (c.ui(), c.tm.get_group(group_id.as_str())) {
+                ui.set_active_group_id(SharedString::from(grp.id));
+                ui.set_active_group_title(SharedString::from(grp.title));
+                ui.set_active_group_color(SharedString::from(grp.color));
+                ui.set_active_group_collapsed(grp.collapsed);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_rename_tab_group_requested(move |group_id, title| {
+            c.tm.rename_group(group_id.as_str(), title.as_str());
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_set_tab_group_color_requested(move |group_id, color| {
+            c.tm.set_group_color(group_id.as_str(), color.as_str());
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_ungroup_tab_group_requested(move |group_id| {
+            c.tm.ungroup(group_id.as_str());
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_close_tab_group_requested(move |group_id| {
+            *c.suppress_window_close_until.borrow_mut() =
+                Some(Instant::now() + Duration::from_millis(600));
+            for closed_id in c.tm.close_group(group_id.as_str()) {
+                c.eng.close_tab_browser(&closed_id);
+            }
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                if let Some(active) = c.tm.active_tab() {
+                    c.nav_and_sync(&ui, &active.id, &active.url, false);
+                } else {
+                    c.sync(&ui, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_new_tab_in_group_requested(move |group_id| {
+            if let Some(tab) = c.tm.open_new_tab_in_group(group_id.as_str(), "kestrel://start") {
+                if let Some(ui) = c.ui() {
+                    c.nav_and_sync(&ui, &tab.id, &tab.url, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_auto_group_tabs_requested(move || {
+            c.tm.auto_group_by_domain();
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_move_tab_left_requested(move |tab_id| {
+            if c.tm.move_tab_left(tab_id.as_str()) {
+                c.persist_session();
+                if let Some(ui) = c.ui() {
+                    c.sync(&ui, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_move_tab_right_requested(move |tab_id| {
+            if c.tm.move_tab_right(tab_id.as_str()) {
+                c.persist_session();
+                if let Some(ui) = c.ui() {
+                    c.sync(&ui, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_drag_move_tab_requested(move |tab_id, delta_slots| {
+            if c.tm.move_tab_by_slots(tab_id.as_str(), delta_slots as isize) {
+                c.persist_session();
+                if let Some(ui) = c.ui() {
+                    c.sync(&ui, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_move_group_left_requested(move |group_id| {
+            if c.tm.move_group_left(group_id.as_str()) {
+                c.persist_session();
+                if let Some(ui) = c.ui() {
+                    c.sync(&ui, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_move_group_right_requested(move |group_id| {
+            if c.tm.move_group_right(group_id.as_str()) {
+                c.persist_session();
+                if let Some(ui) = c.ui() {
+                    c.sync(&ui, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_tab_manager_search_edited(move |q| {
+            if let Some(ui) = c.ui() {
+                ui.set_tab_manager_search(q);
+                c.sync(&ui, false);
             }
         });
     }
@@ -1283,7 +2356,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ========================================================================
-    // Extensions Manager & Extension Store Callbacks
+    // Extensions Manager, Chrome-style Toolbar Pins, Popups & Store Callbacks
     // ========================================================================
     {
         let c = ctx.clone();
@@ -1296,14 +2369,196 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     s.disabled_extensions.push(ext_id.to_string());
                 }
             });
-            c.eng.attach_extension_flags(c.eh.cef_extension_flags());
+            c.refresh_live_extensions();
+            if enabled {
+                if let Some(active) = c.tm.active_tab() {
+                    c.eng
+                        .apply_extension_now(&active.id, ext_id.as_str(), &active.url);
+                }
+            } else {
+                c.eng.remove_extension_effects_from_all_tabs(ext_id.as_str());
+            }
             if let Some(ui) = c.ui() {
+                if !enabled
+                    && ui.get_active_panel() == "ext-popup"
+                    && ui.get_active_ext_popup_id() == ext_id
+                {
+                    c.eng.close_tab_browser("__ext_popup__");
+                    ui.set_active_panel(SharedString::from(""));
+                }
                 ui.set_ext_status_banner(SharedString::from(if enabled {
-                    "Extension enabled (restart Chromium tabs to re-inject flags if needed)."
+                    "Extension enabled and active across browser tabs."
                 } else {
                     "Extension disabled."
                 }));
                 c.sync(&ui, false);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_toggle_pin_extension_requested(move |ext_id| {
+            let id = ext_id.to_string();
+            let now_pinned = c.ss.update(|s| {
+                if let Some(pos) = s.pinned_extensions.iter().position(|p| p == &id) {
+                    s.pinned_extensions.remove(pos);
+                } else {
+                    s.pinned_extensions.push(id.clone());
+                }
+            });
+            let is_pinned = now_pinned.pinned_extensions.iter().any(|p| p == &id);
+            if let Some(ui) = c.ui() {
+                if ui.get_active_ext_popup_id() == ext_id {
+                    ui.set_active_ext_popup_pinned(is_pinned);
+                }
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_open_extension_popup_requested(move |ext_id| {
+            let id = ext_id.to_string();
+            let Some(mut ext) = c.eh.get_extension(&id) else {
+                return;
+            };
+            if !ext.enabled {
+                c.eh.set_enabled(&id, true);
+                c.ss.update(|s| {
+                    s.disabled_extensions.retain(|d| d != &id);
+                });
+                c.refresh_live_extensions();
+                ext.enabled = true;
+            }
+            if let Some(active) = c.tm.active_tab() {
+                c.eng.set_active_tab_snapshot(&active.url, &active.title);
+                c.eng.apply_extension_now(&active.id, &id, &active.url);
+            }
+
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            // Toggle closed if clicking the same active toolbar extension button again
+            if ui.get_active_panel() == "ext-popup" && ui.get_active_ext_popup_id() == ext_id {
+                c.eng.close_tab_browser("__ext_popup__");
+                ui.set_active_panel(SharedString::from(""));
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                return;
+            }
+
+            let settings = c.ss.get();
+            let is_pinned = settings.pinned_extensions.iter().any(|p| p == &id);
+            let popup_url = c.eh.popup_url_for(&id);
+            let has_options = c.eh.options_url_for(&id).is_some();
+            let icon_img = load_extension_icon_cached(&id, &c.eh, &c.cached_ext_icons);
+            let monogram = ext
+                .manifest
+                .name
+                .chars()
+                .find(|ch| ch.is_alphanumeric())
+                .unwrap_or('E')
+                .to_uppercase()
+                .to_string();
+            let perms = {
+                let p = ext.manifest.permission_names();
+                if p.is_empty() {
+                    "Standard extension access".to_string()
+                } else {
+                    p.join(", ")
+                }
+            };
+
+            ui.set_active_ext_popup_id(SharedString::from(id.as_str()));
+            ui.set_active_ext_popup_title(SharedString::from(ext.manifest.name.as_str()));
+            ui.set_active_ext_popup_desc(SharedString::from(
+                ext.manifest
+                    .description
+                    .as_deref()
+                    .unwrap_or("Chromium extension active in Kestrel."),
+            ));
+            ui.set_active_ext_popup_perms(SharedString::from(perms));
+            ui.set_active_ext_popup_has_html(popup_url.is_some());
+            ui.set_active_ext_popup_has_options(has_options);
+            ui.set_active_ext_popup_pinned(is_pinned);
+            ui.set_active_ext_popup_has_icon(icon_img.is_some());
+            ui.set_active_ext_popup_icon(icon_img.unwrap_or_default());
+            ui.set_active_ext_popup_monogram(SharedString::from(monogram));
+            ui.set_active_panel(SharedString::from("ext-popup"));
+
+            if let Some(url) = popup_url {
+                c.eng.close_tab_browser("__ext_popup__");
+                if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
+                    let (_, (epx, epy, epw, eph)) = compute_ext_popup_rect(&ui);
+                    c.eng
+                        .mount_tab_in_hwnd("__ext_popup__", hwnd, &url, epx, epy, epw, eph);
+                }
+            } else {
+                c.eng.close_tab_browser("__ext_popup__");
+            }
+            c.sync(&ui, false);
+            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_open_extension_options_requested(move |ext_id| {
+            let id = ext_id.to_string();
+            c.eng.close_tab_browser("__ext_popup__");
+            if let Some(url) = c.eh.options_url_for(&id) {
+                let title = c
+                    .eh
+                    .get_extension(&id)
+                    .map(|e| format!("{} Options", e.manifest.name))
+                    .unwrap_or_else(|| "Extension Options".to_string());
+                let tab = c.tm.open_tab(&url, Some(&title));
+                if let Some(ui) = c.ui() {
+                    ui.set_active_panel(SharedString::from(""));
+                    c.nav_and_sync(&ui, &tab.id, &tab.url, true);
+                }
+            } else if let Some(tab) = c.tm.navigate_active("kestrel://extensions") {
+                if let Some(ui) = c.ui() {
+                    ui.set_active_panel(SharedString::from(""));
+                    c.nav_and_sync(&ui, &tab.id, &tab.url, true);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_open_extension_popup_in_tab_requested(move |ext_id| {
+            let id = ext_id.to_string();
+            c.eng.close_tab_browser("__ext_popup__");
+            if let Some(url) = c.eh.popup_url_for(&id) {
+                let title = c
+                    .eh
+                    .get_extension(&id)
+                    .map(|e| e.manifest.name)
+                    .unwrap_or_else(|| "Extension".to_string());
+                let tab = c.tm.open_tab(&url, Some(&title));
+                if let Some(ui) = c.ui() {
+                    ui.set_active_panel(SharedString::from(""));
+                    c.nav_and_sync(&ui, &tab.id, &tab.url, true);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_apply_extension_on_tab_requested(move |ext_id| {
+            if let Some(active) = c.tm.active_tab() {
+                c.eng
+                    .apply_extension_now(&active.id, ext_id.as_str(), &active.url);
+                if let Some(ui) = c.ui() {
+                    ui.set_ext_status_banner(SharedString::from(
+                        "Executed extension action on current tab.",
+                    ));
+                }
             }
         });
     }
@@ -1345,6 +2600,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     _ => "On all sites".to_string(),
                 };
             });
+            c.refresh_live_extensions();
             if let Some(ui) = c.ui() {
                 c.sync(&ui, false);
             }
@@ -1379,22 +2635,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 });
             } else {
-                let msg = match c.eh.install_store_extension(&sid) {
-                    Ok(ext) => {
-                        c.ss.update(|s| {
-                            s.disabled_extensions.retain(|id| id != &ext.id);
-                        });
-                        c.eng.attach_extension_flags(c.eh.cef_extension_flags());
-                        format!(
-                            "Installed \"{}\" (v{}) from Kestrel Store.",
-                            ext.manifest.name, ext.manifest.version
-                        )
-                    }
-                    Err(err) => format!("Failed to install extension: {}", err),
-                };
+                let installed_ext = c.eh.install_store_extension(&sid);
                 if let Some(ui) = c.ui() {
-                    ui.set_ext_status_banner(SharedString::from(msg.as_str()));
+                    match installed_ext {
+                        Ok(ext) => {
+                            c.clear_ext_icon_cache(Some(&ext.id));
+                            c.ss.update(|s| {
+                                s.disabled_extensions.retain(|id| id != &ext.id);
+                                if !s.pinned_extensions.iter().any(|p| p == &ext.id) {
+                                    s.pinned_extensions.push(ext.id.clone());
+                                }
+                            });
+                            c.refresh_live_extensions();
+                            if let Some(active) = c.tm.active_tab() {
+                                c.eng.apply_extension_now(&active.id, &ext.id, &active.url);
+                            }
+                            let msg = format!(
+                                "Installed & pinned \"{}\" (v{}). Click its toolbar icon to use it!",
+                                ext.manifest.name, ext.manifest.version
+                            );
+                            ui.set_ext_status_banner(SharedString::from(msg.as_str()));
+                            ui.set_toast_extension_id(SharedString::from(ext.id.as_str()));
+                            ui.set_toast_extension_name(SharedString::from(ext.manifest.name.as_str()));
+                            ui.set_toast_extension_message(SharedString::from(
+                                "Pinned to the toolbar! Click its icon next to the puzzle button anytime.",
+                            ));
+                            ui.set_active_panel(SharedString::from("ext-installed"));
+                        }
+                        Err(err) => {
+                            ui.set_ext_status_banner(SharedString::from(format!(
+                                "Failed to install extension: {}",
+                                err
+                            )));
+                        }
+                    }
                     c.sync(&ui, false);
+                    sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
                 }
             }
         });
@@ -1440,21 +2716,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
             if let Some(archive_path) = modules::extension_host::pick_extension_archive_file(hwnd) {
-                let msg = match c.eh.install_from_archive_file(&archive_path) {
+                match c.eh.install_from_archive_file(&archive_path) {
                     Ok(ext) => {
+                        c.clear_ext_icon_cache(Some(&ext.id));
                         c.ss.update(|s| {
                             s.disabled_extensions.retain(|id| id != &ext.id);
+                            if !s.pinned_extensions.iter().any(|p| p == &ext.id) {
+                                s.pinned_extensions.push(ext.id.clone());
+                            }
                         });
-                        c.eng.attach_extension_flags(c.eh.cef_extension_flags());
-                        format!(
-                            "Installed \"{}\" (v{}) from CRX/ZIP archive. Restart Kestrel to load into Chromium runtime.",
+                        c.refresh_live_extensions();
+                        if let Some(active) = c.tm.active_tab() {
+                            c.eng.apply_extension_now(&active.id, &ext.id, &active.url);
+                        }
+                        let msg = format!(
+                            "Installed \"{}\" (v{}) from CRX/ZIP and pinned to toolbar.",
                             ext.manifest.name, ext.manifest.version
-                        )
+                        );
+                        ui.set_ext_status_banner(SharedString::from(msg.as_str()));
+                        ui.set_toast_extension_id(SharedString::from(ext.id.as_str()));
+                        ui.set_toast_extension_name(SharedString::from(ext.manifest.name.as_str()));
+                        ui.set_toast_extension_message(SharedString::from(
+                            "Installed from local CRX/ZIP and pinned to your toolbar.",
+                        ));
+                        ui.set_active_panel(SharedString::from("ext-installed"));
                     }
-                    Err(err) => format!("Failed installing package: {}", err),
-                };
-                ui.set_ext_status_banner(SharedString::from(msg.as_str()));
+                    Err(err) => {
+                        ui.set_ext_status_banner(SharedString::from(format!(
+                            "Failed installing package: {}",
+                            err
+                        )));
+                    }
+                }
                 c.sync(&ui, false);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
             }
         });
     }
@@ -1462,20 +2757,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_uninstall_extension_requested(move |ext_id| {
-            let msg = match c.eh.uninstall_extension(ext_id.as_str()) {
+            let id_str = ext_id.to_string();
+            let display_name = c
+                .eh
+                .get_extension(&id_str)
+                .map(|e| e.manifest.name)
+                .unwrap_or_else(|| id_str.clone());
+            c.eng.remove_extension_effects_from_all_tabs(&id_str);
+            let msg = match c.eh.uninstall_extension(&id_str) {
                 Ok(()) => {
+                    c.clear_ext_icon_cache(Some(&id_str));
                     c.ss.update(|s| {
-                        s.disabled_extensions.retain(|id| id != ext_id.as_str());
-                        s.extension_prefs.remove(ext_id.as_str());
+                        s.disabled_extensions.retain(|id| id != &id_str);
+                        s.pinned_extensions.retain(|id| id != &id_str);
+                        s.extension_prefs.remove(&id_str);
                     });
-                    c.eng.attach_extension_flags(c.eh.cef_extension_flags());
-                    format!("Removed extension \"{}\".", ext_id)
+                    c.refresh_live_extensions();
+                    format!("Removed extension \"{}\".", display_name)
                 }
                 Err(err) => format!("Failed to remove extension: {}", err),
             };
             if let Some(ui) = c.ui() {
+                if ui.get_active_panel() == "ext-popup"
+                    && ui.get_active_ext_popup_id() == ext_id
+                {
+                    c.eng.close_tab_browser("__ext_popup__");
+                    ui.set_active_panel(SharedString::from(""));
+                }
                 ui.set_ext_status_banner(SharedString::from(msg.as_str()));
                 c.sync(&ui, false);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
             }
         });
     }
@@ -1488,18 +2799,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
             if let Some(folder) = modules::extension_host::pick_unpacked_extension_folder(hwnd) {
-                let msg = match c.eh.install_unpacked_from_dir(&folder) {
+                match c.eh.install_unpacked_from_dir(&folder) {
                     Ok(ext) => {
+                        c.clear_ext_icon_cache(Some(&ext.id));
                         c.ss.update(|s| {
                             s.disabled_extensions.retain(|id| id != &ext.id);
+                            if !s.pinned_extensions.iter().any(|p| p == &ext.id) {
+                                s.pinned_extensions.push(ext.id.clone());
+                            }
                         });
-                        c.eng.attach_extension_flags(c.eh.cef_extension_flags());
-                        format!("Loaded unpacked extension \"{}\" (v{}).", ext.manifest.name, ext.manifest.version)
+                        c.refresh_live_extensions();
+                        if let Some(active) = c.tm.active_tab() {
+                            c.eng.apply_extension_now(&active.id, &ext.id, &active.url);
+                        }
+                        let msg = format!(
+                            "Loaded unpacked extension \"{}\" (v{}).",
+                            ext.manifest.name, ext.manifest.version
+                        );
+                        ui.set_ext_status_banner(SharedString::from(msg.as_str()));
+                        ui.set_toast_extension_id(SharedString::from(ext.id.as_str()));
+                        ui.set_toast_extension_name(SharedString::from(ext.manifest.name.as_str()));
+                        ui.set_toast_extension_message(SharedString::from(
+                            "Loaded unpacked extension and pinned it to your toolbar.",
+                        ));
+                        ui.set_active_panel(SharedString::from("ext-installed"));
                     }
-                    Err(err) => err,
-                };
-                ui.set_ext_status_banner(SharedString::from(msg.as_str()));
+                    Err(err) => {
+                        ui.set_ext_status_banner(SharedString::from(err.as_str()));
+                    }
+                }
                 c.sync(&ui, false);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
             }
         });
     }
@@ -1507,14 +2837,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_reload_extensions_requested(move || {
+            c.clear_ext_icon_cache(None);
             c.eh.scan_workspace_extensions();
             let disabled = c.ss.get().disabled_extensions;
             for id in &disabled {
                 c.eh.set_enabled(id, false);
             }
-            c.eng.attach_extension_flags(c.eh.cef_extension_flags());
+            c.refresh_live_extensions();
             if let Some(ui) = c.ui() {
-                ui.set_ext_status_banner(SharedString::from("Scanned extensions/ directory and refreshed MV2/MV3 manifests."));
+                ui.set_ext_status_banner(SharedString::from("Reloaded all MV2/MV3 extensions from disk."));
                 c.sync(&ui, false);
             }
         });
@@ -1653,6 +2984,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let c = ctx.clone();
+        app.on_toggle_restore_tabs_requested(move |val| {
+            c.ss.update(|s| s.restore_tabs_on_startup = val);
+            if let Some(ui) = c.ui() {
+                ui.set_settings_status_banner(SharedString::from(if val {
+                    "Session restore enabled: tabs and Tab Islands will reopen on startup."
+                } else {
+                    "Session restore disabled: browser will open to your Startup Home URL."
+                }));
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
         app.on_clear_browsing_data_requested(move || {
             c.hs.clear_all();
             if let Some(ui) = c.ui() {
@@ -1752,8 +3098,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     {
+        let c = ctx.clone();
         app.on_open_downloads_folder_requested(move || {
-            let dl_dir = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
+            let dl_dir = effective_download_dir(&c.ss.get());
             open_folder_in_explorer(&dl_dir);
         });
     }
@@ -1761,8 +3108,239 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_clear_downloads_requested(move || {
-            c.downloads_state.borrow_mut().clear();
+            c.ds.clear_finished();
             if let Some(ui) = c.ui() {
+                ui.set_downloads_status_banner(SharedString::from("Cleared finished downloads."));
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_downloads_search_edited(move |q| {
+            if let Some(ui) = c.ui() {
+                ui.set_downloads_search_query(q);
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_downloads_filter_changed(move |filter| {
+            if let Some(ui) = c.ui() {
+                ui.set_downloads_filter(filter);
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_download_url_requested(move |raw_url| {
+            trigger_download(&c, raw_url.as_str());
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_pause_download_requested(move |id| {
+            let mut handled = false;
+            if let Some(rec) = c.ds.get(id.as_str()) {
+                if let Some(cef_id) = rec.cef_id {
+                    if c.eng.pause_download(cef_id) {
+                        c.ds.set_cef_paused(cef_id, true);
+                        handled = true;
+                    }
+                } else if let Ok(map) = c.direct_download_controls.lock() {
+                    if let Some(ctrl) = map.get(id.as_str()) {
+                        ctrl.paused.store(true, Ordering::Relaxed);
+                        handled = true;
+                    }
+                }
+            }
+            if handled {
+                if let Some(ui) = c.ui() {
+                    c.sync(&ui, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_resume_download_requested(move |id| {
+            let mut handled = false;
+            if let Some(rec) = c.ds.get(id.as_str()) {
+                if let Some(cef_id) = rec.cef_id {
+                    if c.eng.resume_download(cef_id) {
+                        c.ds.set_cef_paused(cef_id, false);
+                        handled = true;
+                    }
+                } else if let Ok(map) = c.direct_download_controls.lock() {
+                    if let Some(ctrl) = map.get(id.as_str()) {
+                        ctrl.paused.store(false, Ordering::Relaxed);
+                        handled = true;
+                    }
+                }
+            }
+            if handled {
+                if let Some(ui) = c.ui() {
+                    c.sync(&ui, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_cancel_download_requested(move |id| {
+            if let Some(rec) = c.ds.get(id.as_str()) {
+                if let Some(cef_id) = rec.cef_id {
+                    let _ = c.eng.cancel_download(cef_id);
+                } else if let Ok(map) = c.direct_download_controls.lock() {
+                    if let Some(ctrl) = map.get(id.as_str()) {
+                        ctrl.canceled.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_retry_download_requested(move |id| {
+            if let Some(rec) = c.ds.get(id.as_str()) {
+                let target_url = if !rec.original_url.is_empty() {
+                    rec.original_url.clone()
+                } else {
+                    rec.url.clone()
+                };
+                if !target_url.is_empty() {
+                    c.ds.remove(id.as_str());
+                    trigger_download(&c, &target_url);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_open_download_file_requested(move |id| {
+            if let Some(rec) = c.ds.get(id.as_str()) {
+                let path = PathBuf::from(&rec.save_path);
+                if let Err(err) = open_downloaded_file(&path) {
+                    if let Some(ui) = c.ui() {
+                        ui.set_downloads_status_banner(SharedString::from(err));
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_show_download_in_folder_requested(move |id| {
+            if let Some(rec) = c.ds.get(id.as_str()) {
+                if !rec.save_path.trim().is_empty() {
+                    reveal_file_in_explorer(&PathBuf::from(&rec.save_path));
+                    return;
+                }
+            }
+            open_folder_in_explorer(&effective_download_dir(&c.ss.get()));
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_remove_download_requested(move |id| {
+            if let Some(rec) = c.ds.get(id.as_str()) {
+                if rec.status == "in_progress" || rec.status == "paused" {
+                    if let Some(cef_id) = rec.cef_id {
+                        let _ = c.eng.cancel_download(cef_id);
+                    } else if let Ok(map) = c.direct_download_controls.lock() {
+                        if let Some(ctrl) = map.get(id.as_str()) {
+                            ctrl.canceled.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            c.ds.remove(id.as_str());
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_copy_download_url_requested(move |url| {
+            copy_string_to_clipboard(url.as_str());
+            if let Some(ui) = c.ui() {
+                ui.set_downloads_status_banner(SharedString::from("Copied download URL to clipboard."));
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_change_download_folder_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
+            if let Some(folder) = pick_download_folder(hwnd) {
+                let folder_str = folder.to_string_lossy().to_string();
+                c.ss.update(|s| s.download_dir = folder_str.clone());
+                c.refresh_download_prefs();
+                ui.set_downloads_status_banner(SharedString::from(format!(
+                    "Downloads will save to: {}",
+                    folder_str
+                )));
+                ui.set_settings_status_banner(SharedString::from(format!(
+                    "Download location set to: {}",
+                    folder_str
+                )));
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_reset_download_folder_requested(move || {
+            c.ss.update(|s| s.download_dir.clear());
+            c.refresh_download_prefs();
+            if let Some(ui) = c.ui() {
+                let eff = effective_download_dir(&c.ss.get());
+                ui.set_downloads_status_banner(SharedString::from(format!(
+                    "Restored default folder: {}",
+                    eff.display()
+                )));
+                ui.set_settings_status_banner(SharedString::from(format!(
+                    "Download location reset to: {}",
+                    eff.display()
+                )));
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_toggle_ask_where_to_save_requested(move |val| {
+            c.ss.update(|s| s.ask_where_to_save = val);
+            c.refresh_download_prefs();
+            if let Some(ui) = c.ui() {
+                ui.set_downloads_status_banner(SharedString::from(if val {
+                    "Kestrel will ask where to save each download."
+                } else {
+                    "Downloads save automatically to your default folder."
+                }));
                 c.sync(&ui, false);
             }
         });
@@ -1872,7 +3450,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let c = ctx.clone();
-        app.on_panel_changed(move |_| {
+        app.on_panel_changed(move |panel_name| {
+            if panel_name.as_str() != "ext-popup" {
+                c.eng.close_tab_browser("__ext_popup__");
+            }
             if let Some(ui) = c.ui() {
                 sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
             }
@@ -1887,6 +3468,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         let last_size = Rc::new(RefCell::new((0u32, 0u32)));
         let last_popup = Rc::new(RefCell::new((String::new(), 0i32, 0i32, 0i32, 0i32)));
+        let last_dl_epoch = Cell::new(c.ds.change_epoch());
 
         sync_timer.start(
             slint::TimerMode::Repeated,
@@ -1897,10 +3479,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 let (updates, popups) = c.eng.drain_tab_updates();
                 let ctx_menus = c.eng.drain_context_menu_events();
+                let find_results = c.eng.drain_find_results();
+                let dl_events = c.eng.drain_download_events();
                 let mut ui_dirty = false;
 
+                for snap in dl_events {
+                    c.ds.upsert_from_cef(snap);
+                }
+                let cur_dl_epoch = c.ds.change_epoch();
+                if cur_dl_epoch != last_dl_epoch.get() {
+                    last_dl_epoch.set(cur_dl_epoch);
+                    ui_dirty = true;
+                }
+
                 for upd in updates {
-                    if upd.tab_id == "__split_pane__" {
+                    if upd.tab_id == "__split_pane__" || upd.tab_id == "__ext_popup__" {
                         continue;
                     }
                     let new_url_opt = upd.url.clone();
@@ -1918,9 +3511,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let resolved_title = new_title_opt
                                 .or_else(|| c.tm.get_tab(&upd.tab_id).map(|t| t.title))
                                 .unwrap_or_else(|| u.clone());
-                            c.hs.record_visit(u, &resolved_title);
+                            c.record_visit_if_allowed(&upd.tab_id, u, &resolved_title);
                         }
                         ui_dirty = true;
+                    }
+                }
+
+                if ui.get_find_bar_open() && !ui.get_find_query().is_empty() {
+                    if let Some(active) = c.tm.active_tab() {
+                        if let Some((count, active_match)) = find_results.get(&active.id) {
+                            let label = if *count <= 0 {
+                                "No matches".to_string()
+                            } else {
+                                format!("{} / {}", (*active_match).max(1), count)
+                            };
+                            ui.set_find_match_label(SharedString::from(label));
+                        }
                     }
                 }
 
@@ -1938,15 +3544,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     for res in finished_installs {
                         match res {
                             Ok(ext) => {
+                                c.clear_ext_icon_cache(Some(&ext.id));
                                 c.ss.update(|s| {
                                     s.disabled_extensions.retain(|id| id != &ext.id);
+                                    if !s.pinned_extensions.iter().any(|p| p == &ext.id) {
+                                        s.pinned_extensions.push(ext.id.clone());
+                                    }
                                 });
-                                c.eng.attach_extension_flags(c.eh.cef_extension_flags());
+                                c.refresh_live_extensions();
+                                if let Some(active) = c.tm.active_tab() {
+                                    c.eng.apply_extension_now(&active.id, &ext.id, &active.url);
+                                }
                                 ui.set_store_import_input(SharedString::from(""));
                                 ui.set_ext_status_banner(SharedString::from(format!(
-                                    "Installed \"{}\" (v{}) from {}. Restart Kestrel to activate inside Chromium tabs.",
+                                    "Installed \"{}\" (v{}) from {} and pinned to toolbar.",
                                     ext.manifest.name, ext.manifest.version, ext.source_label
                                 )));
+                                ui.set_toast_extension_id(SharedString::from(ext.id.as_str()));
+                                ui.set_toast_extension_name(SharedString::from(ext.manifest.name.as_str()));
+                                ui.set_toast_extension_message(SharedString::from(
+                                    "Added from store and pinned to the toolbar! Click its icon anytime to open or use it.",
+                                ));
+                                ui.set_active_panel(SharedString::from("ext-installed"));
                             }
                             Err(err) => {
                                 ui.set_ext_status_banner(SharedString::from(format!(
@@ -1960,17 +3579,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 for popup_url in popups {
-                    let tab = c.tm.open_tab(&popup_url, None);
-                    c.hs.record_visit(&tab.url, &tab.title);
+                    let use_incog = c.is_incognito_window
+                        || c.tm
+                            .active_tab()
+                            .map(|t| t.is_incognito)
+                            .unwrap_or(false);
+                    let tab = if use_incog {
+                        c.tm.open_incognito_tab(&popup_url)
+                    } else {
+                        c.tm.open_tab(&popup_url, None)
+                    };
+                    c.record_visit_if_allowed(&tab.id, &tab.url, &tab.title);
                     if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
                         let ((mx, my, mw, mh), _) = compute_viewport_layout_rects(&ui);
-                        c.eng.mount_tab_in_hwnd(&tab.id, hwnd, &tab.url, mx, my, mw, mh);
+                        c.eng.mount_tab_in_hwnd_with_options(
+                            &tab.id,
+                            hwnd,
+                            &tab.url,
+                            mx,
+                            my,
+                            mw,
+                            mh,
+                            tab.is_incognito,
+                        );
                     }
                     ui_dirty = true;
                 }
 
                 if let Some(ev) = ctx_menus.into_iter().last() {
                     let scale = ui.window().scale_factor().max(1.0);
+                    let header_logical = 76.0 + if ui.get_find_bar_open() { 38.0 } else { 0.0 };
                     let (px, py) = if ev.tab_id == "__split_pane__" && ui.get_split_tabs_enabled()
                     {
                         let (_, (sx, sy, _, _)) = compute_viewport_layout_rects(&ui);
@@ -1979,7 +3617,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ev.y as f32 + (sy as f32 / scale),
                         )
                     } else {
-                        (ev.x as f32, ev.y as f32 + 76.0)
+                        (ev.x as f32, ev.y as f32 + header_logical)
                     };
                     ui.set_ctx_page_x(px);
                     ui.set_ctx_page_y(py);
@@ -2035,6 +3673,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     app.run()?;
+    ctx.persist_session();
     registry.shutdown_all()?;
     Ok(())
 }
@@ -2047,12 +3686,13 @@ fn sync_ui_from_state(
     bs: &BookmarkStoreModule,
     hs: &HistoryStoreModule,
     ss: &SettingsStoreModule,
+    ds: &DownloadStoreModule,
     eng: &BrowserEngineModule,
     fc: &FaviconCacheModule,
     active_profile_id: &str,
-    downloads: &[SessionDownload],
     last_synced_url_tab: &Rc<RefCell<String>>,
     cached_bg_image: &Rc<RefCell<(String, Option<slint::Image>)>>,
+    cached_ext_icons: &Rc<RefCell<HashMap<String, Option<slint::Image>>>>,
     force_url_sync: bool,
 ) {
     let settings = ss.get();
@@ -2062,6 +3702,11 @@ fn sync_ui_from_state(
     ui.set_tracking_prevention(SharedString::from(settings.tracking_prevention.clone()));
     ui.set_do_not_track(settings.do_not_track);
     ui.set_block_third_party_cookies(settings.block_third_party_cookies);
+    ui.set_restore_tabs_on_startup(settings.restore_tabs_on_startup);
+    ui.set_download_dir(SharedString::from(
+        effective_download_dir(&settings).to_string_lossy().to_string(),
+    ));
+    ui.set_ask_where_to_save(settings.ask_where_to_save);
     if force_url_sync {
         ui.set_startup_url(SharedString::from(settings.startup_url.clone()));
     }
@@ -2079,36 +3724,118 @@ fn sync_ui_from_state(
     let active = tm.active_tab();
     let active_id = active.as_ref().map(|t| t.id.clone()).unwrap_or_default();
 
-    let tab_items: Vec<TabItemData> = tm
-        .list_tabs()
+    let raw_tabs = tm.list_tabs();
+    let raw_groups = tm.list_groups();
+    let groups_by_id: HashMap<String, modules::tab_manager::TabGroup> = raw_groups
+        .iter()
+        .cloned()
+        .map(|g| (g.id.clone(), g))
+        .collect();
+    let mut group_counts: HashMap<String, i32> = HashMap::new();
+    for t in &raw_tabs {
+        if let Some(gid) = t.group_id.as_ref() {
+            *group_counts.entry(gid.clone()).or_insert(0) += 1;
+        }
+    }
+
+    let mut tab_items: Vec<TabItemData> = Vec::with_capacity(raw_tabs.len());
+    for (idx, t) in raw_tabs.iter().enumerate() {
+        let monogram = t
+            .title
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .unwrap_or('K')
+            .to_uppercase()
+            .to_string();
+        let fav_img = if !t.url.starts_with("kestrel://") {
+            fc.get_or_fetch_slint_image(t.favicon_url.as_deref(), &t.url)
+        } else {
+            None
+        };
+        let gid = t.group_id.clone().unwrap_or_default();
+        let gmeta = if gid.is_empty() {
+            None
+        } else {
+            groups_by_id.get(&gid)
+        };
+        let prev_gid = if idx > 0 {
+            raw_tabs[idx - 1].group_id.as_deref()
+        } else {
+            None
+        };
+        let next_gid = if idx + 1 < raw_tabs.len() {
+            raw_tabs[idx + 1].group_id.as_deref()
+        } else {
+            None
+        };
+        let is_group_start = !gid.is_empty() && prev_gid != Some(gid.as_str());
+        let is_group_end = !gid.is_empty() && next_gid != Some(gid.as_str());
+        let gcount = group_counts.get(&gid).copied().unwrap_or(0);
+
+        tab_items.push(TabItemData {
+            id: SharedString::from(t.id.clone()),
+            title: SharedString::from(t.title.clone()),
+            monogram: SharedString::from(monogram),
+            url: SharedString::from(t.url.clone()),
+            active: t.id == active_id,
+            pinned: t.is_pinned,
+            is_loading: t.is_loading,
+            has_favicon: fav_img.is_some(),
+            favicon: fav_img.unwrap_or_default(),
+            group_id: SharedString::from(gid),
+            group_title: SharedString::from(gmeta.map(|g| g.title.clone()).unwrap_or_default()),
+            group_color: SharedString::from(
+                gmeta.map(|g| g.color.clone()).unwrap_or_else(|| "blue".to_string()),
+            ),
+            group_collapsed: gmeta.map(|g| g.collapsed).unwrap_or(false),
+            is_group_start,
+            is_group_end,
+            group_count: gcount,
+            incognito: t.is_incognito,
+            muted: t.is_muted,
+        });
+    }
+
+    let mgr_q = ui.get_tab_manager_search().to_string().to_ascii_lowercase();
+    let manager_tab_items: Vec<TabItemData> = tab_items
+        .iter()
+        .filter(|t| {
+            mgr_q.is_empty()
+                || t.title.to_string().to_ascii_lowercase().contains(&mgr_q)
+                || t.url.to_string().to_ascii_lowercase().contains(&mgr_q)
+                || t.group_title.to_string().to_ascii_lowercase().contains(&mgr_q)
+        })
+        .cloned()
+        .collect();
+
+    let tab_group_items: Vec<TabGroupData> = raw_groups
         .into_iter()
-        .map(|t| {
-            let monogram = t
-                .title
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .unwrap_or('K')
-                .to_uppercase()
-                .to_string();
-            let fav_img = if !t.url.starts_with("kestrel://") {
-                fc.get_or_fetch_slint_image(t.favicon_url.as_deref(), &t.url)
-            } else {
-                None
-            };
-            TabItemData {
-                id: SharedString::from(t.id.clone()),
-                title: SharedString::from(t.title),
-                monogram: SharedString::from(monogram),
-                url: SharedString::from(t.url),
-                active: t.id == active_id,
-                pinned: t.is_pinned,
-                is_loading: t.is_loading,
-                has_favicon: fav_img.is_some(),
-                favicon: fav_img.unwrap_or_default(),
-            }
+        .map(|g| TabGroupData {
+            count: group_counts.get(&g.id).copied().unwrap_or(0),
+            id: SharedString::from(g.id),
+            title: SharedString::from(g.title),
+            color: SharedString::from(g.color),
+            collapsed: g.collapsed,
         })
         .collect();
+
+    let closed_tab_items: Vec<ClosedTabData> = tm
+        .list_closed_tabs()
+        .into_iter()
+        .enumerate()
+        .map(|(idx, ct)| ClosedTabData {
+            index: idx as i32,
+            title: SharedString::from(ct.title),
+            url: SharedString::from(ct.url),
+            group_title: SharedString::from(ct.group_title.unwrap_or_default()),
+            group_color: SharedString::from(ct.group_color.unwrap_or_else(|| "blue".to_string())),
+        })
+        .collect();
+
     ui.set_tabs(ModelRc::from(Rc::new(VecModel::from(tab_items))));
+    ui.set_manager_tabs(ModelRc::from(Rc::new(VecModel::from(manager_tab_items))));
+    ui.set_tab_groups(ModelRc::from(Rc::new(VecModel::from(tab_group_items))));
+    ui.set_closed_tabs(ModelRc::from(Rc::new(VecModel::from(closed_tab_items))));
 
     if let Some(tab) = active {
         let is_internal = tab.url.starts_with("kestrel://") || tab.url.is_empty();
@@ -2142,6 +3869,8 @@ fn sync_ui_from_state(
         ui.set_can_go_forward(tab.can_go_forward);
         ui.set_is_bookmarked(!is_internal && bs.is_bookmarked(&tab.url));
         ui.set_active_tab_pinned(tab.is_pinned);
+        ui.set_active_tab_incognito(tab.is_incognito);
+        ui.set_active_tab_muted(tab.is_muted);
         let cws_id = modules::extension_host::extract_store_id_from_browsing_url(&tab.url)
             .map(|(_, id)| id)
             .unwrap_or_default();
@@ -2152,7 +3881,7 @@ fn sync_ui_from_state(
     ui.set_cef_runtime_ready(eng.is_cef_ready());
     ui.set_cef_error_message(SharedString::from(eng.last_error().unwrap_or_default()));
 
-    // Extensions + Filtered Extensions
+    // Extensions + Pinned Toolbar Extensions + Filtered Extensions
     let ext_list = eh.list_extensions();
     let active_ext_count = ext_list.iter().filter(|e| e.enabled).count() as i32;
     let ext_q = ui.get_ext_search_query().to_string().to_ascii_lowercase();
@@ -2160,14 +3889,23 @@ fn sync_ui_from_state(
     let all_ext_items: Vec<ExtensionItemData> = ext_list
         .iter()
         .map(|ext| {
-            let perms = ext
-                .manifest
-                .permissions
-                .as_ref()
-                .filter(|p| !p.is_empty())
-                .map(|p| p.join(", "))
-                .unwrap_or_else(|| "None requested".to_string());
+            let perm_list = ext.manifest.permission_names();
+            let perms = if perm_list.is_empty() {
+                "None requested".to_string()
+            } else {
+                perm_list.join(", ")
+            };
             let prefs = ss.ext_prefs(&ext.id);
+            let is_pinned = settings.pinned_extensions.iter().any(|p| p == &ext.id);
+            let icon_img = load_extension_icon_cached(&ext.id, eh, cached_ext_icons);
+            let monogram = ext
+                .manifest
+                .name
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .unwrap_or('E')
+                .to_uppercase()
+                .to_string();
             ExtensionItemData {
                 id: SharedString::from(ext.id.clone()),
                 name: SharedString::from(ext.manifest.name.clone()),
@@ -2181,17 +3919,28 @@ fn sync_ui_from_state(
                 permissions: SharedString::from(perms),
                 source_kind: SharedString::from(ext.source_label.clone()),
                 enabled: ext.enabled,
+                pinned: is_pinned,
                 manifest_version: ext.manifest.manifest_version as i32,
                 allow_incognito: prefs.allow_incognito,
                 allow_file_urls: prefs.allow_file_urls,
                 site_access: SharedString::from(prefs.site_access),
-                has_popup: ext
-                    .manifest
-                    .action
-                    .as_ref()
-                    .and_then(|a| a.default_popup.as_ref())
-                    .is_some(),
+                has_popup: ext.manifest.popup_rel_path().is_some(),
+                has_options: ext.manifest.options_rel_path().is_some(),
+                has_icon: icon_img.is_some(),
+                icon: icon_img.unwrap_or_default(),
+                monogram: SharedString::from(monogram),
             }
+        })
+        .collect();
+
+    let pinned_ext_items: Vec<ExtensionItemData> = settings
+        .pinned_extensions
+        .iter()
+        .filter_map(|pid| {
+            all_ext_items
+                .iter()
+                .find(|e| e.enabled && e.id.as_str() == pid.as_str())
+                .cloned()
         })
         .collect();
 
@@ -2206,7 +3955,14 @@ fn sync_ui_from_state(
         .cloned()
         .collect();
 
+    let popup_id = ui.get_active_ext_popup_id().to_string();
+    if !popup_id.is_empty() {
+        let now_pinned = settings.pinned_extensions.iter().any(|p| p == &popup_id);
+        ui.set_active_ext_popup_pinned(now_pinned);
+    }
+
     ui.set_active_extension_count(active_ext_count);
+    ui.set_pinned_extensions(ModelRc::from(Rc::new(VecModel::from(pinned_ext_items))));
     ui.set_extensions(ModelRc::from(Rc::new(VecModel::from(all_ext_items))));
     ui.set_filtered_extensions(ModelRc::from(Rc::new(VecModel::from(filtered_ext_items))));
 
@@ -2274,15 +4030,105 @@ fn sync_ui_from_state(
         .collect();
     ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_items))));
 
-    let dl_items: Vec<DownloadItemData> = downloads
-        .iter()
-        .map(|d| DownloadItemData {
-            id: SharedString::from(d.id.clone()),
-            filename: SharedString::from(d.filename.clone()),
-            size_label: SharedString::from(d.size_label.clone()),
-            status: SharedString::from(d.status.clone()),
+    let dl_q = ui.get_downloads_search_query().to_string().to_ascii_lowercase();
+    let dl_filter = ui.get_downloads_filter().to_string();
+    let active_downloads = ds.active_count() as i32;
+    let dl_items: Vec<DownloadItemData> = ds
+        .list()
+        .into_iter()
+        .filter(|d| {
+            let filter_ok = match dl_filter.as_str() {
+                "active" => d.status == "in_progress" || d.status == "paused",
+                "completed" => d.status == "completed",
+                "interrupted" => d.status == "interrupted" || d.status == "canceled",
+                _ => true,
+            };
+            let q_ok = dl_q.is_empty()
+                || d.filename.to_ascii_lowercase().contains(&dl_q)
+                || d.url.to_ascii_lowercase().contains(&dl_q);
+            filter_ok && q_ok
+        })
+        .map(|d| {
+            let is_active = d.status == "in_progress";
+            let is_paused = d.status == "paused";
+            let is_completed = d.status == "completed";
+            let can_retry = d.status == "interrupted" || d.status == "canceled";
+            let file_exists = is_completed
+                && !d.save_path.trim().is_empty()
+                && std::path::Path::new(&d.save_path).exists();
+            let size_label = if is_active || is_paused {
+                if d.total_bytes > 0 {
+                    format!(
+                        "{} / {}",
+                        format_bytes(d.received_bytes),
+                        format_bytes(d.total_bytes)
+                    )
+                } else {
+                    format_bytes(d.received_bytes)
+                }
+            } else if d.total_bytes > 0 {
+                format_bytes(d.total_bytes)
+            } else if d.received_bytes > 0 {
+                format_bytes(d.received_bytes)
+            } else {
+                "Unknown size".to_string()
+            };
+            let speed_label = if is_active {
+                let spd = format_speed(d.speed_bps);
+                let eta = format_eta(d.received_bytes, d.total_bytes, d.speed_bps);
+                match (spd.is_empty(), eta.is_empty()) {
+                    (false, false) => format!("{} · {}", spd, eta),
+                    (false, true) => spd,
+                    (true, false) => eta,
+                    (true, true) => String::new(),
+                }
+            } else if is_paused {
+                "Paused".to_string()
+            } else {
+                String::new()
+            };
+            let status_label = match d.status.as_str() {
+                "in_progress" => {
+                    if d.percent >= 0 {
+                        format!("Downloading {}%", d.percent)
+                    } else {
+                        "Downloading".to_string()
+                    }
+                }
+                "paused" => "Paused".to_string(),
+                "completed" => "Completed".to_string(),
+                "canceled" => "Canceled".to_string(),
+                "interrupted" => {
+                    if d.error_message.is_empty() {
+                        "Failed".to_string()
+                    } else {
+                        d.error_message.clone()
+                    }
+                }
+                other => other.to_string(),
+            };
+            let stamp = d.completed_at_unix.unwrap_or(d.started_at_unix);
+            DownloadItemData {
+                id: SharedString::from(d.id),
+                filename: SharedString::from(d.filename),
+                url: SharedString::from(d.url),
+                save_path: SharedString::from(d.save_path),
+                size_label: SharedString::from(size_label),
+                speed_label: SharedString::from(speed_label),
+                status: SharedString::from(d.status),
+                status_label: SharedString::from(status_label),
+                percent: d.percent,
+                is_active,
+                is_paused,
+                is_completed,
+                can_retry,
+                file_exists,
+                time_label: SharedString::from(format_relative_time(stamp)),
+                incognito: d.is_incognito,
+            }
         })
         .collect();
+    ui.set_active_downloads_count(active_downloads);
     ui.set_downloads(ModelRc::from(Rc::new(VecModel::from(dl_items))));
 
     let speed_dials: Vec<SpeedDialItemData> = settings

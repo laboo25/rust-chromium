@@ -1,10 +1,50 @@
 use serde::{Deserialize, Serialize};
 use std::any::Any;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
 use std::sync::RwLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::modules::bookmark_store::BookmarkEntry;
 use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
+
+pub const ISLAND_COLORS: &[&str] = &[
+    "blue", "purple", "green", "amber", "rose", "teal", "slate",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabGroup {
+    pub id: String,
+    pub title: String,
+    pub color: String,
+    pub collapsed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClosedTabEntry {
+    pub title: String,
+    pub url: String,
+    pub favicon_url: Option<String>,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub group_title: Option<String>,
+    #[serde(default)]
+    pub group_color: Option<String>,
+    #[serde(default)]
+    pub closed_at_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TabSessionSnapshot {
+    pub tabs: Vec<BrowserTab>,
+    pub groups: Vec<TabGroup>,
+    pub active_tab_id: Option<String>,
+    #[serde(default)]
+    pub closed_tabs: Vec<ClosedTabEntry>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserTab {
@@ -20,6 +60,12 @@ pub struct BrowserTab {
     pub blocked_requests: u32,
     pub history: Vec<String>,
     pub history_index: usize,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub is_incognito: bool,
+    #[serde(default)]
+    pub is_muted: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -31,9 +77,88 @@ pub struct OmniboxSuggestion {
 
 pub struct TabManagerModule {
     tabs: RwLock<Vec<BrowserTab>>,
+    groups: RwLock<Vec<TabGroup>>,
     active_tab_id: RwLock<Option<String>>,
-    closed_tabs: RwLock<Vec<(String, String)>>,
+    closed_tabs: RwLock<Vec<ClosedTabEntry>>,
     default_search_engine: RwLock<String>,
+    next_color_idx: RwLock<usize>,
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn normalize_island_layout(tabs: &mut Vec<BrowserTab>, groups: &mut Vec<TabGroup>) {
+    // Pinned tabs cannot belong to a Tab Island and always come first.
+    for tab in tabs.iter_mut() {
+        if tab.is_pinned {
+            tab.group_id = None;
+        }
+    }
+
+    let valid_group_ids: HashSet<String> = groups.iter().map(|g| g.id.clone()).collect();
+    for tab in tabs.iter_mut() {
+        if let Some(gid) = tab.group_id.as_ref() {
+            if !valid_group_ids.contains(gid) {
+                tab.group_id = None;
+            }
+        }
+    }
+
+    let mut pinned = Vec::new();
+    let mut unpinned = Vec::new();
+    for tab in tabs.drain(..) {
+        if tab.is_pinned {
+            pinned.push(tab);
+        } else {
+            unpinned.push(tab);
+        }
+    }
+
+    // Ensure tabs with the same group_id sit contiguously in an island.
+    let mut ordered_unpinned = Vec::with_capacity(unpinned.len());
+    let mut placed_groups: HashSet<String> = HashSet::new();
+    for i in 0..unpinned.len() {
+        let gid_opt = unpinned[i].group_id.clone();
+        match gid_opt {
+            None => ordered_unpinned.push(unpinned[i].clone()),
+            Some(gid) => {
+                if placed_groups.insert(gid.clone()) {
+                    for candidate in &unpinned {
+                        if candidate.group_id.as_deref() == Some(gid.as_str()) {
+                            ordered_unpinned.push(candidate.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    tabs.extend(pinned);
+    tabs.extend(ordered_unpinned);
+
+    // Prune empty groups.
+    let active_groups: HashSet<String> = tabs
+        .iter()
+        .filter_map(|t| t.group_id.clone())
+        .collect();
+    groups.retain(|g| active_groups.contains(&g.id));
+}
+
+fn extract_host_for_grouping(url: &str) -> Option<String> {
+    let stripped = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host = stripped.split('/').next().unwrap_or("").split(':').next().unwrap_or("");
+    let clean = host.strip_prefix("www.").unwrap_or(host).to_ascii_lowercase();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
 }
 
 impl TabManagerModule {
@@ -51,12 +176,17 @@ impl TabManagerModule {
             blocked_requests: 0,
             history: vec!["kestrel://start".to_string()],
             history_index: 0,
+            group_id: None,
+            is_incognito: false,
+            is_muted: false,
         };
         Self {
             tabs: RwLock::new(vec![initial_tab]),
+            groups: RwLock::new(Vec::new()),
             active_tab_id: RwLock::new(Some(initial_id)),
             closed_tabs: RwLock::new(Vec::new()),
             default_search_engine: RwLock::new("duckduckgo".to_string()),
+            next_color_idx: RwLock::new(0),
         }
     }
 
@@ -73,7 +203,128 @@ impl TabManagerModule {
             .unwrap_or_else(|_| "duckduckgo".to_string())
     }
 
+    pub fn export_session_snapshot(&self) -> TabSessionSnapshot {
+        let tabs: Vec<BrowserTab> = self
+            .tabs
+            .read()
+            .map(|t| t.iter().filter(|tab| !tab.is_incognito).cloned().collect())
+            .unwrap_or_default();
+        let active_group_ids: HashSet<String> =
+            tabs.iter().filter_map(|t| t.group_id.clone()).collect();
+        let groups: Vec<TabGroup> = self
+            .groups
+            .read()
+            .map(|g| {
+                g.iter()
+                    .filter(|grp| active_group_ids.contains(&grp.id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let active_tab_id = self
+            .active_tab_id
+            .read()
+            .ok()
+            .and_then(|a| a.clone())
+            .filter(|aid| tabs.iter().any(|t| &t.id == aid))
+            .or_else(|| tabs.first().map(|t| t.id.clone()));
+        let closed_tabs = self.closed_tabs.read().map(|c| c.clone()).unwrap_or_default();
+        TabSessionSnapshot {
+            tabs,
+            groups,
+            active_tab_id,
+            closed_tabs,
+        }
+    }
+
+    pub fn save_session_to_file(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let snap = self.export_session_snapshot();
+        let json = serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?;
+        fs::write(path, json).map_err(|e| e.to_string())
+    }
+
+    pub fn load_session_from_file(&self, path: &Path, restore_open_tabs: bool) -> bool {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return false;
+        };
+        let Ok(mut snap) = serde_json::from_str::<TabSessionSnapshot>(&raw) else {
+            return false;
+        };
+
+        if let Ok(mut closed) = self.closed_tabs.write() {
+            *closed = snap.closed_tabs;
+        }
+
+        if !restore_open_tabs || snap.tabs.is_empty() {
+            return false;
+        }
+
+        for tab in &mut snap.tabs {
+            if tab.id.trim().is_empty() {
+                tab.id = Uuid::new_v4().to_string();
+            }
+            if tab.history.is_empty() {
+                tab.history.push(tab.url.clone());
+                tab.history_index = 0;
+            }
+            tab.is_loading = !tab.url.starts_with("kestrel://");
+        }
+        normalize_island_layout(&mut snap.tabs, &mut snap.groups);
+
+        let fallback_active = snap.tabs.first().map(|t| t.id.clone());
+        let next_active = snap
+            .active_tab_id
+            .filter(|aid| snap.tabs.iter().any(|t| &t.id == aid))
+            .or(fallback_active);
+
+        if let (Ok(mut t), Ok(mut g)) = (self.tabs.write(), self.groups.write()) {
+            *t = snap.tabs;
+            *g = snap.groups;
+        }
+        if let Ok(mut a) = self.active_tab_id.write() {
+            *a = next_active;
+        }
+        true
+    }
+
     pub fn open_tab(&self, url: &str, title: Option<&str>) -> BrowserTab {
+        self.open_tab_with_group(url, title, None)
+    }
+
+    pub fn open_tab_with_group(
+        &self,
+        url: &str,
+        title: Option<&str>,
+        group_id: Option<String>,
+    ) -> BrowserTab {
+        self.open_tab_internal(url, title, group_id, false)
+    }
+
+    pub fn open_incognito_tab(&self, url: &str) -> BrowserTab {
+        self.open_tab_internal(url, Some("Incognito Tab"), None, true)
+    }
+
+    pub fn mark_all_tabs_incognito(&self) {
+        if let Ok(mut list) = self.tabs.write() {
+            for tab in list.iter_mut() {
+                tab.is_incognito = true;
+                if tab.url == "kestrel://start" {
+                    tab.title = "Incognito Tab".to_string();
+                }
+            }
+        }
+    }
+
+    fn open_tab_internal(
+        &self,
+        url: &str,
+        title: Option<&str>,
+        group_id: Option<String>,
+        is_incognito: bool,
+    ) -> BrowserTab {
         let id = Uuid::new_v4().to_string();
         let engine = self.get_default_search_engine();
         let normalized = normalize_omnibox_input_with_engine(url, &engine);
@@ -92,9 +343,27 @@ impl TabManagerModule {
             blocked_requests: 0,
             history: vec![normalized],
             history_index: 0,
+            group_id: group_id.clone(),
+            is_incognito,
+            is_muted: false,
         };
-        if let Ok(mut list) = self.tabs.write() {
-            list.push(tab.clone());
+        if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
+            if let Some(gid) = group_id.as_deref() {
+                if let Some(g) = groups.iter_mut().find(|g| g.id == gid) {
+                    g.collapsed = false;
+                }
+                if let Some(last_pos) = list
+                    .iter()
+                    .rposition(|t| t.group_id.as_deref() == Some(gid))
+                {
+                    list.insert((last_pos + 1).min(list.len()), tab.clone());
+                } else {
+                    list.push(tab.clone());
+                }
+            } else {
+                list.push(tab.clone());
+            }
+            normalize_island_layout(&mut list, &mut groups);
         }
         if let Ok(mut active) = self.active_tab_id.write() {
             *active = Some(id);
@@ -109,6 +378,9 @@ impl TabManagerModule {
         let derived_title = title
             .map(|t| t.to_string())
             .unwrap_or_else(|| derive_tab_title(&normalized));
+        let anchor_meta = self.get_tab(anchor_id);
+        let anchor_group = anchor_meta.as_ref().and_then(|t| t.group_id.clone());
+        let anchor_incognito = anchor_meta.as_ref().map(|t| t.is_incognito).unwrap_or(false);
         let tab = BrowserTab {
             id: id.clone(),
             title: derived_title,
@@ -121,8 +393,11 @@ impl TabManagerModule {
             blocked_requests: 0,
             history: vec![normalized],
             history_index: 0,
+            group_id: anchor_group,
+            is_incognito: anchor_incognito,
+            is_muted: false,
         };
-        if let Ok(mut list) = self.tabs.write() {
+        if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
             let first_unpinned = list.iter().position(|t| !t.is_pinned).unwrap_or(list.len());
             let insert_idx = list
                 .iter()
@@ -131,6 +406,7 @@ impl TabManagerModule {
                 .unwrap_or(list.len())
                 .min(list.len());
             list.insert(insert_idx, tab.clone());
+            normalize_island_layout(&mut list, &mut groups);
         }
         if let Ok(mut active) = self.active_tab_id.write() {
             *active = Some(id);
@@ -143,6 +419,13 @@ impl TabManagerModule {
         list.iter().find(|t| t.id == tab_id).cloned()
     }
 
+    pub fn toggle_tab_muted(&self, tab_id: &str) -> Option<bool> {
+        let mut list = self.tabs.write().ok()?;
+        let tab = list.iter_mut().find(|t| t.id == tab_id)?;
+        tab.is_muted = !tab.is_muted;
+        Some(tab.is_muted)
+    }
+
     pub fn duplicate_tab(&self, tab_id: &str) -> Option<BrowserTab> {
         let target = self.get_tab(tab_id)?;
         Some(self.open_tab_after(tab_id, &target.url, Some(&target.title)))
@@ -153,14 +436,27 @@ impl TabManagerModule {
         Some(self.open_tab_after(&current.id, &current.url, Some(&current.title)))
     }
 
-    fn push_closed_history(&self, url: &str, title: &str) {
-        if url.is_empty() || url == "kestrel://start" {
+    fn record_closed_tab(&self, tab: &BrowserTab, groups: &[TabGroup]) {
+        if tab.is_incognito || tab.url.is_empty() || tab.url == "kestrel://start" {
             return;
         }
+        let group_meta = tab
+            .group_id
+            .as_deref()
+            .and_then(|gid| groups.iter().find(|g| g.id == gid));
+        let entry = ClosedTabEntry {
+            title: tab.title.clone(),
+            url: tab.url.clone(),
+            favicon_url: tab.favicon_url.clone(),
+            group_id: group_meta.map(|g| g.id.clone()),
+            group_title: group_meta.map(|g| g.title.clone()),
+            group_color: group_meta.map(|g| g.color.clone()),
+            closed_at_secs: unix_now_secs(),
+        };
         if let Ok(mut closed) = self.closed_tabs.write() {
-            closed.push((url.to_string(), title.to_string()));
-            if closed.len() > 15 {
-                let overflow = closed.len() - 15;
+            closed.push(entry);
+            if closed.len() > 25 {
+                let overflow = closed.len() - 25;
                 closed.drain(0..overflow);
             }
         }
@@ -173,22 +469,106 @@ impl TabManagerModule {
             .unwrap_or(false)
     }
 
+    pub fn list_closed_tabs(&self) -> Vec<ClosedTabEntry> {
+        self.closed_tabs
+            .read()
+            .map(|c| c.iter().rev().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_closed_tabs(&self) {
+        if let Ok(mut closed) = self.closed_tabs.write() {
+            closed.clear();
+        }
+    }
+
+    fn restore_entry(&self, entry: ClosedTabEntry) -> BrowserTab {
+        let target_group_id = if let Some(orig_gid) = entry.group_id.clone() {
+            let group_exists = self
+                .groups
+                .read()
+                .map(|gs| gs.iter().any(|g| g.id == orig_gid))
+                .unwrap_or(false);
+            if group_exists {
+                Some(orig_gid)
+            } else if let Some(gtitle) = entry.group_title.clone() {
+                if let Ok(mut gs) = self.groups.write() {
+                    let color = entry
+                        .group_color
+                        .clone()
+                        .unwrap_or_else(|| "blue".to_string());
+                    gs.push(TabGroup {
+                        id: orig_gid.clone(),
+                        title: gtitle,
+                        color,
+                        collapsed: false,
+                    });
+                    Some(orig_gid)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let mut tab = self.open_tab_with_group(&entry.url, Some(&entry.title), target_group_id);
+        if entry.favicon_url.is_some() {
+            if let Ok(mut list) = self.tabs.write() {
+                if let Some(t) = list.iter_mut().find(|x| x.id == tab.id) {
+                    t.favicon_url = entry.favicon_url.clone();
+                    tab.favicon_url = entry.favicon_url;
+                }
+            }
+        }
+        tab
+    }
+
     pub fn reopen_last_closed_tab(&self) -> Option<BrowserTab> {
-        let (url, title) = {
+        let entry = {
             let mut closed = self.closed_tabs.write().ok()?;
             closed.pop()?
         };
-        Some(self.open_tab(&url, Some(&title)))
+        Some(self.restore_entry(entry))
+    }
+
+    pub fn restore_closed_tab_at(&self, index_from_latest: usize) -> Option<BrowserTab> {
+        let entry = {
+            let mut closed = self.closed_tabs.write().ok()?;
+            if index_from_latest >= closed.len() {
+                return None;
+            }
+            let real_idx = closed.len() - 1 - index_from_latest;
+            closed.remove(real_idx)
+        };
+        Some(self.restore_entry(entry))
+    }
+
+    pub fn restore_all_closed_tabs(&self) -> Vec<BrowserTab> {
+        let entries: Vec<ClosedTabEntry> = {
+            let Ok(mut closed) = self.closed_tabs.write() else {
+                return Vec::new();
+            };
+            closed.drain(..).collect()
+        };
+        let mut restored = Vec::with_capacity(entries.len());
+        for entry in entries {
+            restored.push(self.restore_entry(entry));
+        }
+        restored
     }
 
     pub fn close_tab(&self, tab_id: &str) -> bool {
-        let mut closed_record: Option<(String, String)> = None;
+        let mut closed_tab_snap: Option<(BrowserTab, Vec<TabGroup>)> = None;
         let mut closed_ok = false;
-        if let Ok(mut list) = self.tabs.write() {
+        if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
+            let groups_snap = groups.clone();
             if list.len() <= 1 {
                 if let Some(only) = list.first_mut() {
                     if only.id == tab_id {
-                        closed_record = Some((only.url.clone(), only.title.clone()));
+                        closed_tab_snap = Some((only.clone(), groups_snap));
                         let fresh_id = Uuid::new_v4().to_string();
                         only.id = fresh_id.clone();
                         only.title = "New Tab".to_string();
@@ -200,6 +580,9 @@ impl TabManagerModule {
                         only.can_go_forward = false;
                         only.history = vec!["kestrel://start".to_string()];
                         only.history_index = 0;
+                        only.group_id = None;
+                        only.is_muted = false;
+                        groups.clear();
                         if let Ok(mut active) = self.active_tab_id.write() {
                             *active = Some(fresh_id);
                         }
@@ -208,7 +591,8 @@ impl TabManagerModule {
                 }
             } else if let Some(pos) = list.iter().position(|t| t.id == tab_id) {
                 let removed = list.remove(pos);
-                closed_record = Some((removed.url, removed.title));
+                closed_tab_snap = Some((removed, groups_snap));
+                normalize_island_layout(&mut list, &mut groups);
                 let next_id = list
                     .get(pos.min(list.len().saturating_sub(1)))
                     .map(|t| t.id.clone());
@@ -220,8 +604,8 @@ impl TabManagerModule {
                 closed_ok = true;
             }
         }
-        if let Some((url, title)) = closed_record {
-            self.push_closed_history(&url, &title);
+        if let Some((tab, groups_snap)) = closed_tab_snap {
+            self.record_closed_tab(&tab, &groups_snap);
         }
         closed_ok
     }
@@ -237,9 +621,10 @@ impl TabManagerModule {
 
     pub fn close_other_tabs_except(&self, keep_id: &str) -> Vec<String> {
         let mut closed_ids = Vec::new();
-        let mut closed_records = Vec::new();
+        let mut closed_snaps = Vec::new();
         let mut keep_exists = false;
-        if let Ok(mut list) = self.tabs.write() {
+        let groups_snap = self.groups.read().map(|g| g.clone()).unwrap_or_default();
+        if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
             keep_exists = list.iter().any(|t| t.id == keep_id);
             if !keep_exists {
                 return closed_ids;
@@ -249,13 +634,14 @@ impl TabManagerModule {
                     true
                 } else {
                     closed_ids.push(t.id.clone());
-                    closed_records.push((t.url.clone(), t.title.clone()));
+                    closed_snaps.push(t.clone());
                     false
                 }
             });
+            normalize_island_layout(&mut list, &mut groups);
         }
-        for (url, title) in closed_records {
-            self.push_closed_history(&url, &title);
+        for t in closed_snaps {
+            self.record_closed_tab(&t, &groups_snap);
         }
         if keep_exists {
             if let Ok(mut active) = self.active_tab_id.write() {
@@ -291,16 +677,15 @@ impl TabManagerModule {
         let Some(pos) = list.iter().position(|t| t.id == anchor_id) else {
             return false;
         };
-        list.iter()
-            .skip(pos + 1)
-            .any(|t| !t.is_pinned)
+        list.iter().skip(pos + 1).any(|t| !t.is_pinned)
     }
 
     pub fn close_tabs_to_right(&self, anchor_id: &str) -> Vec<String> {
         let mut closed_ids = Vec::new();
-        let mut closed_records = Vec::new();
+        let mut closed_snaps = Vec::new();
         let mut anchor_exists = false;
-        if let Ok(mut list) = self.tabs.write() {
+        let groups_snap = self.groups.read().map(|g| g.clone()).unwrap_or_default();
+        if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
             if let Some(pos) = list.iter().position(|t| t.id == anchor_id) {
                 anchor_exists = true;
                 let mut idx = 0usize;
@@ -309,14 +694,15 @@ impl TabManagerModule {
                     idx += 1;
                     if !keep {
                         closed_ids.push(t.id.clone());
-                        closed_records.push((t.url.clone(), t.title.clone()));
+                        closed_snaps.push(t.clone());
                     }
                     keep
                 });
+                normalize_island_layout(&mut list, &mut groups);
             }
         }
-        for (url, title) in closed_records {
-            self.push_closed_history(&url, &title);
+        for t in closed_snaps {
+            self.record_closed_tab(&t, &groups_snap);
         }
         if anchor_exists {
             if let Ok(mut active) = self.active_tab_id.write() {
@@ -332,16 +718,536 @@ impl TabManagerModule {
 
     pub fn toggle_pin_tab(&self, tab_id: &str) -> Option<bool> {
         let mut list = self.tabs.write().ok()?;
+        let mut groups = self.groups.write().ok()?;
         let pos = list.iter().position(|t| t.id == tab_id)?;
         list[pos].is_pinned = !list[pos].is_pinned;
         let pinned_now = list[pos].is_pinned;
-        list.sort_by_key(|t| !t.is_pinned);
+        if pinned_now {
+            list[pos].group_id = None;
+        }
+        normalize_island_layout(&mut list, &mut groups);
         Some(pinned_now)
     }
 
     pub fn toggle_pin_active(&self) -> Option<bool> {
         let active_id = self.active_tab_id.read().ok()?.clone()?;
         self.toggle_pin_tab(&active_id)
+    }
+
+    // =========================================================================
+    // TAB ISLANDS / GROUPS + TAB MOVING
+    // =========================================================================
+
+    pub fn list_groups(&self) -> Vec<TabGroup> {
+        self.groups.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn get_group(&self, group_id: &str) -> Option<TabGroup> {
+        self.groups
+            .read()
+            .ok()?
+            .iter()
+            .find(|g| g.id == group_id)
+            .cloned()
+    }
+
+    fn pick_next_island_color(&self) -> String {
+        if let Ok(mut idx) = self.next_color_idx.write() {
+            let color = ISLAND_COLORS[*idx % ISLAND_COLORS.len()];
+            *idx += 1;
+            color.to_string()
+        } else {
+            "blue".to_string()
+        }
+    }
+
+    pub fn create_group_from_tab(
+        &self,
+        tab_id: &str,
+        title: Option<&str>,
+        color: Option<&str>,
+    ) -> Option<TabGroup> {
+        let mut list = self.tabs.write().ok()?;
+        let mut groups = self.groups.write().ok()?;
+        let pos = list.iter().position(|t| t.id == tab_id)?;
+        let gid = Uuid::new_v4().to_string();
+        let default_title = title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| {
+                extract_host_for_grouping(&list[pos].url)
+                    .map(|h| {
+                        let base = h.split('.').next().unwrap_or(&h);
+                        let mut chars = base.chars();
+                        match chars.next() {
+                            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                            None => "Island".to_string(),
+                        }
+                    })
+                    .unwrap_or_else(|| format!("Island {}", groups.len() + 1))
+            });
+        let chosen_color = color
+            .filter(|c| ISLAND_COLORS.contains(c))
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| self.pick_next_island_color());
+        let group = TabGroup {
+            id: gid.clone(),
+            title: default_title,
+            color: chosen_color,
+            collapsed: false,
+        };
+        list[pos].is_pinned = false;
+        list[pos].group_id = Some(gid);
+        groups.push(group.clone());
+        normalize_island_layout(&mut list, &mut groups);
+        Some(group)
+    }
+
+    pub fn add_tab_to_group(&self, tab_id: &str, group_id: &str) -> bool {
+        let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) else {
+            return false;
+        };
+        if !groups.iter().any(|g| g.id == group_id) {
+            return false;
+        }
+        let Some(pos) = list.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        list[pos].is_pinned = false;
+        list[pos].group_id = Some(group_id.to_string());
+        if let Some(g) = groups.iter_mut().find(|g| g.id == group_id) {
+            g.collapsed = false;
+        }
+        normalize_island_layout(&mut list, &mut groups);
+        true
+    }
+
+    pub fn remove_tab_from_group(&self, tab_id: &str) -> bool {
+        let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) else {
+            return false;
+        };
+        let Some(pos) = list.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        let Some(old_gid) = list[pos].group_id.take() else {
+            return false;
+        };
+        // Place detached tab immediately after the end of its former island.
+        let mut tab = list.remove(pos);
+        tab.group_id = None;
+        let after_island = list
+            .iter()
+            .rposition(|t| t.group_id.as_deref() == Some(old_gid.as_str()))
+            .map(|p| p + 1)
+            .unwrap_or(pos)
+            .min(list.len());
+        list.insert(after_island, tab);
+        normalize_island_layout(&mut list, &mut groups);
+        true
+    }
+
+    pub fn rename_group(&self, group_id: &str, new_title: &str) -> bool {
+        let Ok(mut groups) = self.groups.write() else {
+            return false;
+        };
+        let Some(group) = groups.iter_mut().find(|g| g.id == group_id) else {
+            return false;
+        };
+        let trimmed = new_title.trim();
+        group.title = if trimmed.is_empty() {
+            "Island".to_string()
+        } else {
+            trimmed.to_string()
+        };
+        true
+    }
+
+    pub fn set_group_color(&self, group_id: &str, color: &str) -> bool {
+        if !ISLAND_COLORS.contains(&color) {
+            return false;
+        }
+        let Ok(mut groups) = self.groups.write() else {
+            return false;
+        };
+        let Some(group) = groups.iter_mut().find(|g| g.id == group_id) else {
+            return false;
+        };
+        group.color = color.to_string();
+        true
+    }
+
+    pub fn toggle_group_collapsed(&self, group_id: &str) -> Option<bool> {
+        let (Ok(list), Ok(mut groups)) = (self.tabs.read(), self.groups.write()) else {
+            return None;
+        };
+        let group = groups.iter_mut().find(|g| g.id == group_id)?;
+        group.collapsed = !group.collapsed;
+        let now_collapsed = group.collapsed;
+        drop(groups);
+
+        // If collapsing the island that owns the active tab, switch active to another visible tab if available.
+        if now_collapsed {
+            let active_id = self.active_tab_id.read().ok().and_then(|a| a.clone());
+            let active_in_group = active_id.as_deref().map(|aid| {
+                list.iter()
+                    .any(|t| t.id == aid && t.group_id.as_deref() == Some(group_id))
+            }).unwrap_or(false);
+            if active_in_group {
+                if let Some(other) = list.iter().find(|t| t.group_id.as_deref() != Some(group_id)) {
+                    if let Ok(mut active) = self.active_tab_id.write() {
+                        *active = Some(other.id.clone());
+                    }
+                }
+            }
+        } else if let Some(first_in_group) = list.iter().find(|t| t.group_id.as_deref() == Some(group_id)) {
+            if let Ok(mut active) = self.active_tab_id.write() {
+                *active = Some(first_in_group.id.clone());
+            }
+        }
+        Some(now_collapsed)
+    }
+
+    pub fn ungroup(&self, group_id: &str) -> bool {
+        let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) else {
+            return false;
+        };
+        let mut changed = false;
+        for t in list.iter_mut() {
+            if t.group_id.as_deref() == Some(group_id) {
+                t.group_id = None;
+                changed = true;
+            }
+        }
+        groups.retain(|g| g.id != group_id);
+        normalize_island_layout(&mut list, &mut groups);
+        changed
+    }
+
+    pub fn close_group(&self, group_id: &str) -> Vec<String> {
+        let mut closed_ids = Vec::new();
+        let mut closed_snaps = Vec::new();
+        let groups_snap = self.groups.read().map(|g| g.clone()).unwrap_or_default();
+        if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
+            let mut remaining = Vec::new();
+            for t in list.drain(..) {
+                if t.group_id.as_deref() == Some(group_id) {
+                    closed_ids.push(t.id.clone());
+                    closed_snaps.push(t);
+                } else {
+                    remaining.push(t);
+                }
+            }
+            if remaining.is_empty() {
+                // Keep at least one New Tab so the window never exits on closing last group.
+                let fresh_id = Uuid::new_v4().to_string();
+                remaining.push(BrowserTab {
+                    id: fresh_id.clone(),
+                    title: "New Tab".to_string(),
+                    url: "kestrel://start".to_string(),
+                    favicon_url: None,
+                    is_loading: false,
+                    is_pinned: false,
+                    can_go_back: false,
+                    can_go_forward: false,
+                    blocked_requests: 0,
+                    history: vec!["kestrel://start".to_string()],
+                    history_index: 0,
+                    group_id: None,
+                    is_incognito: false,
+                    is_muted: false,
+                });
+                if let Ok(mut active) = self.active_tab_id.write() {
+                    *active = Some(fresh_id);
+                }
+            } else if let Ok(mut active) = self.active_tab_id.write() {
+                if active
+                    .as_ref()
+                    .map(|aid| closed_ids.iter().any(|c| c == aid))
+                    .unwrap_or(true)
+                {
+                    *active = remaining.first().map(|t| t.id.clone());
+                }
+            }
+            *list = remaining;
+            groups.retain(|g| g.id != group_id);
+            normalize_island_layout(&mut list, &mut groups);
+        }
+        for t in closed_snaps {
+            self.record_closed_tab(&t, &groups_snap);
+        }
+        closed_ids
+    }
+
+    pub fn open_new_tab_in_group(&self, group_id: &str, url: &str) -> Option<BrowserTab> {
+        let exists = self
+            .groups
+            .read()
+            .map(|gs| gs.iter().any(|g| g.id == group_id))
+            .unwrap_or(false);
+        if !exists {
+            return None;
+        }
+        Some(self.open_tab_with_group(url, None, Some(group_id.to_string())))
+    }
+
+    pub fn auto_group_by_domain(&self) -> usize {
+        let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) else {
+            return 0;
+        };
+        let mut by_host: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, t) in list.iter().enumerate() {
+            if t.is_pinned || t.group_id.is_some() {
+                continue;
+            }
+            if let Some(host) = extract_host_for_grouping(&t.url) {
+                by_host.entry(host).or_default().push(idx);
+            }
+        }
+        let mut created_groups = 0usize;
+        for (host, indices) in by_host {
+            if indices.len() < 2 {
+                continue;
+            }
+            // Check if an island for this domain already exists; reuse if so, else create a new one.
+            let label = {
+                let base = host.split('.').next().unwrap_or(&host);
+                let mut chars = base.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => host.clone(),
+                }
+            };
+            let gid = if let Some(existing) = groups
+                .iter()
+                .find(|g| g.title.eq_ignore_ascii_case(&label))
+            {
+                existing.id.clone()
+            } else {
+                let new_gid = Uuid::new_v4().to_string();
+                let color = self.pick_next_island_color();
+                groups.push(TabGroup {
+                    id: new_gid.clone(),
+                    title: label,
+                    color,
+                    collapsed: false,
+                });
+                created_groups += 1;
+                new_gid
+            };
+            for idx in indices {
+                list[idx].group_id = Some(gid.clone());
+            }
+        }
+        if created_groups > 0 {
+            normalize_island_layout(&mut list, &mut groups);
+        }
+        created_groups
+    }
+
+    pub fn can_move_left(&self, tab_id: &str) -> bool {
+        let Ok(list) = self.tabs.read() else {
+            return false;
+        };
+        let Some(pos) = list.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        if pos == 0 {
+            return false;
+        }
+        let cur = &list[pos];
+        let prev = &list[pos - 1];
+        cur.is_pinned == prev.is_pinned
+    }
+
+    pub fn can_move_right(&self, tab_id: &str) -> bool {
+        let Ok(list) = self.tabs.read() else {
+            return false;
+        };
+        let Some(pos) = list.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        if pos + 1 >= list.len() {
+            return false;
+        }
+        let cur = &list[pos];
+        let next = &list[pos + 1];
+        cur.is_pinned == next.is_pinned
+    }
+
+    pub fn move_tab_left(&self, tab_id: &str) -> bool {
+        let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) else {
+            return false;
+        };
+        let Some(pos) = list.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        if pos == 0 || list[pos].is_pinned != list[pos - 1].is_pinned {
+            return false;
+        }
+        let cur_gid = list[pos].group_id.clone();
+        let prev_gid = list[pos - 1].group_id.clone();
+        if cur_gid == prev_gid {
+            list.swap(pos, pos - 1);
+            return true;
+        }
+        // Moving into or out of an island cleanly:
+        if prev_gid.is_some() && cur_gid.is_none() {
+            // Join the adjacent left island at its end.
+            list[pos].group_id = prev_gid;
+            normalize_island_layout(&mut list, &mut groups);
+            return true;
+        }
+        if cur_gid.is_some() && prev_gid.is_none() {
+            // Leave current island to the left, or jump before the island.
+            let gid = cur_gid.unwrap();
+            let island_start = list
+                .iter()
+                .position(|t| t.group_id.as_deref() == Some(gid.as_str()))
+                .unwrap_or(pos);
+            if pos == island_start {
+                list[pos].group_id = None;
+                let item = list.remove(pos);
+                list.insert(island_start, item);
+                normalize_island_layout(&mut list, &mut groups);
+                return true;
+            }
+        }
+        // Jumping across another island: swap island blocks or move tab before prev island
+        list.swap(pos, pos - 1);
+        normalize_island_layout(&mut list, &mut groups);
+        true
+    }
+
+    pub fn move_tab_right(&self, tab_id: &str) -> bool {
+        let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) else {
+            return false;
+        };
+        let Some(pos) = list.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        if pos + 1 >= list.len() || list[pos].is_pinned != list[pos + 1].is_pinned {
+            return false;
+        }
+        let cur_gid = list[pos].group_id.clone();
+        let next_gid = list[pos + 1].group_id.clone();
+        if cur_gid == next_gid {
+            list.swap(pos, pos + 1);
+            return true;
+        }
+        if next_gid.is_some() && cur_gid.is_none() {
+            list[pos].group_id = next_gid;
+            normalize_island_layout(&mut list, &mut groups);
+            return true;
+        }
+        if cur_gid.is_some() && next_gid.is_none() {
+            let gid = cur_gid.unwrap();
+            let island_end = list
+                .iter()
+                .rposition(|t| t.group_id.as_deref() == Some(gid.as_str()))
+                .unwrap_or(pos);
+            if pos == island_end {
+                list[pos].group_id = None;
+                let item = list.remove(pos);
+                let target = island_end.min(list.len());
+                list.insert(target, item);
+                normalize_island_layout(&mut list, &mut groups);
+                return true;
+            }
+        }
+        list.swap(pos, pos + 1);
+        normalize_island_layout(&mut list, &mut groups);
+        true
+    }
+
+    pub fn move_tab_by_slots(&self, tab_id: &str, delta_slots: isize) -> bool {
+        if delta_slots == 0 {
+            return false;
+        }
+        let mut moved = false;
+        let steps = delta_slots.unsigned_abs().min(32);
+        for _ in 0..steps {
+            let ok = if delta_slots < 0 {
+                self.move_tab_left(tab_id)
+            } else {
+                self.move_tab_right(tab_id)
+            };
+            if ok {
+                moved = true;
+            } else {
+                break;
+            }
+        }
+        moved
+    }
+
+    pub fn move_group_left(&self, group_id: &str) -> bool {
+        let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) else {
+            return false;
+        };
+        let Some(start) = list
+            .iter()
+            .position(|t| t.group_id.as_deref() == Some(group_id))
+        else {
+            return false;
+        };
+        let Some(end) = list
+            .iter()
+            .rposition(|t| t.group_id.as_deref() == Some(group_id))
+        else {
+            return false;
+        };
+        if start == 0 || list[start - 1].is_pinned {
+            return false;
+        }
+        let block: Vec<BrowserTab> = list.drain(start..=end).collect();
+        let insert_at = if let Some(prev_gid) = list[start - 1].group_id.clone() {
+            list.iter()
+                .position(|t| t.group_id.as_deref() == Some(prev_gid.as_str()))
+                .unwrap_or(start - 1)
+        } else {
+            start - 1
+        };
+        for (offset, tab) in block.into_iter().enumerate() {
+            list.insert(insert_at + offset, tab);
+        }
+        normalize_island_layout(&mut list, &mut groups);
+        true
+    }
+
+    pub fn move_group_right(&self, group_id: &str) -> bool {
+        let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) else {
+            return false;
+        };
+        let Some(start) = list
+            .iter()
+            .position(|t| t.group_id.as_deref() == Some(group_id))
+        else {
+            return false;
+        };
+        let Some(end) = list
+            .iter()
+            .rposition(|t| t.group_id.as_deref() == Some(group_id))
+        else {
+            return false;
+        };
+        if end + 1 >= list.len() {
+            return false;
+        }
+        let block: Vec<BrowserTab> = list.drain(start..=end).collect();
+        // After draining start..=end, the next item sits at `start`.
+        let insert_at = if let Some(next_gid) = list[start].group_id.clone() {
+            list.iter()
+                .rposition(|t| t.group_id.as_deref() == Some(next_gid.as_str()))
+                .map(|p| p + 1)
+                .unwrap_or(start + 1)
+        } else {
+            start + 1
+        };
+        for (offset, tab) in block.into_iter().enumerate() {
+            list.insert((insert_at + offset).min(list.len()), tab);
+        }
+        normalize_island_layout(&mut list, &mut groups);
+        true
     }
 
     pub fn cycle_next_tab(&self) -> Option<BrowserTab> {
@@ -353,8 +1259,16 @@ impl TabManagerModule {
         let idx = list.iter().position(|t| t.id == active_id).unwrap_or(0);
         let next = &list[(idx + 1) % list.len()];
         let next_id = next.id.clone();
+        let next_gid = next.group_id.clone();
         let next_clone = next.clone();
         drop(list);
+        if let Some(gid) = next_gid {
+            if let Ok(mut groups) = self.groups.write() {
+                if let Some(g) = groups.iter_mut().find(|g| g.id == gid) {
+                    g.collapsed = false;
+                }
+            }
+        }
         if let Ok(mut active) = self.active_tab_id.write() {
             *active = Some(next_id);
         }
@@ -396,9 +1310,19 @@ impl TabManagerModule {
     }
 
     pub fn set_active(&self, tab_id: &str) {
+        let mut target_gid: Option<String> = None;
         if let Ok(list) = self.tabs.read() {
-            if !list.iter().any(|t| t.id == tab_id) {
+            if let Some(t) = list.iter().find(|t| t.id == tab_id) {
+                target_gid = t.group_id.clone();
+            } else {
                 return;
+            }
+        }
+        if let Some(gid) = target_gid {
+            if let Ok(mut groups) = self.groups.write() {
+                if let Some(g) = groups.iter_mut().find(|g| g.id == gid) {
+                    g.collapsed = false;
+                }
             }
         }
         if let Ok(mut active) = self.active_tab_id.write() {

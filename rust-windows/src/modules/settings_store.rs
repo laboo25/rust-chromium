@@ -65,6 +65,10 @@ fn default_bg_preset() -> String {
     "default".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrowserSettings {
@@ -77,13 +81,18 @@ pub struct BrowserSettings {
     pub block_third_party_cookies: bool,
     pub hardware_acceleration: bool,
     pub startup_url: String,
+    #[serde(default = "default_true")]
+    pub restore_tabs_on_startup: bool,
     #[serde(default = "default_bg_preset")]
     pub newtab_bg_preset: String,
     pub newtab_bg_image_path: String,
     #[serde(default = "default_newtab_shortcuts")]
     pub newtab_shortcuts: Vec<NewTabShortcut>,
+    pub download_dir: String,
+    pub ask_where_to_save: bool,
     pub extension_prefs: HashMap<String, ExtensionPermissionPrefs>,
     pub disabled_extensions: Vec<String>,
+    pub pinned_extensions: Vec<String>,
 }
 
 impl Default for BrowserSettings {
@@ -98,12 +107,29 @@ impl Default for BrowserSettings {
             block_third_party_cookies: true,
             hardware_acceleration: true,
             startup_url: "kestrel://start".to_string(),
+            restore_tabs_on_startup: true,
             newtab_bg_preset: default_bg_preset(),
             newtab_bg_image_path: String::new(),
             newtab_shortcuts: default_newtab_shortcuts(),
+            download_dir: String::new(),
+            ask_where_to_save: false,
             extension_prefs: HashMap::new(),
             disabled_extensions: Vec::new(),
+            pinned_extensions: Vec::new(),
         }
+    }
+}
+
+pub fn default_download_dir() -> PathBuf {
+    dirs::download_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn effective_download_dir(settings: &BrowserSettings) -> PathBuf {
+    let trimmed = settings.download_dir.trim();
+    if trimmed.is_empty() {
+        default_download_dir()
+    } else {
+        PathBuf::from(trimmed)
     }
 }
 
@@ -270,6 +296,58 @@ pub fn pick_wallpaper_image_file(owner_hwnd: isize) -> Option<PathBuf> {
 
 #[cfg(not(target_os = "windows"))]
 pub fn pick_wallpaper_image_file(_owner_hwnd: isize) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn pick_download_folder(owner_hwnd: isize) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
+        BROWSEINFOW,
+    };
+
+    unsafe {
+        let hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let title: Vec<u16> = "Select Default Downloads Folder\0".encode_utf16().collect();
+        let mut display_buf = [0u16; 260];
+        let mut bi = BROWSEINFOW {
+            hwndOwner: owner_hwnd as windows_sys::Win32::Foundation::HWND,
+            pidlRoot: std::ptr::null_mut(),
+            pszDisplayName: display_buf.as_mut_ptr(),
+            lpszTitle: title.as_ptr(),
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+            lpfn: None,
+            lParam: 0,
+            iImage: 0,
+        };
+        let pidl = SHBrowseForFolderW(&mut bi);
+        let mut result = None;
+        if !pidl.is_null() {
+            let mut path_buf = [0u16; 520];
+            if SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) != 0 {
+                let len = path_buf
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(path_buf.len());
+                let path_str = OsString::from_wide(&path_buf[..len]);
+                result = Some(PathBuf::from(path_str));
+            }
+            CoTaskMemFree(pidl as *const _);
+        }
+        if hr >= 0 {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_download_folder(_owner_hwnd: isize) -> Option<PathBuf> {
     None
 }
 

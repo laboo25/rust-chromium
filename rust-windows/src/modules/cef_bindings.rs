@@ -16,6 +16,13 @@ pub struct CefRect {
 }
 
 #[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CefPoint {
+    pub x: c_int,
+    pub y: c_int,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CefStringUtf16 {
     pub str_ptr: *mut u16,
@@ -180,6 +187,26 @@ impl Default for CefBrowserSettings {
     }
 }
 
+/// Exact `_cef_request_context_settings_t` layout for CEF 131 (branch 6778).
+/// Leaving `cache_path` empty creates an off-the-record in-memory incognito context.
+#[repr(C)]
+pub struct CefRequestContextSettings {
+    pub size: usize,
+    pub cache_path: CefStringUtf16,
+    pub persist_session_cookies: c_int,
+    pub accept_language_list: CefStringUtf16,
+    pub cookieable_schemes_list: CefStringUtf16,
+    pub cookieable_schemes_exclude_defaults: c_int,
+}
+
+impl Default for CefRequestContextSettings {
+    fn default() -> Self {
+        let mut s: Self = unsafe { std::mem::zeroed() };
+        s.size = std::mem::size_of::<Self>();
+        s
+    }
+}
+
 #[repr(C)]
 pub struct CefBaseRefCounted {
     pub size: usize,
@@ -269,7 +296,7 @@ pub struct CefFrame {
     pub get_name: *const c_void,
     pub get_identifier: *const c_void,
     pub get_parent: *const c_void,
-    pub get_url: *const c_void,
+    pub get_url: Option<unsafe extern "system" fn(self_: *mut CefFrame) -> *mut CefStringUtf16>,
     pub get_browser: *const c_void,
     pub get_v8context: *const c_void,
     pub visit_dom: *const c_void,
@@ -288,6 +315,89 @@ pub struct CefBrowserHost {
         Option<unsafe extern "system" fn(self_: *mut CefBrowserHost) -> c_int>,
     pub set_focus: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost, focus: c_int)>,
     pub get_window_handle: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost) -> isize>,
+    pub get_opener_window_handle: *const c_void,
+    pub get_opener_identifier: *const c_void,
+    pub has_view: *const c_void,
+    pub get_client: *const c_void,
+    pub get_request_context: *const c_void,
+    pub can_zoom: *const c_void,
+    pub zoom: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost, command: c_int)>,
+    pub get_default_zoom_level:
+        Option<unsafe extern "system" fn(self_: *mut CefBrowserHost) -> f64>,
+    pub get_zoom_level: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost) -> f64>,
+    pub set_zoom_level:
+        Option<unsafe extern "system" fn(self_: *mut CefBrowserHost, zoom_level: f64)>,
+    pub run_file_dialog: *const c_void,
+    pub start_download:
+        Option<unsafe extern "system" fn(self_: *mut CefBrowserHost, url: *const CefStringUtf16)>,
+    pub download_image: *const c_void,
+    pub print: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost)>,
+    pub print_to_pdf: *const c_void,
+    pub find: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefBrowserHost,
+            search_text: *const CefStringUtf16,
+            forward: c_int,
+            match_case: c_int,
+            find_next: c_int,
+        ),
+    >,
+    pub stop_finding:
+        Option<unsafe extern "system" fn(self_: *mut CefBrowserHost, clear_selection: c_int)>,
+    pub show_dev_tools: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefBrowserHost,
+            window_info: *const CefWindowInfo,
+            client: *mut CefClient,
+            settings: *const CefBrowserSettings,
+            inspect_element_at: *const CefPoint,
+        ),
+    >,
+    pub close_dev_tools: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost)>,
+    pub has_dev_tools: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost) -> c_int>,
+    pub send_dev_tools_message: *const c_void,
+    pub execute_dev_tools_method: *const c_void,
+    pub add_dev_tools_message_observer: *const c_void,
+    pub get_navigation_entries: *const c_void,
+    pub replace_misspelling: *const c_void,
+    pub add_word_to_dictionary: *const c_void,
+    pub is_window_rendering_disabled: *const c_void,
+    pub was_resized: *const c_void,
+    pub was_hidden: *const c_void,
+    pub notify_screen_info_changed: *const c_void,
+    pub invalidate: *const c_void,
+    pub send_external_begin_frame: *const c_void,
+    pub send_key_event: *const c_void,
+    pub send_mouse_click_event: *const c_void,
+    pub send_mouse_move_event: *const c_void,
+    pub send_mouse_wheel_event: *const c_void,
+    pub send_touch_event: *const c_void,
+    pub send_capture_lost_event: *const c_void,
+    pub notify_move_or_resize_started: *const c_void,
+    pub get_windowless_frame_rate: *const c_void,
+    pub set_windowless_frame_rate: *const c_void,
+    pub ime_set_composition: *const c_void,
+    pub ime_commit_text: *const c_void,
+    pub ime_finish_composing_text: *const c_void,
+    pub ime_cancel_composition: *const c_void,
+    pub drag_target_drag_enter: *const c_void,
+    pub drag_target_drag_over: *const c_void,
+    pub drag_target_drag_leave: *const c_void,
+    pub drag_target_drop: *const c_void,
+    pub drag_source_ended_at: *const c_void,
+    pub drag_source_system_drag_ended: *const c_void,
+    pub get_visible_navigation_entry: *const c_void,
+    pub set_accessibility_state: *const c_void,
+    pub set_auto_resize_enabled: *const c_void,
+    pub set_audio_muted: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost, mute: c_int)>,
+    pub is_audio_muted: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost) -> c_int>,
+    pub is_fullscreen: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost) -> c_int>,
+    pub exit_fullscreen:
+        Option<unsafe extern "system" fn(self_: *mut CefBrowserHost, will_cause_resize: c_int)>,
+    pub can_execute_chrome_command: *const c_void,
+    pub execute_chrome_command: *const c_void,
+    pub is_render_process_unresponsive: *const c_void,
+    pub get_runtime_style: *const c_void,
 }
 
 #[repr(C)]
@@ -357,7 +467,14 @@ pub struct CefLoadHandler {
         ),
     >,
     pub on_load_start: *const c_void,
-    pub on_load_end: *const c_void,
+    pub on_load_end: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefLoadHandler,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            http_status_code: c_int,
+        ),
+    >,
     pub on_load_error: *const c_void,
 }
 
@@ -486,6 +603,104 @@ pub struct CefContextMenuHandler {
 }
 
 #[repr(C)]
+pub struct CefFindHandler {
+    pub base: CefBaseRefCounted,
+    pub on_find_result: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefFindHandler,
+            browser: *mut CefBrowser,
+            identifier: c_int,
+            count: c_int,
+            selection_rect: *const CefRect,
+            active_match_ordinal: c_int,
+            final_update: c_int,
+        ),
+    >,
+}
+
+#[repr(C)]
+pub struct CefDownloadItem {
+    pub base: CefBaseRefCounted,
+    pub is_valid: Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> c_int>,
+    pub is_in_progress: Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> c_int>,
+    pub is_complete: Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> c_int>,
+    pub is_canceled: Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> c_int>,
+    pub is_interrupted: Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> c_int>,
+    pub get_interrupt_reason:
+        Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> c_int>,
+    pub get_current_speed: Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> i64>,
+    pub get_percent_complete:
+        Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> c_int>,
+    pub get_total_bytes: Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> i64>,
+    pub get_received_bytes: Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> i64>,
+    pub get_start_time: Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> i64>,
+    pub get_end_time: Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> i64>,
+    pub get_full_path:
+        Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> *mut CefStringUtf16>,
+    pub get_id: Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> u32>,
+    pub get_url:
+        Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> *mut CefStringUtf16>,
+    pub get_original_url:
+        Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> *mut CefStringUtf16>,
+    pub get_suggested_file_name:
+        Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> *mut CefStringUtf16>,
+    pub get_content_disposition:
+        Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> *mut CefStringUtf16>,
+    pub get_mime_type:
+        Option<unsafe extern "system" fn(self_: *mut CefDownloadItem) -> *mut CefStringUtf16>,
+}
+
+#[repr(C)]
+pub struct CefBeforeDownloadCallback {
+    pub base: CefBaseRefCounted,
+    pub cont: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefBeforeDownloadCallback,
+            download_path: *const CefStringUtf16,
+            show_dialog: c_int,
+        ),
+    >,
+}
+
+#[repr(C)]
+pub struct CefDownloadItemCallback {
+    pub base: CefBaseRefCounted,
+    pub cancel: Option<unsafe extern "system" fn(self_: *mut CefDownloadItemCallback)>,
+    pub pause: Option<unsafe extern "system" fn(self_: *mut CefDownloadItemCallback)>,
+    pub resume: Option<unsafe extern "system" fn(self_: *mut CefDownloadItemCallback)>,
+}
+
+#[repr(C)]
+pub struct CefDownloadHandler {
+    pub base: CefBaseRefCounted,
+    pub can_download: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDownloadHandler,
+            browser: *mut CefBrowser,
+            url: *const CefStringUtf16,
+            request_method: *const CefStringUtf16,
+        ) -> c_int,
+    >,
+    pub on_before_download: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDownloadHandler,
+            browser: *mut CefBrowser,
+            download_item: *mut CefDownloadItem,
+            suggested_name: *const CefStringUtf16,
+            callback: *mut CefBeforeDownloadCallback,
+        ) -> c_int,
+    >,
+    pub on_download_updated: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDownloadHandler,
+            browser: *mut CefBrowser,
+            download_item: *mut CefDownloadItem,
+            callback: *mut CefDownloadItemCallback,
+        ),
+    >,
+}
+
+#[repr(C)]
 pub struct CefClient {
     pub base: CefBaseRefCounted,
     pub get_audio_handler: *const c_void,
@@ -495,9 +710,11 @@ pub struct CefClient {
     pub get_dialog_handler: *const c_void,
     pub get_display_handler:
         Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefDisplayHandler>,
-    pub get_download_handler: *const c_void,
+    pub get_download_handler:
+        Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefDownloadHandler>,
     pub get_drag_handler: *const c_void,
-    pub get_find_handler: *const c_void,
+    pub get_find_handler:
+        Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefFindHandler>,
     pub get_focus_handler: *const c_void,
     pub get_frame_handler: *const c_void,
     pub get_permission_handler: *const c_void,
@@ -531,6 +748,10 @@ pub type FnCefCreateBrowser = unsafe extern "C" fn(
     extra_info: *mut c_void,
     request_context: *mut c_void,
 ) -> c_int;
+pub type FnCefCreateRequestContext = unsafe extern "C" fn(
+    settings: *const CefRequestContextSettings,
+    handler: *mut c_void,
+) -> *mut c_void;
 #[allow(dead_code)]
 pub type FnCefDoMessageLoopWork = unsafe extern "C" fn();
 pub type FnCefShutdown = unsafe extern "C" fn();
@@ -603,6 +824,7 @@ pub struct LoadedCefApi {
     pub execute_process: Option<FnCefExecuteProcess>,
     pub initialize: Option<FnCefInitialize>,
     pub create_browser: Option<FnCefCreateBrowser>,
+    pub create_request_context: Option<FnCefCreateRequestContext>,
     #[allow(dead_code)]
     pub do_message_loop_work: Option<FnCefDoMessageLoopWork>,
     pub shutdown: Option<FnCefShutdown>,
@@ -688,6 +910,8 @@ impl LoadedCefApi {
                 .map(|p| std::mem::transmute::<*const c_void, FnCefInitialize>(p));
             let create_browser = resolve(b"cef_browser_host_create_browser\0")
                 .map(|p| std::mem::transmute::<*const c_void, FnCefCreateBrowser>(p));
+            let create_request_context = resolve(b"cef_request_context_create_context\0")
+                .map(|p| std::mem::transmute::<*const c_void, FnCefCreateRequestContext>(p));
             let do_message_loop_work = resolve(b"cef_do_message_loop_work\0")
                 .map(|p| std::mem::transmute::<*const c_void, FnCefDoMessageLoopWork>(p));
             let shutdown = resolve(b"cef_shutdown\0")
@@ -721,6 +945,7 @@ impl LoadedCefApi {
                 execute_process,
                 initialize,
                 create_browser,
+                create_request_context,
                 do_message_loop_work,
                 shutdown,
             })

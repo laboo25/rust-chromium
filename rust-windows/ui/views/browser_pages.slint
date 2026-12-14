@@ -6,16 +6,18 @@ import {
     DownloadItemData,
     SpeedDialItemData,
     CompactActionButton,
+    DownloadProgressBar,
     FilterPillButton,
     MenuRowButton,
     OmniboxInput,
+    SvgIconButton,
     ToggleSwitch,
     VectorIcon
 } from "../components/reusable.slint";
 
 export component BrowserSystemPages inherits Rectangle {
     in property <string> active-page: "kestrel://settings";
-    in property <string> app-version: "v0.1.0-alpha.25";
+    in property <string> app-version: "v0.1.0-alpha.29";
     in property <bool> show-home-button: true;
     in property <bool> developer-mode: false;
     in property <string> default-search-engine: "duckduckgo";
@@ -23,15 +25,22 @@ export component BrowserSystemPages inherits Rectangle {
     in property <bool> do-not-track: true;
     in property <bool> block-third-party-cookies: true;
     in-out property <string> startup-url: "kestrel://start";
+    in property <bool> restore-tabs-on-startup: true;
     in property <string> settings-status-banner: "";
+    in property <string> download-dir: "";
+    in property <bool> ask-where-to-save: false;
     in-out property <string> history-search-query: "";
     in-out property <[HistoryItemData]> history-items: [];
     in-out property <string> bookmarks-search-query: "";
     in-out property <[SpeedDialItemData]> bookmark-list-items: [];
+    in-out property <string> downloads-search-query: "";
+    in property <string> downloads-filter: "all";
+    in property <string> downloads-status-banner: "";
     in-out property <[DownloadItemData]> downloads: [];
 
     private property <string> new-bm-url: "";
     private property <string> new-bm-title: "";
+    private property <string> download-url-input: "";
 
     callback navigate-page(string);
     callback open-url(string);
@@ -43,6 +52,7 @@ export component BrowserSystemPages inherits Rectangle {
     callback toggle-do-not-track(bool);
     callback toggle-block-cookies(bool);
     callback save-startup-url(string);
+    callback toggle-restore-tabs(bool);
     callback clear-browsing-data();
     callback history-search-edited(string);
     callback remove-history-item(string);
@@ -50,6 +60,20 @@ export component BrowserSystemPages inherits Rectangle {
     callback bookmarks-search-edited(string);
     callback add-bookmark-manual(string, string);
     callback remove-bookmark(string);
+    callback downloads-search-edited(string);
+    callback downloads-filter-changed(string);
+    callback download-url-requested(string);
+    callback pause-download(string);
+    callback resume-download(string);
+    callback cancel-download(string);
+    callback retry-download(string);
+    callback open-download-file(string);
+    callback show-download-in-folder(string);
+    callback remove-download(string);
+    callback copy-download-url(string);
+    callback change-download-folder();
+    callback reset-download-folder();
+    callback toggle-ask-where-to-save(bool);
     callback open-downloads-folder();
     callback clear-downloads();
 
@@ -237,10 +261,33 @@ export component BrowserSystemPages inherits Rectangle {
                     if root.active-page == "kestrel://downloads" : HorizontalLayout {
                         spacing: 8px;
 
+                        Rectangle {
+                            width: 230px;
+                            height: 34px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 17px;
+                            background: Theme.bg-input;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                OmniboxInput {
+                                    horizontal-stretch: 1;
+                                    height: 32px;
+                                    text <=> root.downloads-search-query;
+                                    placeholder: "Search downloads...";
+                                    font-size: 12.5px;
+                                    edited(q) => { root.downloads-search-edited(q); }
+                                }
+                            }
+                        }
+
                         VerticalLayout {
                             alignment: center;
                             CompactActionButton {
-                                label: "Open Downloads Folder";
+                                label: "Open Folder";
                                 primary: true;
                                 clicked => { root.open-downloads-folder(); }
                             }
@@ -249,7 +296,7 @@ export component BrowserSystemPages inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             CompactActionButton {
-                                label: "Clear List";
+                                label: "Clear Finished";
                                 clicked => { root.clear-downloads(); }
                             }
                         }
@@ -451,6 +498,28 @@ export component BrowserSystemPages inherits Rectangle {
                                         clicked => { root.save-startup-url(root.startup-url); }
                                     }
                                 }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Continue where you left off";
+                                            color: Theme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: "Automatically restore your open tabs and Tab Islands on startup.";
+                                            color: Theme.text-secondary;
+                                            font-size: 11.5px;
+                                        }
+                                    }
+                                    ToggleSwitch {
+                                        checked: root.restore-tabs-on-startup;
+                                        toggled(v) => { root.toggle-restore-tabs(v); }
+                                    }
+                                }
                             }
                         }
 
@@ -540,6 +609,90 @@ export component BrowserSystemPages inherits Rectangle {
                                         label: "Clear Browsing Data";
                                         danger: true;
                                         clicked => { root.clear-browsing-data(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Downloads Preferences
+                        Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 14px;
+
+                                Text {
+                                    text: "Downloads";
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: space-between;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Download location";
+                                            color: Theme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: root.download-dir != "" ? root.download-dir : "Default Downloads folder";
+                                            color: Theme.text-secondary;
+                                            font-size: 11.5px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        CompactActionButton {
+                                            height: 30px;
+                                            label: "Change Folder";
+                                            primary: true;
+                                            clicked => { root.change-download-folder(); }
+                                        }
+                                        CompactActionButton {
+                                            height: 30px;
+                                            label: "Reset Default";
+                                            clicked => { root.reset-download-folder(); }
+                                        }
+                                        CompactActionButton {
+                                            height: 30px;
+                                            label: "Open";
+                                            clicked => { root.open-downloads-folder(); }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Ask where to save each file before downloading";
+                                            color: Theme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: "Show the Windows Save As dialog before starting browser downloads.";
+                                            color: Theme.text-secondary;
+                                            font-size: 11.5px;
+                                        }
+                                    }
+                                    ToggleSwitch {
+                                        checked: root.ask-where-to-save;
+                                        toggled(v) => { root.toggle-ask-where-to-save(v); }
                                     }
                                 }
                             }
@@ -815,7 +968,145 @@ export component BrowserSystemPages inherits Rectangle {
                     // DOWNLOADS PAGE
                     // ============================================================
                     if root.active-page == "kestrel://downloads" : VerticalLayout {
-                        spacing: 10px;
+                        spacing: 12px;
+
+                        if root.downloads-status-banner != "" : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.accent-subtle;
+                            border-width: 1px;
+                            border-color: Theme.accent-primary;
+
+                            HorizontalLayout {
+                                padding: 12px;
+                                Text {
+                                    text: root.downloads-status-banner;
+                                    color: Theme.text-primary;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                }
+                            }
+                        }
+
+                        // Quick URL Download + Folder Controls + Filters
+                        Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: 34px;
+                                        border-radius: Theme.radius-sm;
+                                        background: Theme.bg-input;
+                                        border-width: 1px;
+                                        border-color: Theme.border-hairline;
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            OmniboxInput {
+                                                horizontal-stretch: 1;
+                                                height: 32px;
+                                                text <=> root.download-url-input;
+                                                placeholder: "Paste direct file URL to download (https://...)";
+                                                font-size: 12.5px;
+                                                submitted(u) => {
+                                                    if (u != "") {
+                                                        root.download-url-requested(u);
+                                                        root.download-url-input = "";
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    CompactActionButton {
+                                        height: 34px;
+                                        label: "Download URL";
+                                        primary: true;
+                                        clicked => {
+                                            if (root.download-url-input != "") {
+                                                root.download-url-requested(root.download-url-input);
+                                                root.download-url-input = "";
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        FilterPillButton {
+                                            label: "All";
+                                            active: root.downloads-filter == "all";
+                                            clicked => { root.downloads-filter-changed("all"); }
+                                        }
+                                        FilterPillButton {
+                                            label: "Active";
+                                            active: root.downloads-filter == "active";
+                                            clicked => { root.downloads-filter-changed("active"); }
+                                        }
+                                        FilterPillButton {
+                                            label: "Completed";
+                                            active: root.downloads-filter == "completed";
+                                            clicked => { root.downloads-filter-changed("completed"); }
+                                        }
+                                        FilterPillButton {
+                                            label: "Interrupted";
+                                            active: root.downloads-filter == "interrupted";
+                                            clicked => { root.downloads-filter-changed("interrupted"); }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+
+                                        Text {
+                                            max-width: 280px;
+                                            text: "Save to: " + (root.download-dir != "" ? root.download-dir : "Downloads");
+                                            color: Theme.text-secondary;
+                                            font-size: 11.5px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+
+                                        CompactActionButton {
+                                            height: 28px;
+                                            label: "Change";
+                                            clicked => { root.change-download-folder(); }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: "Ask where to save";
+                                                color: Theme.text-secondary;
+                                                font-size: 11.5px;
+                                                vertical-alignment: center;
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                ToggleSwitch {
+                                                    checked: root.ask-where-to-save;
+                                                    toggled(v) => { root.toggle-ask-where-to-save(v); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         if root.downloads.length == 0 : Rectangle {
                             border-radius: Theme.radius-lg;
@@ -824,22 +1115,36 @@ export component BrowserSystemPages inherits Rectangle {
                             border-color: Theme.border-hairline;
 
                             VerticalLayout {
-                                padding: 36px;
-                                spacing: 8px;
+                                padding: 40px;
+                                spacing: 10px;
                                 alignment: center;
 
+                                HorizontalLayout {
+                                    alignment: center;
+                                    VectorIcon {
+                                        width: 36px;
+                                        height: 36px;
+                                        icon-size: 32px;
+                                        icon-commands: RemixIcons.file-download-line;
+                                        icon-color: Theme.text-muted;
+                                    }
+                                }
+
                                 Text {
-                                    text: "No downloads in this session.";
+                                    text: root.downloads-search-query != "" || root.downloads-filter != "all"
+                                        ? "No matching downloads found."
+                                        : "No downloads yet.";
                                     color: Theme.text-primary;
                                     font-size: 14px;
                                     font-weight: 600;
                                     horizontal-alignment: center;
                                 }
                                 Text {
-                                    text: "Use Open Downloads Folder above to browse files saved on your PC.";
+                                    text: "Files downloaded from websites or via the URL bar above will appear here with pause, resume, and folder controls.";
                                     color: Theme.text-secondary;
                                     font-size: 12px;
                                     horizontal-alignment: center;
+                                    wrap: word-wrap;
                                 }
                             }
                         }
@@ -848,7 +1153,7 @@ export component BrowserSystemPages inherits Rectangle {
                             border-radius: Theme.radius-md;
                             background: Theme.bg-card;
                             border-width: 1px;
-                            border-color: Theme.border-hairline;
+                            border-color: dl.is_active ? Theme.accent-primary : Theme.border-hairline;
 
                             HorizontalLayout {
                                 padding: 14px;
@@ -856,18 +1161,161 @@ export component BrowserSystemPages inherits Rectangle {
                                 alignment: space-between;
 
                                 VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 2px;
-                                    Text {
-                                        text: dl.filename;
-                                        color: Theme.text-primary;
-                                        font-size: 13.5px;
-                                        font-weight: 600;
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 38px;
+                                        height: 38px;
+                                        border-radius: Theme.radius-md;
+                                        background: dl.is_completed
+                                            ? (Theme.dark-mode ? #14532D : #DCFCE7)
+                                            : (dl.can_retry
+                                                ? (Theme.dark-mode ? #7F1D1D : #FEE2E2)
+                                                : Theme.accent-subtle);
+
+                                        VectorIcon {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            icon-size: 19px;
+                                            icon-commands: dl.is_completed
+                                                ? RemixIcons.checkbox-circle-line
+                                                : (dl.is_paused
+                                                    ? RemixIcons.pause-line
+                                                    : (dl.can_retry
+                                                        ? RemixIcons.error-warning-line
+                                                        : RemixIcons.file-download-line));
+                                            icon-color: dl.is_completed
+                                                ? Theme.status-success
+                                                : (dl.can_retry
+                                                    ? Theme.status-danger
+                                                    : (dl.is_paused ? Theme.status-warning : Theme.accent-primary));
+                                        }
                                     }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 4px;
+                                    alignment: center;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        Text {
+                                            text: dl.filename;
+                                            color: Theme.text-primary;
+                                            font-size: 13.5px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+
+                                        if dl.incognito : Rectangle {
+                                            height: 18px;
+                                            border-radius: 9px;
+                                            background: Theme.incognito-subtle;
+                                            border-width: 1px;
+                                            border-color: Theme.incognito-accent;
+
+                                            HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 6px;
+                                                Text {
+                                                    text: "Incognito";
+                                                    color: Theme.incognito-text;
+                                                    font-size: 10px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if dl.url != "" : Text {
+                                        text: dl.url;
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
+
+                                    if dl.is_active || dl.is_paused : DownloadProgressBar {
+                                        percent: dl.percent;
+                                        status: dl.status;
+                                    }
+
                                     Text {
-                                        text: dl.size_label + " · " + dl.status;
-                                        color: Theme.text-secondary;
+                                        text: (dl.size_label != "" ? dl.size_label : "0 B")
+                                            + (dl.speed_label != "" ? (" · " + dl.speed_label) : "")
+                                            + " · " + dl.status_label
+                                            + (dl.time_label != "" ? (" · " + dl.time_label) : "");
+                                        color: dl.can_retry
+                                            ? Theme.status-danger
+                                            : (dl.is_completed ? Theme.status-success : Theme.text-secondary);
                                         font-size: 11.5px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        if dl.is_active : CompactActionButton {
+                                            height: 28px;
+                                            label: "Pause";
+                                            clicked => { root.pause-download(dl.id); }
+                                        }
+
+                                        if dl.is_paused : CompactActionButton {
+                                            height: 28px;
+                                            label: "Resume";
+                                            primary: true;
+                                            clicked => { root.resume-download(dl.id); }
+                                        }
+
+                                        if dl.is_active || dl.is_paused : CompactActionButton {
+                                            height: 28px;
+                                            label: "Cancel";
+                                            danger: true;
+                                            clicked => { root.cancel-download(dl.id); }
+                                        }
+
+                                        if dl.is_completed && dl.file_exists : CompactActionButton {
+                                            height: 28px;
+                                            label: "Open File";
+                                            primary: true;
+                                            clicked => { root.open-download-file(dl.id); }
+                                        }
+
+                                        if dl.is_completed && dl.file_exists : SvgIconButton {
+                                            width: 28px;
+                                            height: 28px;
+                                            icon-size: 15px;
+                                            icon-commands: RemixIcons.folder-open-line;
+                                            clicked => { root.show-download-in-folder(dl.id); }
+                                        }
+
+                                        if dl.can_retry : CompactActionButton {
+                                            height: 28px;
+                                            label: "Retry";
+                                            primary: true;
+                                            clicked => { root.retry-download(dl.id); }
+                                        }
+
+                                        if dl.url != "" : SvgIconButton {
+                                            width: 28px;
+                                            height: 28px;
+                                            icon-size: 14px;
+                                            icon-commands: RemixIcons.file-copy-line;
+                                            clicked => { root.copy-download-url(dl.url); }
+                                        }
+
+                                        SvgIconButton {
+                                            width: 28px;
+                                            height: 28px;
+                                            icon-size: 14px;
+                                            icon-commands: RemixIcons.delete-bin-line;
+                                            clicked => { root.remove-download(dl.id); }
+                                        }
                                     }
                                 }
                             }

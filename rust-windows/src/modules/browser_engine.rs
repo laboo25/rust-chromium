@@ -8,11 +8,15 @@ use std::sync::{Mutex, OnceLock, RwLock};
 
 use crate::modules::cef_bindings::{
     cef_string_to_rust, consume_cef_userfree_string, extract_cef_string_list, CefApp,
-    CefBaseRefCounted, CefBrowser, CefBrowserSettings, CefClient, CefCommandLine,
-    CefContextMenuHandler, CefContextMenuParams, CefDisplayHandler, CefFrame, CefLifeSpanHandler,
-    CefLoadHandler, CefMainArgs, CefMenuModel, CefRect, CefRunContextMenuCallback, CefSettings,
-    CefStringUtf16, CefWindowInfo, LoadedCefApi, OwnedCefString,
+    CefBaseRefCounted, CefBeforeDownloadCallback, CefBrowser, CefBrowserSettings, CefClient,
+    CefCommandLine, CefContextMenuHandler, CefContextMenuParams, CefDisplayHandler,
+    CefDownloadHandler, CefDownloadItem, CefDownloadItemCallback, CefFindHandler, CefFrame,
+    CefLifeSpanHandler, CefLoadHandler, CefMainArgs, CefMenuModel, CefPoint, CefRect,
+    CefRequestContextSettings, CefRunContextMenuCallback, CefSettings, CefStringUtf16,
+    CefWindowInfo, LoadedCefApi, OwnedCefString,
 };
+use crate::modules::download_store::{unique_download_path, CefDownloadSnapshot};
+use crate::modules::extension_host::LiveExtensionScript;
 use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
 
 #[derive(Debug, Clone)]
@@ -23,6 +27,8 @@ pub struct ChromiumConfig {
     pub remote_debugging_port: u16,
     pub enable_extensions: bool,
     pub hardware_acceleration: bool,
+    pub is_incognito_window: bool,
+    pub cleanup_dir_on_shutdown: Option<PathBuf>,
 }
 
 impl Default for ChromiumConfig {
@@ -40,7 +46,42 @@ impl Default for ChromiumConfig {
             remote_debugging_port: 0,
             enable_extensions: true,
             hardware_acceleration: true,
+            is_incognito_window: false,
+            cleanup_dir_on_shutdown: None,
         }
+    }
+}
+
+impl ChromiumConfig {
+    pub fn for_cli(incognito: bool, new_window: bool) -> Self {
+        let mut cfg = Self::default();
+        if incognito {
+            let temp_root = std::env::temp_dir().join(format!(
+                "KestrelIncognito_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            ));
+            cfg.user_data_dir = temp_root.clone();
+            cfg.cache_path = temp_root.join("Session");
+            cfg.log_file = temp_root.join("cef_incognito.log");
+            cfg.is_incognito_window = true;
+            cfg.cleanup_dir_on_shutdown = Some(temp_root);
+        } else if new_window {
+            let base = dirs::data_local_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("KestrelBrowser");
+            let win_ud = base
+                .join("UserDataWindows")
+                .join(format!("Win_{}", std::process::id()));
+            cfg.user_data_dir = win_ud.clone();
+            cfg.cache_path = win_ud.join("Default");
+            cfg.log_file = win_ud.join("cef.log");
+            cfg.cleanup_dir_on_shutdown = Some(win_ud);
+        }
+        cfg
     }
 }
 
@@ -92,9 +133,19 @@ pub struct PageContextMenuEvent {
 struct CefRuntimeShared {
     tabs: HashMap<String, TabCefEntry>,
     browser_to_tab: HashMap<usize, String>,
+    incognito_tabs: HashSet<String>,
+    is_incognito_window: bool,
     pending_popup_urls: Vec<String>,
     pending_context_menus: Vec<PageContextMenuEvent>,
+    find_results: HashMap<String, (i32, i32)>,
+    download_dir: PathBuf,
+    ask_where_to_save: bool,
+    pending_downloads: HashMap<u32, CefDownloadSnapshot>,
+    download_callbacks: HashMap<u32, usize>,
     app_args: Vec<String>,
+    live_scripts: Vec<LiveExtensionScript>,
+    active_tab_url: String,
+    active_tab_title: String,
 }
 
 static CEF_SHARED: OnceLock<Mutex<CefRuntimeShared>> = OnceLock::new();
@@ -369,9 +420,15 @@ unsafe extern "system" fn lsh_on_after_created(
 }
 
 unsafe extern "system" fn lsh_do_close(
-    _self: *mut CefLifeSpanHandler,
+    self_: *mut CefLifeSpanHandler,
     browser: *mut CefBrowser,
 ) -> c_int {
+    if !self_.is_null() {
+        let this = &*(self_ as *const KestrelLifeSpanHandler);
+        if this.tab_id == "__devtools__" {
+            return 0;
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         if !browser.is_null() {
@@ -412,6 +469,7 @@ unsafe extern "system" fn lsh_on_before_close(
     let bptr = browser as usize;
     let removed_ptr = if let Ok(mut shared) = shared_state().lock() {
         if let Some(tab_id) = shared.browser_to_tab.remove(&bptr) {
+            shared.incognito_tabs.remove(&tab_id);
             shared.tabs.remove(&tab_id).map(|e| e.browser_ptr)
         } else {
             None
@@ -448,7 +506,7 @@ impl KestrelLoadHandler {
                 },
                 on_loading_state_change: Some(lh_on_loading_state_change),
                 on_load_start: std::ptr::null(),
-                on_load_end: std::ptr::null(),
+                on_load_end: Some(lh_on_load_end),
                 on_load_error: std::ptr::null(),
             },
             ref_count: AtomicUsize::new(1),
@@ -513,6 +571,235 @@ unsafe extern "system" fn lh_on_loading_state_change(
             }
         }
     }
+}
+
+unsafe extern "system" fn lh_on_load_end(
+    _self: *mut CefLoadHandler,
+    browser: *mut CefBrowser,
+    frame: *mut CefFrame,
+    _http_status_code: c_int,
+) {
+    if browser.is_null() || frame.is_null() {
+        return;
+    }
+    let is_main = (*frame).is_main.map(|f| f(frame) != 0).unwrap_or(false);
+    if !is_main {
+        return;
+    }
+    let frame_url = (*frame)
+        .get_url
+        .map(|f| consume_cef_userfree_string(f(frame)))
+        .unwrap_or_default();
+    if frame_url.is_empty() {
+        return;
+    }
+    let Some(exec_js) = (*frame).execute_java_script else {
+        return;
+    };
+
+    let bptr = browser as usize;
+    let (tab_id, scripts, active_url, active_title) = match shared_state().lock() {
+        Ok(s) => (
+            s.browser_to_tab.get(&bptr).cloned().unwrap_or_default(),
+            s.live_scripts.clone(),
+            s.active_tab_url.clone(),
+            s.active_tab_title.clone(),
+        ),
+        Err(_) => return,
+    };
+
+    if tab_id == "__ext_popup__" || frame_url.starts_with("file:///") {
+        let shim = build_chrome_api_shim(&active_url, &active_title);
+        let code_s = OwnedCefString::from_str(&shim);
+        let src_s = OwnedCefString::from_str("kestrel://extension-shim");
+        exec_js(frame, &code_s.raw, &src_s.raw, 0);
+        return;
+    }
+
+    if !frame_url.starts_with("http://") && !frame_url.starts_with("https://") {
+        return;
+    }
+
+    let matching: Vec<&LiveExtensionScript> = scripts
+        .iter()
+        .filter(|r| r.site_access != "On click" && rule_matches_url(r, &frame_url))
+        .collect();
+    if matching.is_empty() {
+        return;
+    }
+
+    let shim = build_chrome_api_shim(&frame_url, "");
+    let shim_s = OwnedCefString::from_str(&shim);
+    let shim_src = OwnedCefString::from_str("kestrel://extension-shim");
+    exec_js(frame, &shim_s.raw, &shim_src.raw, 0);
+
+    for rule in matching {
+        let payload = build_extension_inject_js(rule);
+        let code_s = OwnedCefString::from_str(&payload);
+        let src_url = format!("kestrel://extension/{}", rule.ext_id);
+        let src_s = OwnedCefString::from_str(&src_url);
+        exec_js(frame, &code_s.raw, &src_s.raw, 0);
+    }
+}
+
+fn glob_match_ascii(pattern: &str, text: &str) -> bool {
+    let p: Vec<u8> = pattern.bytes().collect();
+    let t: Vec<u8> = text.bytes().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn url_matches_pattern(url: &str, pattern: &str) -> bool {
+    let pat = pattern.trim();
+    if pat == "<all_urls>" || pat == "*://*/*" || pat == "*" {
+        return url.starts_with("http://") || url.starts_with("https://");
+    }
+    if let Some(rest) = pat.strip_prefix("*://") {
+        let http_pat = format!("http://{}", rest);
+        let https_pat = format!("https://{}", rest);
+        return glob_match_ascii(&http_pat, url) || glob_match_ascii(&https_pat, url);
+    }
+    glob_match_ascii(pat, url)
+}
+
+fn rule_matches_url(rule: &LiveExtensionScript, url: &str) -> bool {
+    let included = rule.matches.iter().any(|m| url_matches_pattern(url, m));
+    if !included {
+        return false;
+    }
+    !rule
+        .exclude_matches
+        .iter()
+        .any(|ex| url_matches_pattern(url, ex))
+}
+
+fn build_chrome_api_shim(active_url: &str, active_title: &str) -> String {
+    let url_json = serde_json::to_string(active_url).unwrap_or_else(|_| "\"\"".to_string());
+    let title_json = serde_json::to_string(active_title).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(function(){{
+  var c = window.chrome = window.chrome || {{}};
+  if (!c.runtime) {{
+    c.runtime = {{
+      id: 'kestrel-ext',
+      lastError: null,
+      getManifest: function(){{ return {{ manifest_version: 3, name: 'Kestrel Extension', version: '1.0' }}; }},
+      getURL: function(p){{ try{{ return new URL(String(p || '').replace(/^\/+/, ''), window.location.href).href; }}catch(e){{ return String(p || ''); }} }},
+      sendMessage: function(_m, cb){{ if (typeof cb === 'function') setTimeout(function(){{ cb(undefined); }}, 0); }},
+      onMessage: {{ addListener: function(){{}}, removeListener: function(){{}} }},
+      onInstalled: {{ addListener: function(){{}} }}
+    }};
+  }}
+  if (!c.storage) {{
+    var makeArea = function(prefix){{
+      return {{
+        get: function(keys, cb){{
+          var out = {{}};
+          try {{
+            if (keys == null) {{
+              for (var i = 0; i < localStorage.length; i++) {{
+                var k = localStorage.key(i);
+                if (k && k.indexOf(prefix) === 0) {{
+                  try {{ out[k.slice(prefix.length)] = JSON.parse(localStorage.getItem(k)); }} catch(_e){{}}
+                }}
+              }}
+            }} else if (typeof keys === 'string') {{
+              var raw = localStorage.getItem(prefix + keys);
+              if (raw != null) try {{ out[keys] = JSON.parse(raw); }} catch(_e){{}}
+            }} else if (Array.isArray(keys)) {{
+              keys.forEach(function(k){{
+                var raw = localStorage.getItem(prefix + k);
+                if (raw != null) try {{ out[k] = JSON.parse(raw); }} catch(_e){{}}
+              }});
+            }} else if (typeof keys === 'object') {{
+              Object.keys(keys).forEach(function(k){{
+                var raw = localStorage.getItem(prefix + k);
+                out[k] = raw != null ? (function(){{ try{{ return JSON.parse(raw); }}catch(_e){{ return keys[k]; }} }})() : keys[k];
+              }});
+            }}
+          }} catch(_e) {{}}
+          if (typeof cb === 'function') cb(out);
+          return Promise.resolve(out);
+        }},
+        set: function(items, cb){{
+          try {{
+            Object.keys(items || {{}}).forEach(function(k){{
+              localStorage.setItem(prefix + k, JSON.stringify(items[k]));
+            }});
+          }} catch(_e) {{}}
+          if (typeof cb === 'function') cb();
+          return Promise.resolve();
+        }},
+        remove: function(keys, cb){{
+          var arr = Array.isArray(keys) ? keys : [keys];
+          arr.forEach(function(k){{ try{{ localStorage.removeItem(prefix + k); }}catch(_e){{}} }});
+          if (typeof cb === 'function') cb();
+          return Promise.resolve();
+        }}
+      }};
+    }};
+    c.storage = {{
+      local: makeArea('kestrel_ext_local_'),
+      sync: makeArea('kestrel_ext_sync_'),
+      onChanged: {{ addListener: function(){{}}, removeListener: function(){{}} }}
+    }};
+  }}
+  if (!c.tabs) {{
+    var tabObj = {{ id: 1, index: 0, windowId: 1, active: true, highlighted: true, url: {url_json}, title: {title_json} }};
+    c.tabs = {{
+      query: function(_q, cb){{ if (typeof cb === 'function') cb([tabObj]); return Promise.resolve([tabObj]); }},
+      create: function(opts, cb){{ if (opts && opts.url) window.open(opts.url, '_blank'); if (typeof cb === 'function') cb(tabObj); return Promise.resolve(tabObj); }},
+      update: function(_id, opts, cb){{ if (opts && opts.url) window.open(opts.url, '_blank'); if (typeof cb === 'function') cb(tabObj); return Promise.resolve(tabObj); }}
+    }};
+  }}
+  if (!c.i18n) {{
+    c.i18n = {{ getMessage: function(k){{ return k || ''; }}, getUILanguage: function(){{ return navigator.language || 'en'; }} }};
+  }}
+}})();"#,
+        url_json = url_json,
+        title_json = title_json
+    )
+}
+
+fn build_extension_inject_js(rule: &LiveExtensionScript) -> String {
+    let mut out = String::new();
+    let ext_id_json = serde_json::to_string(&rule.ext_id).unwrap_or_else(|_| "\"ext\"".to_string());
+    if !rule.css_contents.is_empty() {
+        let combined_css = rule.css_contents.join("\n");
+        let css_json = serde_json::to_string(&combined_css).unwrap_or_else(|_| "\"\"".to_string());
+        out.push_str(&format!(
+            "(function(){{try{{var id={};document.querySelectorAll('style[data-kestrel-ext=\"'+id+'\"]').forEach(function(n){{n.remove();}});var s=document.createElement('style');s.setAttribute('data-kestrel-ext',id);s.textContent={};(document.head||document.documentElement).appendChild(s);}}catch(e){{}}}})();\n",
+            ext_id_json, css_json
+        ));
+    }
+    for js in &rule.js_contents {
+        out.push_str("(function(){try{\n");
+        out.push_str(js);
+        out.push_str("\n}catch(e){console.warn('[Kestrel Ext]', e);}})();\n");
+    }
+    out
 }
 
 #[repr(C)]
@@ -829,6 +1116,408 @@ unsafe extern "system" fn cmh_run_context_menu(
 }
 
 #[repr(C)]
+struct KestrelFindHandler {
+    raw: CefFindHandler,
+    ref_count: AtomicUsize,
+}
+
+impl KestrelFindHandler {
+    fn new_raw() -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefFindHandler {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefFindHandler>(),
+                    add_ref: Some(fh_add_ref),
+                    release: Some(fh_release),
+                    has_one_ref: Some(fh_has_one_ref),
+                    has_at_least_one_ref: Some(fh_has_at_least_one_ref),
+                },
+                on_find_result: Some(fh_on_find_result),
+            },
+            ref_count: AtomicUsize::new(1),
+        }))
+    }
+}
+
+unsafe extern "system" fn fh_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelFindHandler);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn fh_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelFindHandler;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn fh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelFindHandler);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn fh_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelFindHandler);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn fh_on_find_result(
+    _self: *mut CefFindHandler,
+    browser: *mut CefBrowser,
+    _identifier: c_int,
+    count: c_int,
+    _selection_rect: *const CefRect,
+    active_match_ordinal: c_int,
+    _final_update: c_int,
+) {
+    if browser.is_null() {
+        return;
+    }
+    let bptr = browser as usize;
+    if let Ok(mut shared) = shared_state().lock() {
+        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            shared
+                .find_results
+                .insert(tab_id, (count.max(0), active_match_ordinal.max(0)));
+        }
+    }
+}
+
+#[repr(C)]
+struct KestrelDownloadHandler {
+    raw: CefDownloadHandler,
+    ref_count: AtomicUsize,
+}
+
+impl KestrelDownloadHandler {
+    fn new_raw() -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefDownloadHandler {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefDownloadHandler>(),
+                    add_ref: Some(dlh_add_ref),
+                    release: Some(dlh_release),
+                    has_one_ref: Some(dlh_has_one_ref),
+                    has_at_least_one_ref: Some(dlh_has_at_least_one_ref),
+                },
+                can_download: Some(dlh_can_download),
+                on_before_download: Some(dlh_on_before_download),
+                on_download_updated: Some(dlh_on_download_updated),
+            },
+            ref_count: AtomicUsize::new(1),
+        }))
+    }
+}
+
+unsafe extern "system" fn dlh_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelDownloadHandler);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn dlh_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelDownloadHandler;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn dlh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelDownloadHandler);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn dlh_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelDownloadHandler);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn dlh_can_download(
+    _self: *mut CefDownloadHandler,
+    _browser: *mut CefBrowser,
+    _url: *const CefStringUtf16,
+    _request_method: *const CefStringUtf16,
+) -> c_int {
+    1
+}
+
+unsafe extern "system" fn dlh_on_before_download(
+    _self: *mut CefDownloadHandler,
+    browser: *mut CefBrowser,
+    download_item: *mut CefDownloadItem,
+    suggested_name: *const CefStringUtf16,
+    callback: *mut CefBeforeDownloadCallback,
+) -> c_int {
+    if callback.is_null() {
+        return 0;
+    }
+    let suggested = cef_string_to_rust(suggested_name);
+    let (cef_id, url, original_url, mime_type, total_bytes, received_bytes, percent, speed_bps) =
+        if !download_item.is_null() {
+            (
+                (*download_item).get_id.map(|f| f(download_item)).unwrap_or(0),
+                (*download_item)
+                    .get_url
+                    .map(|f| consume_cef_userfree_string(f(download_item)))
+                    .unwrap_or_default(),
+                (*download_item)
+                    .get_original_url
+                    .map(|f| consume_cef_userfree_string(f(download_item)))
+                    .unwrap_or_default(),
+                (*download_item)
+                    .get_mime_type
+                    .map(|f| consume_cef_userfree_string(f(download_item)))
+                    .unwrap_or_default(),
+                (*download_item)
+                    .get_total_bytes
+                    .map(|f| f(download_item))
+                    .unwrap_or(-1),
+                (*download_item)
+                    .get_received_bytes
+                    .map(|f| f(download_item))
+                    .unwrap_or(0),
+                (*download_item)
+                    .get_percent_complete
+                    .map(|f| f(download_item))
+                    .unwrap_or(-1),
+                (*download_item)
+                    .get_current_speed
+                    .map(|f| f(download_item))
+                    .unwrap_or(0),
+            )
+        } else {
+            (0, String::new(), String::new(), String::new(), -1, 0, -1, 0)
+        };
+
+    let bptr = browser as usize;
+    let (dl_dir, ask_where, is_incognito) = match shared_state().lock() {
+        Ok(s) => {
+            let dir = if s.download_dir.as_os_str().is_empty() {
+                dirs::download_dir()
+                    .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+                    .unwrap_or_else(|| PathBuf::from("."))
+            } else {
+                s.download_dir.clone()
+            };
+            let tab_incog = s
+                .browser_to_tab
+                .get(&bptr)
+                .map(|tid| s.incognito_tabs.contains(tid))
+                .unwrap_or(false);
+            (dir, s.ask_where_to_save, s.is_incognito_window || tab_incog)
+        }
+        Err(_) => (
+            dirs::download_dir()
+                .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+                .unwrap_or_else(|| PathBuf::from(".")),
+            false,
+            false,
+        ),
+    };
+
+    let target_path = unique_download_path(&dl_dir, &suggested);
+    let target_str = target_path.to_string_lossy().to_string();
+
+    if cef_id != 0 {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.pending_downloads.insert(
+                cef_id,
+                CefDownloadSnapshot {
+                    cef_id,
+                    url,
+                    original_url,
+                    suggested_name: suggested.clone(),
+                    full_path: target_str.clone(),
+                    mime_type,
+                    total_bytes,
+                    received_bytes,
+                    percent,
+                    speed_bps,
+                    is_in_progress: true,
+                    is_complete: false,
+                    is_canceled: false,
+                    is_interrupted: false,
+                    interrupt_reason: 0,
+                    is_incognito,
+                },
+            );
+        }
+    }
+
+    if let Some(cont_fn) = (*callback).cont {
+        let path_s = OwnedCefString::from_str(&target_str);
+        cont_fn(callback, &path_s.raw, if ask_where { 1 } else { 0 });
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn dlh_on_download_updated(
+    _self: *mut CefDownloadHandler,
+    browser: *mut CefBrowser,
+    download_item: *mut CefDownloadItem,
+    callback: *mut CefDownloadItemCallback,
+) {
+    if download_item.is_null() {
+        return;
+    }
+    let valid = (*download_item)
+        .is_valid
+        .map(|f| f(download_item) != 0)
+        .unwrap_or(true);
+    if !valid {
+        return;
+    }
+
+    let cef_id = (*download_item).get_id.map(|f| f(download_item)).unwrap_or(0);
+    if cef_id == 0 {
+        return;
+    }
+    let is_in_progress = (*download_item)
+        .is_in_progress
+        .map(|f| f(download_item) != 0)
+        .unwrap_or(false);
+    let is_complete = (*download_item)
+        .is_complete
+        .map(|f| f(download_item) != 0)
+        .unwrap_or(false);
+    let is_canceled = (*download_item)
+        .is_canceled
+        .map(|f| f(download_item) != 0)
+        .unwrap_or(false);
+    let is_interrupted = (*download_item)
+        .is_interrupted
+        .map(|f| f(download_item) != 0)
+        .unwrap_or(false);
+    let interrupt_reason = (*download_item)
+        .get_interrupt_reason
+        .map(|f| f(download_item))
+        .unwrap_or(0);
+    let speed_bps = (*download_item)
+        .get_current_speed
+        .map(|f| f(download_item))
+        .unwrap_or(0);
+    let percent = (*download_item)
+        .get_percent_complete
+        .map(|f| f(download_item))
+        .unwrap_or(-1);
+    let total_bytes = (*download_item)
+        .get_total_bytes
+        .map(|f| f(download_item))
+        .unwrap_or(-1);
+    let received_bytes = (*download_item)
+        .get_received_bytes
+        .map(|f| f(download_item))
+        .unwrap_or(0);
+    let full_path = (*download_item)
+        .get_full_path
+        .map(|f| consume_cef_userfree_string(f(download_item)))
+        .unwrap_or_default();
+    let url = (*download_item)
+        .get_url
+        .map(|f| consume_cef_userfree_string(f(download_item)))
+        .unwrap_or_default();
+    let original_url = (*download_item)
+        .get_original_url
+        .map(|f| consume_cef_userfree_string(f(download_item)))
+        .unwrap_or_default();
+    let suggested_name = (*download_item)
+        .get_suggested_file_name
+        .map(|f| consume_cef_userfree_string(f(download_item)))
+        .unwrap_or_default();
+    let mime_type = (*download_item)
+        .get_mime_type
+        .map(|f| consume_cef_userfree_string(f(download_item)))
+        .unwrap_or_default();
+
+    let bptr = browser as usize;
+    let is_finished = is_complete || is_canceled || is_interrupted;
+    let mut old_cb_to_release: Option<usize> = None;
+
+    if let Ok(mut shared) = shared_state().lock() {
+        let tab_incog = shared
+            .browser_to_tab
+            .get(&bptr)
+            .map(|tid| shared.incognito_tabs.contains(tid))
+            .unwrap_or(false);
+        let is_incognito = shared.is_incognito_window || tab_incog;
+
+        if !is_finished && !callback.is_null() {
+            let new_ptr = callback as usize;
+            let prev = shared.download_callbacks.get(&cef_id).copied();
+            if prev != Some(new_ptr) {
+                if let Some(add_ref) = (*callback).base.add_ref {
+                    add_ref(&mut (*callback).base);
+                }
+                old_cb_to_release = shared.download_callbacks.insert(cef_id, new_ptr);
+            }
+        } else if is_finished {
+            old_cb_to_release = shared.download_callbacks.remove(&cef_id);
+        }
+
+        shared.pending_downloads.insert(
+            cef_id,
+            CefDownloadSnapshot {
+                cef_id,
+                url,
+                original_url,
+                suggested_name,
+                full_path,
+                mime_type,
+                total_bytes,
+                received_bytes,
+                percent,
+                speed_bps,
+                is_in_progress,
+                is_complete,
+                is_canceled,
+                is_interrupted,
+                interrupt_reason,
+                is_incognito,
+            },
+        );
+    }
+
+    if let Some(old_ptr) = old_cb_to_release {
+        let cb = old_ptr as *mut CefDownloadItemCallback;
+        if !cb.is_null() {
+            if let Some(rel) = (*cb).base.release {
+                rel(&mut (*cb).base);
+            }
+        }
+    }
+}
+
+#[repr(C)]
 struct KestrelClient {
     raw: CefClient,
     ref_count: AtomicUsize,
@@ -836,6 +1525,8 @@ struct KestrelClient {
     display: *mut KestrelDisplayHandler,
     load: *mut KestrelLoadHandler,
     context_menu: *mut KestrelContextMenuHandler,
+    download_handler: *mut KestrelDownloadHandler,
+    find_handler: *mut KestrelFindHandler,
 }
 
 impl KestrelClient {
@@ -844,6 +1535,8 @@ impl KestrelClient {
         let display = KestrelDisplayHandler::new_raw();
         let load = KestrelLoadHandler::new_raw();
         let context_menu = KestrelContextMenuHandler::new_raw();
+        let download_handler = KestrelDownloadHandler::new_raw();
+        let find_handler = KestrelFindHandler::new_raw();
         let boxed = Box::new(Self {
             raw: CefClient {
                 base: CefBaseRefCounted {
@@ -858,9 +1551,9 @@ impl KestrelClient {
                 get_context_menu_handler: Some(client_get_context_menu_handler),
                 get_dialog_handler: std::ptr::null(),
                 get_display_handler: Some(client_get_display_handler),
-                get_download_handler: std::ptr::null(),
+                get_download_handler: Some(client_get_download_handler),
                 get_drag_handler: std::ptr::null(),
-                get_find_handler: std::ptr::null(),
+                get_find_handler: Some(client_get_find_handler),
                 get_focus_handler: std::ptr::null(),
                 get_frame_handler: std::ptr::null(),
                 get_permission_handler: std::ptr::null(),
@@ -878,6 +1571,8 @@ impl KestrelClient {
             display,
             load,
             context_menu,
+            download_handler,
+            find_handler,
         });
         Box::into_raw(boxed) as *mut CefClient
     }
@@ -911,6 +1606,12 @@ unsafe extern "system" fn client_release(base: *mut CefBaseRefCounted) -> c_int 
         if !boxed.context_menu.is_null() {
             cmh_release(&mut (*boxed.context_menu).raw.base);
         }
+        if !boxed.download_handler.is_null() {
+            dlh_release(&mut (*boxed.download_handler).raw.base);
+        }
+        if !boxed.find_handler.is_null() {
+            fh_release(&mut (*boxed.find_handler).raw.base);
+        }
         return 1;
     }
     0
@@ -932,6 +1633,19 @@ unsafe extern "system" fn client_has_at_least_one_ref(base: *mut CefBaseRefCount
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
+unsafe extern "system" fn client_get_download_handler(
+    self_: *mut CefClient,
+) -> *mut CefDownloadHandler {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelClient);
+    if !this.download_handler.is_null() {
+        dlh_add_ref(&mut (*this.download_handler).raw.base);
+    }
+    this.download_handler as *mut CefDownloadHandler
+}
+
 unsafe extern "system" fn client_get_context_menu_handler(
     self_: *mut CefClient,
 ) -> *mut CefContextMenuHandler {
@@ -943,6 +1657,17 @@ unsafe extern "system" fn client_get_context_menu_handler(
         cmh_add_ref(&mut (*this.context_menu).raw.base);
     }
     this.context_menu as *mut CefContextMenuHandler
+}
+
+unsafe extern "system" fn client_get_find_handler(self_: *mut CefClient) -> *mut CefFindHandler {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelClient);
+    if !this.find_handler.is_null() {
+        fh_add_ref(&mut (*this.find_handler).raw.base);
+    }
+    this.find_handler as *mut CefFindHandler
 }
 
 unsafe extern "system" fn client_get_life_span_handler(
@@ -1168,6 +1893,8 @@ pub struct ViewportLayout {
     pub split_visible: bool,
     pub split_rect: (i32, i32, i32, i32),
     pub popup_cutout: Option<(i32, i32, i32, i32)>,
+    pub ext_popup_visible: bool,
+    pub ext_popup_rect: (i32, i32, i32, i32),
 }
 
 // ============================================================================
@@ -1189,6 +1916,7 @@ pub struct BrowserEngineModule {
     last_hwnd_layouts: Mutex<HashMap<isize, HwndLayoutState>>,
     pending_tabs: Mutex<HashSet<String>>,
     app_ptr: Mutex<usize>,
+    incognito_ctx_ptr: Mutex<usize>,
 }
 
 impl BrowserEngineModule {
@@ -1206,6 +1934,7 @@ impl BrowserEngineModule {
             last_hwnd_layouts: Mutex::new(HashMap::new()),
             pending_tabs: Mutex::new(HashSet::new()),
             app_ptr: Mutex::new(0),
+            incognito_ctx_ptr: Mutex::new(0),
         }
     }
 
@@ -1251,6 +1980,114 @@ impl BrowserEngineModule {
         }
     }
 
+    pub fn set_live_scripts(&self, scripts: Vec<LiveExtensionScript>) {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.live_scripts = scripts;
+        }
+    }
+
+    pub fn set_active_tab_snapshot(&self, url: &str, title: &str) {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.active_tab_url = url.to_string();
+            shared.active_tab_title = title.to_string();
+        }
+    }
+
+    pub fn apply_extension_now(&self, tab_id: &str, ext_id: &str, current_url: &str) {
+        if !current_url.starts_with("http://") && !current_url.starts_with("https://") {
+            return;
+        }
+        let (bptr_opt, rules) = match shared_state().lock() {
+            Ok(s) => (
+                s.tabs.get(tab_id).map(|e| e.browser_ptr),
+                s.live_scripts
+                    .iter()
+                    .filter(|r| r.ext_id == ext_id && rule_matches_url(r, current_url))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
+            Err(_) => return,
+        };
+        let Some(ptr) = bptr_opt else {
+            return;
+        };
+        if rules.is_empty() {
+            return;
+        }
+        let browser = ptr as *mut CefBrowser;
+        if browser.is_null() {
+            return;
+        }
+        unsafe {
+            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+            if !valid {
+                return;
+            }
+            if let Some(get_frame) = (*browser).get_main_frame {
+                let frame = get_frame(browser);
+                if !frame.is_null() {
+                    if let Some(exec_js) = (*frame).execute_java_script {
+                        let shim = build_chrome_api_shim(current_url, "");
+                        let shim_s = OwnedCefString::from_str(&shim);
+                        let shim_src = OwnedCefString::from_str("kestrel://extension-shim");
+                        exec_js(frame, &shim_s.raw, &shim_src.raw, 0);
+                        for rule in &rules {
+                            let code = build_extension_inject_js(rule);
+                            let code_s = OwnedCefString::from_str(&code);
+                            let src = OwnedCefString::from_str(&format!("kestrel://extension/{}", ext_id));
+                            exec_js(frame, &code_s.raw, &src.raw, 0);
+                        }
+                    }
+                    if let Some(rel) = (*frame).base.release {
+                        rel(&mut (*frame).base);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn remove_extension_effects_from_all_tabs(&self, ext_id: &str) {
+        let ptrs: Vec<usize> = match shared_state().lock() {
+            Ok(s) => s
+                .tabs
+                .iter()
+                .filter(|(tid, _)| tid.as_str() != "__ext_popup__")
+                .map(|(_, e)| e.browser_ptr)
+                .collect(),
+            Err(_) => return,
+        };
+        let ext_id_json = serde_json::to_string(ext_id).unwrap_or_else(|_| "\"\"".to_string());
+        let cleanup_js = format!(
+            "(function(){{try{{document.querySelectorAll('style[data-kestrel-ext=\"'+{}+'\"]').forEach(function(n){{n.remove();}});}}catch(e){{}}}})();",
+            ext_id_json
+        );
+        for ptr in ptrs {
+            let browser = ptr as *mut CefBrowser;
+            if browser.is_null() {
+                continue;
+            }
+            unsafe {
+                let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+                if !valid {
+                    continue;
+                }
+                if let Some(get_frame) = (*browser).get_main_frame {
+                    let frame = get_frame(browser);
+                    if !frame.is_null() {
+                        if let Some(exec_js) = (*frame).execute_java_script {
+                            let code_s = OwnedCefString::from_str(&cleanup_js);
+                            let src_s = OwnedCefString::from_str("kestrel://extension-cleanup");
+                            exec_js(frame, &code_s.raw, &src_s.raw, 0);
+                        }
+                        if let Some(rel) = (*frame).base.release {
+                            rel(&mut (*frame).base);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn is_cef_ready(&self) -> bool {
         self.cef_initialized.read().map(|v| *v).unwrap_or(false)
     }
@@ -1286,6 +2123,7 @@ impl BrowserEngineModule {
         }
         if let Ok(mut shared) = shared_state().lock() {
             shared.app_args = args.clone();
+            shared.is_incognito_window = self.config.is_incognito_window;
         }
 
         if let Ok(mut guard) = self.cef_api.lock() {
@@ -1439,6 +2277,319 @@ impl BrowserEngineModule {
             .lock()
             .map(|mut s| s.pending_context_menus.drain(..).collect())
             .unwrap_or_default()
+    }
+
+    pub fn drain_find_results(&self) -> HashMap<String, (i32, i32)> {
+        shared_state()
+            .lock()
+            .map(|mut s| std::mem::take(&mut s.find_results))
+            .unwrap_or_default()
+    }
+
+    pub fn set_download_preferences(&self, dir: PathBuf, ask_where_to_save: bool) {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.download_dir = dir;
+            shared.ask_where_to_save = ask_where_to_save;
+        }
+    }
+
+    pub fn drain_download_events(&self) -> Vec<CefDownloadSnapshot> {
+        shared_state()
+            .lock()
+            .map(|mut s| s.pending_downloads.drain().map(|(_, v)| v).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn start_download(&self, tab_id: &str, url: &str) -> bool {
+        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+            return false;
+        };
+        unsafe {
+            if let Some(get_host) = (*browser).get_host {
+                let host = get_host(browser);
+                if !host.is_null() {
+                    let ok = if let Some(start_fn) = (*host).start_download {
+                        let url_s = OwnedCefString::from_str(url);
+                        start_fn(host, &url_s.raw);
+                        true
+                    } else {
+                        false
+                    };
+                    if let Some(rel) = (*host).base.release {
+                        rel(&mut (*host).base);
+                    }
+                    return ok;
+                }
+            }
+        }
+        false
+    }
+
+    fn take_download_callback_ref(&self, cef_id: u32) -> Option<*mut CefDownloadItemCallback> {
+        let shared = shared_state().lock().ok()?;
+        let ptr = *shared.download_callbacks.get(&cef_id)?;
+        let cb = ptr as *mut CefDownloadItemCallback;
+        if cb.is_null() {
+            return None;
+        }
+        unsafe {
+            if let Some(add_ref) = (*cb).base.add_ref {
+                add_ref(&mut (*cb).base);
+            }
+        }
+        Some(cb)
+    }
+
+    pub fn pause_download(&self, cef_id: u32) -> bool {
+        let Some(cb) = self.take_download_callback_ref(cef_id) else {
+            return false;
+        };
+        unsafe {
+            let ok = if let Some(pause_fn) = (*cb).pause {
+                pause_fn(cb);
+                true
+            } else {
+                false
+            };
+            if let Some(rel) = (*cb).base.release {
+                rel(&mut (*cb).base);
+            }
+            ok
+        }
+    }
+
+    pub fn resume_download(&self, cef_id: u32) -> bool {
+        let Some(cb) = self.take_download_callback_ref(cef_id) else {
+            return false;
+        };
+        unsafe {
+            let ok = if let Some(resume_fn) = (*cb).resume {
+                resume_fn(cb);
+                true
+            } else {
+                false
+            };
+            if let Some(rel) = (*cb).base.release {
+                rel(&mut (*cb).base);
+            }
+            ok
+        }
+    }
+
+    pub fn cancel_download(&self, cef_id: u32) -> bool {
+        let Some(cb) = self.take_download_callback_ref(cef_id) else {
+            return false;
+        };
+        unsafe {
+            let ok = if let Some(cancel_fn) = (*cb).cancel {
+                cancel_fn(cb);
+                true
+            } else {
+                false
+            };
+            if let Some(rel) = (*cb).base.release {
+                rel(&mut (*cb).base);
+            }
+            ok
+        }
+    }
+
+    fn get_tab_browser_ptr(&self, tab_id: &str) -> Option<*mut CefBrowser> {
+        let bptr = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr))?;
+        let browser = bptr as *mut CefBrowser;
+        if browser.is_null() {
+            return None;
+        }
+        unsafe {
+            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+            if valid {
+                Some(browser)
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn find_in_tab(
+        &self,
+        tab_id: &str,
+        search_text: &str,
+        forward: bool,
+        match_case: bool,
+        find_next: bool,
+    ) -> bool {
+        if search_text.is_empty() {
+            self.stop_finding(tab_id, true);
+            return false;
+        }
+        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+            return false;
+        };
+        unsafe {
+            if let Some(get_host) = (*browser).get_host {
+                let host = get_host(browser);
+                if !host.is_null() {
+                    if let Some(find_fn) = (*host).find {
+                        let query_s = OwnedCefString::from_str(search_text);
+                        find_fn(
+                            host,
+                            &query_s.raw,
+                            if forward { 1 } else { 0 },
+                            if match_case { 1 } else { 0 },
+                            if find_next { 1 } else { 0 },
+                        );
+                    }
+                    if let Some(rel) = (*host).base.release {
+                        rel(&mut (*host).base);
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn stop_finding(&self, tab_id: &str, clear_selection: bool) {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.find_results.remove(tab_id);
+        }
+        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+            return;
+        };
+        unsafe {
+            if let Some(get_host) = (*browser).get_host {
+                let host = get_host(browser);
+                if !host.is_null() {
+                    if let Some(stop_fn) = (*host).stop_finding {
+                        stop_fn(host, if clear_selection { 1 } else { 0 });
+                    }
+                    if let Some(rel) = (*host).base.release {
+                        rel(&mut (*host).base);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn zoom_tab(&self, tab_id: &str, command: i32) -> bool {
+        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+            return false;
+        };
+        unsafe {
+            if let Some(get_host) = (*browser).get_host {
+                let host = get_host(browser);
+                if !host.is_null() {
+                    if command == 1 {
+                        if let Some(set_z) = (*host).set_zoom_level {
+                            set_z(host, 0.0);
+                        } else if let Some(zoom_fn) = (*host).zoom {
+                            zoom_fn(host, command);
+                        }
+                    } else if let Some(zoom_fn) = (*host).zoom {
+                        zoom_fn(host, command);
+                    }
+                    if let Some(rel) = (*host).base.release {
+                        rel(&mut (*host).base);
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn set_tab_audio_muted(&self, tab_id: &str, muted: bool) -> bool {
+        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+            return false;
+        };
+        unsafe {
+            if let Some(get_host) = (*browser).get_host {
+                let host = get_host(browser);
+                if !host.is_null() {
+                    if let Some(mute_fn) = (*host).set_audio_muted {
+                        mute_fn(host, if muted { 1 } else { 0 });
+                    }
+                    if let Some(rel) = (*host).base.release {
+                        rel(&mut (*host).base);
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn print_tab(&self, tab_id: &str) -> bool {
+        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+            return false;
+        };
+        unsafe {
+            if let Some(get_host) = (*browser).get_host {
+                let host = get_host(browser);
+                if !host.is_null() {
+                    if let Some(print_fn) = (*host).print {
+                        print_fn(host);
+                        if let Some(rel) = (*host).base.release {
+                            rel(&mut (*host).base);
+                        }
+                        return true;
+                    }
+                    if let Some(rel) = (*host).base.release {
+                        rel(&mut (*host).base);
+                    }
+                }
+            }
+        }
+        self.exec_frame_edit_cmd(tab_id, "print")
+    }
+
+    pub fn open_devtools(&self, tab_id: &str) -> bool {
+        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+            return false;
+        };
+        unsafe {
+            if let Some(get_host) = (*browser).get_host {
+                let host = get_host(browser);
+                if !host.is_null() {
+                    let already_open = (*host)
+                        .has_dev_tools
+                        .map(|f| f(host) != 0)
+                        .unwrap_or(false);
+                    if already_open {
+                        if let Some(close_dt) = (*host).close_dev_tools {
+                            close_dt(host);
+                        }
+                    } else if let Some(show_dt) = (*host).show_dev_tools {
+                        const WS_OVERLAPPEDWINDOW_VISIBLE: u32 =
+                            0x00CF_0000 | 0x1000_0000 | 0x0200_0000;
+                        const CEF_RUNTIME_STYLE_ALLOY: i32 = 2;
+                        let title_str = OwnedCefString::from_str("Kestrel DevTools");
+                        let mut win_info = CefWindowInfo::default();
+                        win_info.style = WS_OVERLAPPEDWINDOW_VISIBLE;
+                        win_info.window_name = title_str.raw;
+                        win_info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
+                        win_info.bounds = CefRect {
+                            x: 110,
+                            y: 90,
+                            width: 980,
+                            height: 680,
+                        };
+                        let browser_settings = CefBrowserSettings::default();
+                        let dt_client = KestrelClient::new_raw("__devtools__".to_string());
+                        let pt = CefPoint { x: 0, y: 0 };
+                        show_dt(host, &win_info, dt_client, &browser_settings, &pt);
+                    }
+                    if let Some(rel) = (*host).base.release {
+                        rel(&mut (*host).base);
+                    }
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn exec_frame_edit_cmd(&self, tab_id: &str, cmd: &str) -> bool {
@@ -1703,6 +2854,30 @@ impl BrowserEngineModule {
         }
     }
 
+    fn ensure_incognito_request_context(&self) -> *mut c_void {
+        if let Ok(guard) = self.incognito_ctx_ptr.lock() {
+            if *guard != 0 {
+                return *guard as *mut c_void;
+            }
+        }
+        let create_ctx = self
+            .cef_api
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().and_then(|api| api.create_request_context));
+        let Some(create_fn) = create_ctx else {
+            return std::ptr::null_mut();
+        };
+        let settings = CefRequestContextSettings::default();
+        let ctx_ptr = unsafe { create_fn(&settings, std::ptr::null_mut()) };
+        if !ctx_ptr.is_null() {
+            if let Ok(mut guard) = self.incognito_ctx_ptr.lock() {
+                *guard = ctx_ptr as usize;
+            }
+        }
+        ctx_ptr
+    }
+
     pub fn mount_tab_in_hwnd(
         &self,
         tab_id: &str,
@@ -1712,6 +2887,30 @@ impl BrowserEngineModule {
         y_px: i32,
         width_px: i32,
         height_px: i32,
+    ) {
+        self.mount_tab_in_hwnd_with_options(
+            tab_id,
+            hwnd,
+            url,
+            x_px,
+            y_px,
+            width_px,
+            height_px,
+            self.config.is_incognito_window,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mount_tab_in_hwnd_with_options(
+        &self,
+        tab_id: &str,
+        hwnd: isize,
+        url: &str,
+        x_px: i32,
+        y_px: i32,
+        width_px: i32,
+        height_px: i32,
+        incognito: bool,
     ) {
         if let Ok(mut guard) = self.parent_hwnd.write() {
             *guard = Some(hwnd);
@@ -1731,6 +2930,20 @@ impl BrowserEngineModule {
         if let Ok(mut pending) = self.pending_tabs.lock() {
             pending.insert(tab_id.to_string());
         }
+
+        let use_incognito = incognito || self.config.is_incognito_window;
+        if let Ok(mut shared) = shared_state().lock() {
+            if use_incognito {
+                shared.incognito_tabs.insert(tab_id.to_string());
+            } else {
+                shared.incognito_tabs.remove(tab_id);
+            }
+        }
+        let req_ctx = if use_incognito {
+            self.ensure_incognito_request_context()
+        } else {
+            std::ptr::null_mut()
+        };
 
         let create_fn = self
             .cef_api
@@ -1767,7 +2980,7 @@ impl BrowserEngineModule {
                     &url_str.raw,
                     &browser_settings,
                     std::ptr::null_mut(),
-                    std::ptr::null_mut(),
+                    req_ctx,
                 )
             };
             if created == 0 {
@@ -1797,7 +3010,10 @@ impl BrowserEngineModule {
         let bptr = shared_state()
             .lock()
             .ok()
-            .and_then(|mut s| s.tabs.remove(tab_id).map(|e| e.browser_ptr));
+            .and_then(|mut s| {
+                s.incognito_tabs.remove(tab_id);
+                s.tabs.remove(tab_id).map(|e| e.browser_ptr)
+            });
         if let Some(ptr) = bptr {
             if let Ok(mut s) = shared_state().lock() {
                 s.browser_to_tab.remove(&ptr);
@@ -1868,8 +3084,18 @@ impl BrowserEngineModule {
             }
             let (mx, my, mw, mh) = layout.main_rect;
             let (sx, sy, sw, sh) = layout.split_rect;
+            let (epx, epy, epw, eph) = layout.ext_popup_rect;
             for (tid, child_hwnd) in map.iter() {
-                let desired = if tid == "__split_pane__" {
+                let desired = if tid == "__ext_popup__" {
+                    HwndLayoutState {
+                        visible: layout.ext_popup_visible,
+                        x: epx,
+                        y: epy,
+                        w: epw.max(200),
+                        h: eph.max(160),
+                        cutout: None,
+                    }
+                } else if tid == "__split_pane__" {
                     HwndLayoutState {
                         visible: layout.split_visible,
                         x: sx,
@@ -1965,6 +3191,31 @@ impl BrowserModule for BrowserEngineModule {
         for tid in tab_ids {
             self.close_tab_browser(&tid);
         }
+        let leftover_cbs: Vec<usize> = shared_state()
+            .lock()
+            .map(|mut s| s.download_callbacks.drain().map(|(_, p)| p).collect())
+            .unwrap_or_default();
+        for ptr in leftover_cbs {
+            let cb = ptr as *mut CefDownloadItemCallback;
+            if !cb.is_null() {
+                unsafe {
+                    if let Some(rel) = (*cb).base.release {
+                        rel(&mut (*cb).base);
+                    }
+                }
+            }
+        }
+        if let Ok(mut cp) = self.incognito_ctx_ptr.lock() {
+            let ptr = *cp as *mut CefBaseRefCounted;
+            *cp = 0;
+            if !ptr.is_null() {
+                unsafe {
+                    if let Some(rel) = (*ptr).release {
+                        rel(ptr);
+                    }
+                }
+            }
+        }
         if self.is_cef_ready() {
             if let Ok(guard) = self.cef_api.lock() {
                 if let Some(api) = guard.as_ref() {
@@ -1982,6 +3233,9 @@ impl BrowserModule for BrowserEngineModule {
                     app_release(&mut (*ptr).raw.base);
                 }
             }
+        }
+        if let Some(ref cleanup_dir) = self.config.cleanup_dir_on_shutdown {
+            let _ = std::fs::remove_dir_all(cleanup_dir);
         }
         if let Ok(mut st) = self.status.write() {
             *st = EngineStatus::Shutdown;

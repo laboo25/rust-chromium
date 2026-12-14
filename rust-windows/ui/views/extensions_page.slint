@@ -35,6 +35,9 @@ export component ExtensionsAndStorePage inherits Rectangle {
     callback reload-extensions();
     callback open-extensions-folder();
     callback toggle-extension(string, bool);
+    callback toggle-pin-extension(string);
+    callback open-extension-popup(string);
+    callback open-extension-options(string);
     callback uninstall-extension(string);
     callback toggle-ext-incognito(string, bool);
     callback toggle-ext-file-urls(string, bool);
@@ -447,7 +450,16 @@ export component ExtensionsAndStorePage inherits Rectangle {
                                             border-radius: Theme.radius-md;
                                             background: ext.enabled ? Theme.accent-subtle : Theme.bg-chrome;
 
-                                            VectorIcon {
+                                            if ext.has_icon : Image {
+                                                source: ext.icon;
+                                                width: 28px;
+                                                height: 28px;
+                                                x: 7px;
+                                                y: 7px;
+                                                image-fit: contain;
+                                            }
+
+                                            if !ext.has_icon : VectorIcon {
                                                 x: 11px;
                                                 y: 11px;
                                                 icon-commands: RemixIcons.puzzle-fill;
@@ -503,6 +515,26 @@ export component ExtensionsAndStorePage inherits Rectangle {
 
                                     HorizontalLayout {
                                         spacing: 8px;
+
+                                        if ext.enabled && ext.has_popup : CompactActionButton {
+                                            height: 28px;
+                                            label: "Open Popup";
+                                            primary: true;
+                                            clicked => { root.open-extension-popup(ext.id); }
+                                        }
+
+                                        if ext.enabled && ext.has_options : CompactActionButton {
+                                            height: 28px;
+                                            label: "Options";
+                                            clicked => { root.open-extension-options(ext.id); }
+                                        }
+
+                                        CompactActionButton {
+                                            height: 28px;
+                                            label: ext.pinned ? "Pinned" : "Pin to toolbar";
+                                            active: ext.pinned;
+                                            clicked => { root.toggle-pin-extension(ext.id); }
+                                        }
 
                                         CompactActionButton {
                                             height: 28px;
@@ -896,6 +928,13 @@ export component ExtensionsAndStorePage inherits Rectangle {
 
                                     if pkg.installed : HorizontalLayout {
                                         spacing: 8px;
+
+                                        CompactActionButton {
+                                            height: 30px;
+                                            label: "Use";
+                                            primary: true;
+                                            clicked => { root.open-extension-popup(pkg.id); }
+                                        }
 
                                         VerticalLayout {
                                             alignment: center;

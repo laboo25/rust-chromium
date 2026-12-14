@@ -12,7 +12,7 @@ import {
 } from "../components/reusable.slint";
 
 export component StartPage inherits Rectangle {
-    in-out property <string> app-version: "v0.1.0-alpha.25";
+    in-out property <string> app-version: "v0.1.0-alpha.29";
     in-out property <string> active-profile-name: "Default";
     in-out property <int> active-extension-count: 0;
     in-out property <string> search-query: "";
@@ -23,6 +23,7 @@ export component StartPage inherits Rectangle {
     in-out property <int> speed-dials-count: 0;
     in-out property <[SpeedDialItemData]> bookmark-dials: [];
 
+    in property <bool> is-incognito: false;
     in property <string> background-preset: "default";
     in property <bool> has-background-image: false;
     in property <image> background-image;
@@ -157,6 +158,57 @@ export component StartPage inherits Rectangle {
                             CompactActionButton {
                                 label: Theme.dark-mode ? "Light" : "Dark";
                                 clicked => { root.toggle-theme-requested(); }
+                            }
+                        }
+                    }
+
+                    // Incognito Private Browsing Banner
+                    if root.is-incognito : Rectangle {
+                        border-radius: Theme.radius-lg;
+                        background: Theme.incognito-subtle;
+                        border-width: 1px;
+                        border-color: Theme.incognito-accent;
+
+                        HorizontalLayout {
+                            padding: 14px;
+                            spacing: 12px;
+                            alignment: start;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 34px;
+                                    height: 34px;
+                                    border-radius: 17px;
+                                    background: Theme.incognito-accent;
+
+                                    VectorIcon {
+                                        x: 7px;
+                                        y: 7px;
+                                        icon-commands: RemixIcons.spy-fill;
+                                        icon-color: #FFFFFF;
+                                        icon-size: 18px;
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+
+                                Text {
+                                    text: "You've gone Incognito";
+                                    color: Theme.incognito-text;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                }
+
+                                Text {
+                                    text: "Pages opened in this Incognito tab aren't saved to Kestrel history or session snapshots, and cookies stay isolated in memory.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
                     }

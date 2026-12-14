@@ -2,7 +2,7 @@ name: Build and Release Kestrel Browser (Windows Alpha)
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "master"]
     paths:
       - "rust-windows/**"
       - ".github/workflows/release-rust-windows.yml"
@@ -118,6 +118,7 @@ jobs:
       - name: Package Portable Release Archive
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $outDir = "dist/${{ steps.meta.outputs.artifact }}"
           if (Test-Path $outDir) { Remove-Item $outDir -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
@@ -135,13 +136,20 @@ jobs:
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
           if (Get-Command 7z -ErrorAction SilentlyContinue) {
             7z a -tzip $zipPath ".\$outDir\*" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z failed to package $zipPath (exit code $LASTEXITCODE)" }
           } else {
             Compress-Archive -Path "$outDir/*" -DestinationPath $zipPath -Force
           }
+          if (-not (Test-Path $zipPath)) {
+            throw "Expected release archive not found: $zipPath"
+          }
+          Write-Host "Packaged release archive: $zipPath ($([math]::Round((Get-Item $zipPath).Length / 1MB, 2)) MB)"
 
       - name: Automatic GitHub Release on Build Success
         if: success()
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: v${{ steps.meta.outputs.version }}
           name: Kestrel Browser v${{ steps.meta.outputs.version }} (Windows x64)
@@ -152,5 +160,6 @@ jobs:
             - Browser Engine: Chromium / CEF (Manifest V2/V3 Extension Support)
             - Artifact: `${{ steps.meta.outputs.artifact }}.zip`
           prerelease: true
+          fail_on_unmatched_files: true
           files: |
             rust-windows/${{ steps.meta.outputs.artifact }}.zip

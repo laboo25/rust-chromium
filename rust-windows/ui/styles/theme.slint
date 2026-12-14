@@ -21,6 +21,10 @@ export global Theme {
     out property <color> accent-hover: #1D4ED8;
     out property <color> accent-subtle: dark-mode ? #1E3A8A : #DBEAFE;
 
+    out property <color> incognito-accent: #8B5CF6;
+    out property <color> incognito-subtle: dark-mode ? #2E1065 : #EDE9FE;
+    out property <color> incognito-text: dark-mode ? #DDD6FE : #5B21B6;
+
     out property <color> status-success: #16A34A;
     out property <color> status-warning: #D97706;
     out property <color> status-danger: #DC2626;
@@ -36,4 +40,35 @@ export global Theme {
     out property <length> spacing-sm: 8px;
     out property <length> spacing-md: 12px;
     out property <length> spacing-lg: 16px;
+
+    public pure function island-accent(c: string) -> color {
+        return c == "purple" ? #8B5CF6 :
+               c == "green"  ? #16A34A :
+               c == "amber"  ? #D97706 :
+               c == "rose"   ? #E11D48 :
+               c == "teal"   ? #0D9488 :
+               c == "slate"  ? #64748B :
+                               #2563EB;
+    }
+
+    public pure function island-tint(c: string) -> color {
+        return dark-mode ? (
+               c == "purple" ? #8B5CF633 :
+               c == "green"  ? #16A34A33 :
+               c == "amber"  ? #D9770633 :
+               c == "rose"   ? #E11D4833 :
+               c == "teal"   ? #0D948833 :
+               c == "slate"  ? #64748B33 :
+                               #2563EB33
+        ) : (
+               c == "purple" ? #8B5CF620 :
+               c == "green"  ? #16A34A20 :
+               c == "amber"  ? #D9770620 :
+               c == "rose"   ? #E11D4820 :
+               c == "teal"   ? #0D948820 :
+               c == "slate"  ? #64748B20 :
+                               #2563EB20
+        );
+    }
 }
+
