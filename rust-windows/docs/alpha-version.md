@@ -1,4 +1,4 @@
-# Kestrel Browser — Alpha Version Roadmap (`v0.1.0-alpha.31`)
+# Kestrel Browser — Alpha Version Roadmap (`v0.1.0-alpha.32`)
 
 Main Desktop Project: `rust-windows/` (Rust + Slint UI + Chromium Embedded Framework / CEF).
 React Simulator: `src/` (Interactive preview & architecture simulator only).
@@ -9,7 +9,7 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 - Central `ModuleRegistry` (`rust-windows/src/registry/mod.rs`) with dependency ordering and lifecycle hooks (`on_init`, `on_shutdown`).
 - Decoupled `CommandBusModule` for browser actions (`NewTab`, `Navigate`, `ToggleBookmark`, `TriggerExtensionAction`).
 - Persistent local stores: `BookmarkStoreModule`, `HistoryStoreModule` (`history.json`), `SettingsStoreModule` (`settings.json`), `DownloadStoreModule` (`downloads.json`, excluding incognito downloads), and `session.json` open/closed tab session snapshots under `%LOCALAPPDATA%\KestrelBrowser\`.
-- Version single source of truth via `rust-windows/VERSION` (`0.1.0-alpha.31`) injected at compile time via `build.rs`.
+- Version single source of truth via `rust-windows/VERSION` (`0.1.0-alpha.32`) injected at compile time via `build.rs`.
 
 ### Phase 2: Slint Global Styling, Tab Islands, Context Menus, System Pages & Window Chrome
 - Global design tokens in `rust-windows/ui/styles/theme.slint` (Light & Dark modes persisted via `SettingsStoreModule`, compact `38px` top & nav bars, `15px` capsule radii, and 7 Tab Island accent/tint color themes).
@@ -29,7 +29,7 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
   - `kestrel://start` — Redesigned customizable New Tab with built-in background themes (`default`, `aurora`, `sunset`, `forest`, `midnight`, `paper`), native Windows Explorer wallpaper image picker (`GetOpenFileNameW`), custom Link Shortcuts editor (add/remove/restore up to 12 shortcuts), Quick Search, Saved Bookmarks & Theme switch.
   - `kestrel://extensions` (`edge://extensions`) — Edge/Chrome-style Extensions Manager with Developer mode, native Windows Explorer `Load unpacked` picker, `.crx`/`.zip` archive installer, **Open Popup**, **Options**, **Pin to toolbar**, Reload/Open folder, search filter, Details panel (InPrivate, file URLs, site access), toggle & Remove.
   - `kestrel://store` — Chromium & Kestrel Extension Store with live **Chrome Web Store** & **Edge Add-ons** URL/ID `.crx` downloader, local `.crx`/`.zip` package importer, one-click **Add to Kestrel** button when browsing Chrome Web Store tabs, featured Web Store & offline MV3 catalog, category filters, and search.
-  - `kestrel://downloads` (`Ctrl+J`) & Toolbar Downloads Popover (`alpha.31`) — Live download progress bar (`DownloadProgressBar`), transfer speed & ETA, Pause/Resume/Cancel, Retry failed/canceled downloads, Open File (`ShellExecuteW`), Show in Folder (`explorer /select`), Copy URL, Download from URL input (via CEF or `ureq` streaming HTTP fallback on `kestrel://` pages), search & status filters (`All`, `Active`, `Completed`, `Interrupted`), active toolbar download badge, and Downloads location picker + "Ask where to save each file" settings in both `kestrel://downloads` and `kestrel://settings`.
+  - `kestrel://downloads` (`Ctrl+J`) & Toolbar Downloads Popover (`alpha.32`) — Live download progress bar (`DownloadProgressBar`), transfer speed & ETA, Pause/Resume/Cancel, Retry failed/canceled downloads, Open File (`ShellExecuteW`), Show in Folder (`explorer /select`), Copy URL, Download from URL input (via CEF or `ureq` streaming HTTP fallback on `kestrel://` pages), search & status filters (`All`, `Active`, `Completed`, `Interrupted`), active toolbar download badge, and Downloads location picker + "Ask where to save each file" settings in both `kestrel://downloads` and `kestrel://settings`.
   - `kestrel://settings` ("Continue where you left off" session restore toggle & Downloads folder/prompt settings included), `kestrel://history` (`Ctrl+H`), `kestrel://bookmarks` (`Ctrl+Shift+O`).
 - Chrome-like Extension Toolbar & Popup Experience:
   - Pinned extension icons (`pinned_extensions` in `settings.json`) sit directly beside the puzzle button, auto-pinning newly installed extensions and showing a Chrome-style **Added to Kestrel** confirmation card.
@@ -50,9 +50,9 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 
 ### Phase 5: Automated Windows Build & GitHub Release Pipeline
 - Free GitHub Actions workflow (`.github/workflows/release-rust-windows.yml`) targeting `windows-latest`.
-- Version-tagged portable build artifact (`kestrel-browser-windows-x64-v0.1.0-alpha.31.zip`) automatically published to GitHub Releases upon successful build.
+- Version-tagged portable build artifact (`kestrel-browser-windows-x64-v0.1.0-alpha.32.zip`) automatically published to GitHub Releases upon successful build.
 
 ---
 
 ## Transition Gate to Beta (`beta-version.md`)
-All 5 Alpha phases above are implemented in `v0.1.0-alpha.31`. Once you verify the Windows release build runs cleanly on live sites, update `rust-windows/VERSION` to `0.2.0-beta.1` and proceed to **`rust-windows/docs/beta-version.md`** to begin Beta hardening (multi-pane split Chromium viewports, automatic extension updates & hot-reload, hardware-accelerated WebGPU, and signed MSI/NSIS installer).
+All 5 Alpha phases above are implemented in `v0.1.0-alpha.32`. Once you verify the Windows release build runs cleanly on live sites, update `rust-windows/VERSION` to `0.2.0-beta.1` and proceed to **`rust-windows/docs/beta-version.md`** to begin Beta hardening (multi-pane split Chromium viewports, automatic extension updates & hot-reload, hardware-accelerated WebGPU, and signed MSI/NSIS installer).

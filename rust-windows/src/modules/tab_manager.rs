@@ -356,7 +356,8 @@ impl TabManagerModule {
                     .iter()
                     .rposition(|t| t.group_id.as_deref() == Some(gid))
                 {
-                    list.insert((last_pos + 1).min(list.len()), tab.clone());
+                    let insert_idx = (last_pos + 1).min(list.len());
+                    list.insert(insert_idx, tab.clone());
                 } else {
                     list.push(tab.clone());
                 }
@@ -1244,7 +1245,8 @@ impl TabManagerModule {
             start + 1
         };
         for (offset, tab) in block.into_iter().enumerate() {
-            list.insert((insert_at + offset).min(list.len()), tab);
+            let idx = (insert_at + offset).min(list.len());
+            list.insert(idx, tab);
         }
         normalize_island_layout(&mut list, &mut groups);
         true
