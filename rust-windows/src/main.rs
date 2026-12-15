@@ -1254,15 +1254,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         let resizable_applied = Rc::new(Cell::new(false));
-        app.window().on_winit_window_event(move |w, event| {
-            if !resizable_applied.get() {
-                w.set_resizable(true);
+        app.window().on_winit_window_event(move |win, event| {
+            if !resizable_applied.get()
+                && win.with_winit_window(|w| w.set_resizable(true)).is_some()
+            {
                 resizable_applied.set(true);
             }
             match event {
                 winit::event::WindowEvent::Resized(new_size) => {
                     if let Some(ui) = c.ui() {
-                        let actual_max = w.is_maximized();
+                        let actual_max = win
+                            .with_winit_window(|w| w.is_maximized())
+                            .unwrap_or_else(|| win.is_maximized());
                         if ui.get_is_maximized() != actual_max {
                             ui.set_is_maximized(actual_max);
                         }
@@ -1276,17 +1279,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 winit::event::WindowEvent::ScaleFactorChanged { .. } => {
                     if let Some(ui) = c.ui() {
-                        let sz = w.inner_size();
-                        let actual_max = w.is_maximized();
+                        let sz = win
+                            .with_winit_window(|w| {
+                                let s = w.inner_size();
+                                (s.width as i32, s.height as i32)
+                            })
+                            .unwrap_or_else(|| {
+                                let s = win.size();
+                                (s.width as i32, s.height as i32)
+                            });
+                        let actual_max = win
+                            .with_winit_window(|w| w.is_maximized())
+                            .unwrap_or_else(|| win.is_maximized());
                         if ui.get_is_maximized() != actual_max {
                             ui.set_is_maximized(actual_max);
                         }
-                        sync_cef_viewport_for_active_tab_with_size(
-                            &ui,
-                            &c.tm,
-                            &c.eng,
-                            Some((sz.width as i32, sz.height as i32)),
-                        );
+                        sync_cef_viewport_for_active_tab_with_size(&ui, &c.tm, &c.eng, Some(sz));
                     }
                 }
                 _ => {}
