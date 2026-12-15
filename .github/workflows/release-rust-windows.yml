@@ -116,50 +116,115 @@ jobs:
           cargo build --release
 
       - name: Package Portable Release Archive
+        id: package
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $outDir = "dist/${{ steps.meta.outputs.artifact }}"
+          $artifact = "${{ steps.meta.outputs.artifact }}"
+          $rootDir = (Get-Location).Path
+          $outDir = Join-Path $rootDir (Join-Path "dist" $artifact)
+          $zipPath = Join-Path $rootDir "$artifact.zip"
+
+          if (-not (Test-Path (Join-Path $rootDir "target\release\kestrel-browser.exe"))) {
+            throw "Built executable not found at target\release\kestrel-browser.exe"
+          }
+
           if (Test-Path $outDir) { Remove-Item $outDir -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-          Copy-Item "target/release/kestrel-browser.exe" "$outDir/" -Force
-          Copy-Item "VERSION" "$outDir/" -Force
-          Copy-Item "extensions" "$outDir/extensions" -Recurse -Force
-          Copy-Item "docs/alpha-version.md" "$outDir/" -Force
-          if (Test-Path "cef_dist/Release") {
-            Copy-Item "cef_dist/Release/*" "$outDir/" -Recurse -Force
+
+          Copy-Item (Join-Path $rootDir "target\release\kestrel-browser.exe") $outDir -Force
+          Copy-Item (Join-Path $rootDir "VERSION") $outDir -Force
+          if (Test-Path (Join-Path $rootDir "extensions")) {
+            Copy-Item (Join-Path $rootDir "extensions") (Join-Path $outDir "extensions") -Recurse -Force
           }
-          if (Test-Path "cef_dist/Resources") {
-            Copy-Item "cef_dist/Resources/*" "$outDir/" -Recurse -Force
+          if (Test-Path (Join-Path $rootDir "docs\alpha-version.md")) {
+            Copy-Item (Join-Path $rootDir "docs\alpha-version.md") $outDir -Force
           }
-          $zipPath = "${{ steps.meta.outputs.artifact }}.zip"
+          if (Test-Path (Join-Path $rootDir "cef_dist\Release")) {
+            Copy-Item (Join-Path $rootDir "cef_dist\Release\*") $outDir -Recurse -Force
+          }
+          if (Test-Path (Join-Path $rootDir "cef_dist\Resources")) {
+            Copy-Item (Join-Path $rootDir "cef_dist\Resources\*") $outDir -Recurse -Force
+          }
+
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
           if (Get-Command 7z -ErrorAction SilentlyContinue) {
-            7z a -tzip $zipPath ".\$outDir\*" | Out-Null
+            7z a -tzip "$zipPath" "$outDir\*" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "7z failed to package $zipPath (exit code $LASTEXITCODE)" }
           } else {
-            Compress-Archive -Path "$outDir/*" -DestinationPath $zipPath -Force
+            Compress-Archive -Path "$outDir\*" -DestinationPath $zipPath -Force
           }
+
           if (-not (Test-Path $zipPath)) {
             throw "Expected release archive not found: $zipPath"
           }
-          Write-Host "Packaged release archive: $zipPath ($([math]::Round((Get-Item $zipPath).Length / 1MB, 2)) MB)"
+          $zipSize = (Get-Item $zipPath).Length
+          if ($zipSize -le 0) {
+            throw "Release archive is empty (0 bytes): $zipPath"
+          }
+          Write-Host "Packaged release archive: $zipPath ($([math]::Round($zipSize / 1MB, 2)) MB)"
+
+      - name: Upload Workflow Artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.artifact }}
+          path: rust-windows/${{ steps.meta.outputs.artifact }}.zip
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Automatic GitHub Release on Build Success
         if: success()
-        uses: softprops/action-gh-release@v2
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: v${{ steps.meta.outputs.version }}
-          name: Kestrel Browser v${{ steps.meta.outputs.version }} (Windows x64)
-          body: |
-            Automated Windows build for Kestrel Browser (`rust-windows/`).
-            - Version: `v${{ steps.meta.outputs.version }}`
-            - UI Engine: Slint 1.9 (Free & Open Source)
-            - Browser Engine: Chromium / CEF (Manifest V2/V3 Extension Support)
-            - Artifact: `${{ steps.meta.outputs.artifact }}.zip`
-          prerelease: true
-          fail_on_unmatched_files: true
-          files: |
-            rust-windows/${{ steps.meta.outputs.artifact }}.zip
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ steps.meta.outputs.version }}"
+          $artifact = "${{ steps.meta.outputs.artifact }}"
+          $tag = "v$version"
+          $title = "Kestrel Browser v$version (Windows x64)"
+          $zipFile = "$artifact.zip"
+
+          if (-not (Test-Path $zipFile)) {
+            throw "Release archive missing before GitHub Release upload: $zipFile"
+          }
+
+          $notesFile = Join-Path $env:RUNNER_TEMP "kestrel-release-notes.md"
+          @(
+            'Automated Windows build for Kestrel Browser (`rust-windows/`).'
+            "- Version: ``$tag``"
+            '- UI Engine: Slint 1.9 (Free & Open Source)'
+            '- Browser Engine: Chromium / CEF (Manifest V2/V3 Extension Support)'
+            "- Artifact: ``$zipFile``"
+          ) | Set-Content -Path $notesFile -Encoding UTF8
+
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          gh release view "$tag" *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevPref
+          $global:LASTEXITCODE = 0
+
+          if ($releaseExists) {
+            Write-Host "Updating existing GitHub Release $tag..."
+            gh release edit "$tag" --prerelease --title "$title" --notes-file "$notesFile"
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed (exit code $LASTEXITCODE)" }
+            gh release upload "$tag" "$zipFile" --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed (exit code $LASTEXITCODE)" }
+          } else {
+            Write-Host "Creating new GitHub Release $tag..."
+            gh release create "$tag" "$zipFile" --prerelease --title "$title" --notes-file "$notesFile" --target "$env:GITHUB_SHA"
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit code $LASTEXITCODE)" }
+          }
+
+          Remove-Item $notesFile -Force -ErrorAction SilentlyContinue
+
+          $assetsJson = gh release view "$tag" --json assets
+          if ($LASTEXITCODE -ne 0) { throw "Failed to verify GitHub Release $tag after upload" }
+          $assets = ($assetsJson | ConvertFrom-Json).assets
+          $uploaded = $assets | Where-Object { $_.name -eq $zipFile -and $_.size -gt 0 } | Select-Object -First 1
+          if (-not $uploaded) {
+            throw "Verification failed: $zipFile was not attached to GitHub Release $tag!"
+          }
+          Write-Host "Verified GitHub Release $tag asset: $($uploaded.name) ($([math]::Round($uploaded.size / 1MB, 2)) MB)"

@@ -55,7 +55,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.29";
+    in-out property <string> app-version: "v0.1.0-alpha.30";
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
     in-out property <bool> active-tab-muted: false;
@@ -1137,13 +1137,20 @@ export component AppWindow inherits Window {
             }
 
             // 2b. DOCKED FIND IN PAGE BAR (38px height, cleanly shifts Chromium viewport down)
-            if root.find-bar-open : Rectangle {
-                height: 38px;
+            Rectangle {
+                visible: root.find-bar-open;
+                min-height: 0px;
+                height: root.find-bar-open ? 38px : 0px;
+                clip: true;
                 background: Theme.bg-surface;
-                border-width: 1px;
+                border-width: root.find-bar-open ? 1px : 0px;
                 border-color: Theme.border-hairline;
 
                 HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 38px;
                     padding-left: 12px;
                     padding-right: 12px;
                     padding-top: 4px;
