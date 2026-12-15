@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-browser"
-version = "0.1.0-alpha.30"
+version = "0.1.0-alpha.31"
 edition = "2021"
 authors = ["Kestrel Browser Contributors"]
 description = "Chromium-based desktop browser for Windows built with Rust, Slint UI, and Chromium Embedded Framework (CEF) with extension support."

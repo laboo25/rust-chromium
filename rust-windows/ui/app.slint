@@ -55,7 +55,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.30";
+    in-out property <string> app-version: "v0.1.0-alpha.31";
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
     in-out property <bool> active-tab-muted: false;
@@ -1139,7 +1139,6 @@ export component AppWindow inherits Window {
             // 2b. DOCKED FIND IN PAGE BAR (38px height, cleanly shifts Chromium viewport down)
             Rectangle {
                 visible: root.find-bar-open;
-                min-height: 0px;
                 height: root.find-bar-open ? 38px : 0px;
                 clip: true;
                 background: Theme.bg-surface;
