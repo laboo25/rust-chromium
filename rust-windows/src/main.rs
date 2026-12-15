@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ModelRc, SharedString, VecModel};
 
 use modules::bookmark_store::BookmarkStoreModule;
@@ -180,33 +180,78 @@ fn resolve_win32_hwnd(window: &slint::Window) -> Option<isize> {
     None
 }
 
-fn compute_viewport_layout_rects(ui: &AppWindow) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
-    let size = ui.window().size();
+#[cfg(target_os = "windows")]
+fn monitor_work_area_for_hwnd(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    unsafe {
+        let hmon = MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_null() {
+            return None;
+        }
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut info) != 0 {
+            let r = info.rcWork;
+            Some((
+                r.left,
+                r.top,
+                (r.right - r.left).max(680),
+                (r.bottom - r.top).max(460),
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn monitor_work_area_for_hwnd(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
+fn compute_viewport_layout_rects_for_size(
+    ui: &AppWindow,
+    win_w: i32,
+    win_h: i32,
+) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
     let scale = ui.window().scale_factor().max(1.0);
-    let win_w = size.width as i32;
-    let win_h = size.height as i32;
     let header_logical = 76.0 + if ui.get_find_bar_open() { 38.0 } else { 0.0 };
     let top_offset = (header_logical * scale).round() as i32;
-    let content_h = (win_h - top_offset).max(160);
+    let border_logical = if ui.get_is_maximized() || ui.get_is_fullscreen() {
+        0.0
+    } else {
+        5.0
+    };
+    let border_px = (border_logical * scale).round() as i32;
+    let inner_w = (win_w - border_px * 2).max(200);
+    let content_h = (win_h - top_offset - border_px).max(160);
 
     if ui.get_split_tabs_enabled() {
         let divider_px = (2.0 * scale).round() as i32;
-        let primary_w = ((win_w - divider_px) / 2).max(200);
-        let split_x = primary_w + divider_px;
-        let split_w = (win_w - split_x).max(200);
+        let primary_w = ((inner_w - divider_px) / 2).max(180);
+        let split_x = border_px + primary_w + divider_px;
+        let split_w = (win_w - border_px - split_x).max(180);
         let split_bar_h = (38.0 * scale).round() as i32;
         let split_y = top_offset + split_bar_h;
-        let split_h = (win_h - split_y).max(160);
+        let split_h = (win_h - split_y - border_px).max(160);
         (
-            (0, top_offset, primary_w, content_h),
+            (border_px, top_offset, primary_w, content_h),
             (split_x, split_y, split_w, split_h),
         )
     } else {
         (
-            (0, top_offset, win_w.max(200), content_h),
-            (0, top_offset, 200, 160),
+            (border_px, top_offset, inner_w, content_h),
+            (border_px, top_offset, 200, 160),
         )
     }
+}
+
+fn compute_viewport_layout_rects(ui: &AppWindow) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+    let size = ui.window().size();
+    compute_viewport_layout_rects_for_size(ui, size.width as i32, size.height as i32)
 }
 
 fn compute_popup_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
@@ -242,10 +287,11 @@ fn compute_ext_popup_rect(ui: &AppWindow) -> (bool, (i32, i32, i32, i32)) {
     }
 }
 
-fn sync_cef_viewport_for_active_tab(
+fn sync_cef_viewport_for_active_tab_with_size(
     ui: &AppWindow,
     tm: &TabManagerModule,
     eng: &BrowserEngineModule,
+    override_size: Option<(i32, i32)>,
 ) {
     if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
         if let Some(active) = tm.active_tab() {
@@ -255,7 +301,10 @@ fn sync_cef_viewport_for_active_tab(
             let split_visible = ui.get_split_tabs_enabled()
                 && !split_url.trim().is_empty()
                 && !split_url.starts_with("kestrel://");
-            let (main_rect, split_rect) = compute_viewport_layout_rects(ui);
+            let (main_rect, split_rect) = match override_size {
+                Some((w, h)) => compute_viewport_layout_rects_for_size(ui, w, h),
+                None => compute_viewport_layout_rects(ui),
+            };
             if main_visible && !eng.has_tab_browser(&active.id) {
                 let (mx, my, mw, mh) = main_rect;
                 eng.mount_tab_in_hwnd_with_options(
@@ -284,6 +333,14 @@ fn sync_cef_viewport_for_active_tab(
             });
         }
     }
+}
+
+fn sync_cef_viewport_for_active_tab(
+    ui: &AppWindow,
+    tm: &TabManagerModule,
+    eng: &BrowserEngineModule,
+) {
+    sync_cef_viewport_for_active_tab_with_size(ui, tm, eng, None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1041,12 +1098,200 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_start_window_drag(move || {
             if let Some(ui) = c.ui() {
-                if !ui.get_is_maximized() {
+                if !ui.get_is_maximized() && !ui.get_is_fullscreen() {
                     ui.window().with_winit_window(|w| {
                         let _ = w.drag_window();
                     });
                 }
             }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_start_window_resize(move |dir_str| {
+            use winit::window::ResizeDirection;
+            let Some(dir) = (match dir_str.as_str() {
+                "north" => Some(ResizeDirection::North),
+                "south" => Some(ResizeDirection::South),
+                "east" => Some(ResizeDirection::East),
+                "west" => Some(ResizeDirection::West),
+                "north-east" => Some(ResizeDirection::NorthEast),
+                "north-west" => Some(ResizeDirection::NorthWest),
+                "south-east" => Some(ResizeDirection::SouthEast),
+                "south-west" => Some(ResizeDirection::SouthWest),
+                _ => None,
+            }) else {
+                return;
+            };
+            if let Some(ui) = c.ui() {
+                if !ui.get_is_maximized() && !ui.get_is_fullscreen() {
+                    ui.window().with_winit_window(|w| {
+                        w.set_resizable(true);
+                        let _ = w.drag_resize_window(dir);
+                    });
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_resize_window_preset_requested(move |preset| {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let preset_s = preset.as_str();
+            if preset_s == "maximize" {
+                let next = ui
+                    .window()
+                    .with_winit_window(|w| {
+                        if w.fullscreen().is_some() {
+                            w.set_fullscreen(None);
+                        }
+                        let target = !w.is_maximized();
+                        w.set_maximized(target);
+                        target
+                    })
+                    .unwrap_or_else(|| !ui.get_is_maximized());
+                ui.set_is_fullscreen(false);
+                ui.set_is_maximized(next);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                return;
+            }
+
+            let hwnd_opt = resolve_win32_hwnd(ui.window());
+            ui.set_is_fullscreen(false);
+            ui.set_is_maximized(false);
+
+            let applied = ui.window().with_winit_window(|w| {
+                w.set_resizable(true);
+                if w.fullscreen().is_some() {
+                    w.set_fullscreen(None);
+                }
+                if w.is_maximized() {
+                    w.set_maximized(false);
+                }
+                let scale = w.scale_factor().max(1.0) as f32;
+                let (wx, wy, ww, wh) = hwnd_opt
+                    .and_then(monitor_work_area_for_hwnd)
+                    .or_else(|| {
+                        w.current_monitor().map(|m| {
+                            let pos = m.position();
+                            let sz = m.size();
+                            (
+                                pos.x,
+                                pos.y,
+                                sz.width as i32,
+                                (sz.height as i32 - (48.0 * scale).round() as i32).max(460),
+                            )
+                        })
+                    })
+                    .unwrap_or((0, 0, 1440, 900));
+
+                match preset_s {
+                    "half-left" => {
+                        let pw = (ww / 2).max((680.0 * scale).round() as i32).min(ww);
+                        let ph = wh.max((460.0 * scale).round() as i32);
+                        w.set_outer_position(winit::dpi::PhysicalPosition::new(wx, wy));
+                        let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(
+                            pw as u32,
+                            ph as u32,
+                        ));
+                    }
+                    "half-right" => {
+                        let pw = (ww / 2).max((680.0 * scale).round() as i32).min(ww);
+                        let ph = wh.max((460.0 * scale).round() as i32);
+                        w.set_outer_position(winit::dpi::PhysicalPosition::new(
+                            wx + (ww - pw).max(0),
+                            wy,
+                        ));
+                        let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(
+                            pw as u32,
+                            ph as u32,
+                        ));
+                    }
+                    "compact" => {
+                        let lw = 920.0_f32.min((ww as f32 / scale) - 24.0).max(680.0);
+                        let lh = 620.0_f32.min((wh as f32 / scale) - 24.0).max(460.0);
+                        let pw = (lw * scale).round() as i32;
+                        let ph = (lh * scale).round() as i32;
+                        let px = wx + ((ww - pw) / 2).max(0);
+                        let py = wy + ((wh - ph) / 2).max(0);
+                        w.set_outer_position(winit::dpi::PhysicalPosition::new(px, py));
+                        let _ = w.request_inner_size(winit::dpi::LogicalSize::new(
+                            lw as f64,
+                            lh as f64,
+                        ));
+                    }
+                    _ => {
+                        let lw = 1320.0_f32.min((ww as f32 / scale) - 24.0).max(680.0);
+                        let lh = 840.0_f32.min((wh as f32 / scale) - 24.0).max(460.0);
+                        let pw = (lw * scale).round() as i32;
+                        let ph = (lh * scale).round() as i32;
+                        let px = wx + ((ww - pw) / 2).max(0);
+                        let py = wy + ((wh - ph) / 2).max(0);
+                        w.set_outer_position(winit::dpi::PhysicalPosition::new(px, py));
+                        let _ = w.request_inner_size(winit::dpi::LogicalSize::new(
+                            lw as f64,
+                            lh as f64,
+                        ));
+                    }
+                }
+            });
+            if applied.is_none() {
+                let (lw, lh) = if preset_s == "compact" {
+                    (920.0, 620.0)
+                } else {
+                    (1320.0, 840.0)
+                };
+                ui.window().set_size(slint::LogicalSize::new(lw, lh));
+            }
+            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        let resizable_applied = Rc::new(Cell::new(false));
+        app.window().on_winit_window_event(move |w, event| {
+            if !resizable_applied.get() {
+                w.set_resizable(true);
+                resizable_applied.set(true);
+            }
+            match event {
+                winit::event::WindowEvent::Resized(new_size) => {
+                    if let Some(ui) = c.ui() {
+                        let actual_max = w.is_maximized();
+                        if ui.get_is_maximized() != actual_max {
+                            ui.set_is_maximized(actual_max);
+                        }
+                        sync_cef_viewport_for_active_tab_with_size(
+                            &ui,
+                            &c.tm,
+                            &c.eng,
+                            Some((new_size.width as i32, new_size.height as i32)),
+                        );
+                    }
+                }
+                winit::event::WindowEvent::ScaleFactorChanged { .. } => {
+                    if let Some(ui) = c.ui() {
+                        let sz = w.inner_size();
+                        let actual_max = w.is_maximized();
+                        if ui.get_is_maximized() != actual_max {
+                            ui.set_is_maximized(actual_max);
+                        }
+                        sync_cef_viewport_for_active_tab_with_size(
+                            &ui,
+                            &c.tm,
+                            &c.eng,
+                            Some((sz.width as i32, sz.height as i32)),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            EventResult::Propagate
         });
     }
 
@@ -3617,7 +3862,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ev.y as f32 + (sy as f32 / scale),
                         )
                     } else {
-                        (ev.x as f32, ev.y as f32 + header_logical)
+                        let border_logical = if ui.get_is_maximized() || ui.get_is_fullscreen() {
+                            0.0
+                        } else {
+                            5.0
+                        };
+                        (ev.x as f32 + border_logical, ev.y as f32 + header_logical)
                     };
                     ui.set_ctx_page_x(px);
                     ui.set_ctx_page_y(py);

@@ -1499,6 +1499,7 @@ impl TabManagerModule {
         }
 
         let builtin_pages = [
+            ("Customize Home Page (edge://customize)", "kestrel://customize"),
             ("Kestrel Extension Store", "kestrel://store"),
             ("Extensions Manager (edge://extensions)", "kestrel://extensions"),
             ("Browser Settings (edge://settings)", "kestrel://settings"),
@@ -1590,6 +1591,9 @@ pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String 
         "kestrel://downloads" | "edge://downloads" | "chrome://downloads" => {
             return "kestrel://downloads".to_string();
         }
+        "kestrel://customize" | "edge://customize" | "chrome://customize" => {
+            return "kestrel://customize".to_string();
+        }
         "edge://newtab" | "chrome://newtab" => {
             return "kestrel://start".to_string();
         }
@@ -1629,6 +1633,7 @@ pub fn derive_tab_title(url: &str) -> String {
         "kestrel://history" => return "History".to_string(),
         "kestrel://bookmarks" => return "Bookmarks".to_string(),
         "kestrel://downloads" => return "Downloads".to_string(),
+        "kestrel://customize" => return "Customize Home".to_string(),
         _ => {}
     }
     if let Some(stripped) = url

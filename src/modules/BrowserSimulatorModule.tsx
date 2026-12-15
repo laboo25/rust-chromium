@@ -6,12 +6,17 @@ import {
   Code2,
   Globe,
   Moon,
+  MoreVertical,
+  Palette,
   Pin,
   Plus,
   Puzzle,
+  RotateCcw,
   RotateCw,
+  Search,
   ShieldCheck,
   Sun,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -45,6 +50,70 @@ interface BrowserSimulatorModuleProps {
   onToggleExtension: (id: string, enabled: boolean) => void;
   onOpenExtensionsView: () => void;
 }
+
+type HomeBgPreset = 'default' | 'aurora' | 'sunset' | 'forest' | 'midnight' | 'paper';
+
+interface SimulatorShortcut {
+  title: string;
+  url: string;
+  subtitle: string;
+}
+
+const DEFAULT_SIM_SHORTCUTS: SimulatorShortcut[] = [
+  {
+    title: 'DuckDuckGo',
+    url: 'https://duckduckgo.com',
+    subtitle: 'Private search',
+  },
+  {
+    title: 'Kestrel News',
+    url: 'https://news.kestrel.dev',
+    subtitle: 'Tests MV3 AdBlocker',
+  },
+  {
+    title: 'JSON Endpoint',
+    url: 'https://api.kestrel.dev/manifest.json',
+    subtitle: 'Tests JSON Inspector',
+  },
+  {
+    title: 'Slint + CEF Docs',
+    url: 'https://docs.slint-cef.dev',
+    subtitle: 'rust-windows/ blueprint',
+  },
+];
+
+const BG_PRESET_CLASSES: Record<HomeBgPreset, { light: string; dark: string; label: string }> = {
+  default: {
+    light: 'bg-white text-slate-900',
+    dark: 'bg-[#0e1524] text-slate-100',
+    label: 'Default',
+  },
+  aurora: {
+    light: 'bg-gradient-to-br from-slate-900 via-blue-900 to-sky-600 text-white',
+    dark: 'bg-gradient-to-br from-slate-950 via-blue-950 to-sky-700 text-white',
+    label: 'Aurora',
+  },
+  sunset: {
+    light: 'bg-gradient-to-br from-purple-950 via-pink-700 to-amber-500 text-white',
+    dark: 'bg-gradient-to-br from-purple-950 via-pink-800 to-amber-600 text-white',
+    label: 'Sunset',
+  },
+  forest: {
+    light: 'bg-gradient-to-br from-emerald-950 via-emerald-800 to-emerald-500 text-white',
+    dark: 'bg-gradient-to-br from-emerald-950 via-emerald-900 to-emerald-600 text-white',
+    label: 'Forest',
+  },
+  midnight: {
+    light: 'bg-gradient-to-br from-slate-950 via-slate-800 to-indigo-900 text-white',
+    dark: 'bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 text-white',
+    label: 'Midnight',
+  },
+  paper: {
+    light: 'bg-gradient-to-br from-slate-50 via-indigo-100 to-pink-100 text-slate-900',
+    dark: 'bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-slate-100',
+    label: 'Soft Paper',
+  },
+};
 
 function normalizeUrl(input: string): string {
   const trimmed = input.trim();
@@ -83,8 +152,16 @@ export function BrowserSimulatorModule({
 }: BrowserSimulatorModuleProps) {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const [addressDraft, setAddressDraft] = useState(activeTab?.url ?? 'kestrel://start');
+  const [homeQuery, setHomeQuery] = useState('');
   const [openPopupExtId, setOpenPopupExtId] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
   const [devToolsOpen, setDevToolsOpen] = useState(false);
+  const [windowPreset, setWindowPreset] = useState<'compact' | 'default' | 'max'>('default');
+  const [bgPreset, setBgPreset] = useState<HomeBgPreset>('default');
+  const [shortcuts, setShortcuts] = useState<SimulatorShortcut[]>(DEFAULT_SIM_SHORTCUTS);
+  const [newShortcutTitle, setNewShortcutTitle] = useState('');
+  const [newShortcutUrl, setNewShortcutUrl] = useState('');
 
   // Sync draft when active tab changes
   React.useEffect(() => {
@@ -111,96 +188,226 @@ export function BrowserSimulatorModule({
     onNavigate(normalizeUrl(addressDraft));
   };
 
-  const quickDestinations = [
-    {
-      title: 'Kestrel Start',
-      url: 'kestrel://start',
-      subtitle: 'Local launcher & active modules',
-    },
-    {
-      title: 'Kestrel News Feed (AdTest)',
-      url: 'https://news.kestrel.dev',
-      subtitle: 'Tests MV3 AdBlocker rules',
-    },
-    {
-      title: 'JSON Manifest Endpoint',
-      url: 'https://api.kestrel.dev/manifest.json',
-      subtitle: 'Tests JSON Tree Inspector',
-    },
-    {
-      title: 'Slint + CEF Architecture',
-      url: 'https://docs.slint-cef.dev',
-      subtitle: 'Main rust-windows/ blueprint',
-    },
-  ];
+  const handleAddShortcut = (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawUrl = newShortcutUrl.trim();
+    if (!rawUrl || shortcuts.length >= 12) return;
+    const normalized = rawUrl.startsWith('http') || rawUrl.startsWith('kestrel://')
+      ? rawUrl
+      : `https://${rawUrl}`;
+    const title = newShortcutTitle.trim() || normalized.replace(/^https?:\/\//, '').split('/')[0];
+    setShortcuts((prev) => [
+      ...prev,
+      { title, url: normalized, subtitle: normalized.replace(/^https?:\/\//, '') },
+    ]);
+    setNewShortcutTitle('');
+    setNewShortcutUrl('');
+  };
+
+  const handleRemoveShortcut = (index: number) => {
+    setShortcuts((prev) => prev.filter((_, idx) => idx !== index));
+  };
 
   const renderViewportContent = () => {
     const url = activeTab?.url ?? 'kestrel://start';
     const pageDarkSurface = darkMode || darkReaderActive;
 
     if (url === 'kestrel://start') {
+      const handleHomeSearch = (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!homeQuery.trim()) return;
+        onNavigate(normalizeUrl(homeQuery));
+        setHomeQuery('');
+      };
+
+      const surfaceClass = pageDarkSurface
+        ? BG_PRESET_CLASSES[bgPreset].dark
+        : BG_PRESET_CLASSES[bgPreset].light;
+      const isVivid = bgPreset !== 'default' && bgPreset !== 'paper';
+
+      return (
+        <div
+          className={`min-h-[440px] flex flex-col items-center justify-center p-8 transition-colors duration-150 ${surfaceClass}`}
+        >
+          <div className="w-full max-w-2xl space-y-7">
+            <div className="flex items-center justify-center gap-2.5">
+              <h1 className="text-2xl font-bold tracking-tight">Kestrel</h1>
+            </div>
+
+            <form onSubmit={handleHomeSearch} className="mx-auto max-w-xl">
+              <div
+                className={`flex h-12 items-center gap-3 rounded-full border px-4 shadow-sm focus-within:border-blue-600 ${
+                  pageDarkSurface || isVivid
+                    ? 'border-slate-700 bg-slate-900/90 text-slate-100'
+                    : 'border-slate-200 bg-white text-slate-900'
+                }`}
+              >
+                <Search className="h-4 w-4 shrink-0 text-ink-muted" />
+                <input
+                  type="text"
+                  value={homeQuery}
+                  onChange={(e) => setHomeQuery(e.target.value)}
+                  placeholder="Search the web or enter URL..."
+                  className="w-full bg-transparent text-sm outline-none placeholder:text-ink-muted"
+                />
+                <button
+                  type="submit"
+                  aria-label="Search"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+                >
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
+            </form>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {shortcuts.map((dest) => (
+                <button
+                  key={`${dest.url}-${dest.title}`}
+                  type="button"
+                  onClick={() => onNavigate(dest.url)}
+                  className={`group rounded-xl border p-3.5 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                    pageDarkSurface || isVivid
+                      ? 'border-slate-700/80 bg-slate-900/75 text-slate-100 hover:border-blue-400/70'
+                      : 'border-slate-200 bg-slate-50 text-slate-900 hover:border-blue-500/60 hover:bg-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold truncate">{dest.title}</span>
+                    <Globe className="h-3.5 w-3.5 shrink-0 opacity-60 group-hover:text-blue-500 group-hover:opacity-100" />
+                  </div>
+                  <p className="mt-1 font-mono text-[11px] opacity-65 truncate">
+                    {dest.url}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (url === 'kestrel://customize') {
       return (
         <div
           className={`min-h-[440px] p-8 transition-colors duration-150 ${
             pageDarkSurface ? 'bg-[#0e1524] text-slate-100' : 'bg-white text-slate-900'
           }`}
         >
-          <div className="mx-auto max-w-3xl space-y-8">
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-ink-secondary">
-                Simulated Chromium Viewport · {MAIN_PROJECT_ROOT} Target v{APP_VERSION}
-              </p>
-              <h1 className="text-3xl font-bold tracking-tight">
-                Kestrel Desktop Browser
-              </h1>
-              <p className="text-sm text-ink-secondary leading-relaxed">
-                This React workspace simulates the Slint window chrome and Chromium/CEF extension
-                runtime built inside <span className="font-mono">{MAIN_PROJECT_ROOT}</span>. Open
-                any destination below to verify MV3 extensions, tab state, and bookmarks.
-              </p>
+          <div className="mx-auto max-w-3xl space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-hairline pb-4">
+              <div>
+                <h2 className="text-xl font-bold">Customize Home Page</h2>
+                <p className="text-xs text-ink-secondary mt-0.5">
+                  Configure appearance, wallpaper presets, and link shortcuts outside the Home Page.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('kestrel://start')}
+                className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors"
+              >
+                Open Home Page
+              </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {quickDestinations.map((dest) => (
+            <div className="rounded-xl border border-hairline bg-chrome p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-ink">Browser Theme</h3>
+                  <p className="text-xs text-ink-secondary">Switch between Light and Dark mode.</p>
+                </div>
                 <button
-                  key={dest.url}
                   type="button"
-                  onClick={() => onNavigate(dest.url)}
-                  className={`group rounded-xl border p-4 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-600 ${
-                    pageDarkSurface
-                      ? 'border-slate-800 bg-slate-900/70 hover:border-blue-500/60'
-                      : 'border-slate-200 bg-slate-50 hover:border-blue-500/60 hover:bg-white'
-                  }`}
+                  onClick={onToggleDarkMode}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-subtle"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold">{dest.title}</span>
-                    <Globe className="h-4 w-4 text-ink-muted group-hover:text-blue-600" />
-                  </div>
-                  <p className="mt-1 text-xs text-ink-secondary">{dest.subtitle}</p>
-                  <p className="mt-2 font-mono text-[11px] text-ink-muted truncate">
-                    {dest.url}
-                  </p>
+                  {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                  <span>{darkMode ? 'Dark' : 'Light'}</span>
                 </button>
-              ))}
-            </div>
+              </div>
 
-            {bookmarks.length > 0 && (
-              <div className="border-t border-hairline pt-6 space-y-3">
-                <h3 className="text-sm font-semibold">Saved Bookmarks</h3>
+              <div className="border-t border-hairline pt-3">
+                <p className="text-xs font-semibold text-ink mb-2">Home Page Background</p>
                 <div className="flex flex-wrap gap-2">
-                  {bookmarks.map((bm) => (
+                  {(Object.keys(BG_PRESET_CLASSES) as HomeBgPreset[]).map((preset) => (
                     <button
-                      key={bm.url}
+                      key={preset}
                       type="button"
-                      onClick={() => onNavigate(bm.url)}
-                      className="rounded-lg border border-hairline bg-subtle px-3 py-1.5 text-xs font-medium text-ink hover:border-blue-600 transition-colors"
+                      onClick={() => setBgPreset(preset)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        bgPreset === preset
+                          ? 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-hairline bg-surface text-ink hover:bg-subtle'
+                      }`}
                     >
-                      {bm.title}
+                      {BG_PRESET_CLASSES[preset].label}
                     </button>
                   ))}
                 </div>
               </div>
-            )}
+            </div>
+
+            <div className="rounded-xl border border-hairline bg-chrome p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-ink">
+                  Link Shortcuts ({shortcuts.length}/12)
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShortcuts(DEFAULT_SIM_SHORTCUTS)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:bg-subtle"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Restore Defaults</span>
+                </button>
+              </div>
+
+              <form onSubmit={handleAddShortcut} className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={newShortcutTitle}
+                  onChange={(e) => setNewShortcutTitle(e.target.value)}
+                  placeholder="Shortcut title"
+                  className="flex-1 min-w-[140px] rounded-lg border border-hairline bg-surface px-3 py-1.5 text-xs text-ink outline-none focus:border-blue-600"
+                />
+                <input
+                  type="text"
+                  value={newShortcutUrl}
+                  onChange={(e) => setNewShortcutUrl(e.target.value)}
+                  placeholder="https://example.com"
+                  className="flex-1 min-w-[180px] rounded-lg border border-hairline bg-surface px-3 py-1.5 text-xs font-mono text-ink outline-none focus:border-blue-600"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  Add Shortcut
+                </button>
+              </form>
+
+              <div className="space-y-1.5">
+                {shortcuts.map((sc, idx) => (
+                  <div
+                    key={`${sc.url}-${idx}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-surface px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-ink truncate">{sc.title}</p>
+                      <p className="text-[11px] font-mono text-ink-muted truncate">{sc.url}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveShortcut(idx)}
+                      aria-label={`Remove ${sc.title}`}
+                      className="rounded p-1 text-ink-muted hover:bg-subtle hover:text-red-500"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       );
@@ -375,7 +582,15 @@ export function BrowserSimulatorModule({
       </div>
 
       {/* Simulated Slint + Chromium Desktop Window */}
-      <SurfacePanel className="overflow-hidden">
+      <SurfacePanel
+        className={`overflow-hidden mx-auto transition-all duration-150 ${
+          windowPreset === 'compact'
+            ? 'max-w-3xl'
+            : windowPreset === 'default'
+              ? 'max-w-6xl'
+              : 'w-full'
+        }`}
+      >
         {/* Simulated Window Tab Strip (mirrors rust-windows/ui/app.slint) */}
         <div className="flex items-center justify-between gap-2 border-b border-hairline bg-chrome px-3 pt-2 pb-1.5">
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
@@ -516,7 +731,247 @@ export function BrowserSimulatorModule({
             >
               Manage ({extensions.filter((e) => e.enabled).length})
             </button>
+            <IconActionButton
+              label="Customize Home Page"
+              active={customizeOpen || activeTab?.url === 'kestrel://customize'}
+              onClick={() => {
+                setOpenPopupExtId(null);
+                setMenuOpen(false);
+                setCustomizeOpen((prev) => !prev);
+              }}
+            >
+              <Palette className="h-4 w-4" />
+            </IconActionButton>
+            <IconActionButton
+              label="Browser Menu"
+              active={menuOpen}
+              onClick={() => {
+                setOpenPopupExtId(null);
+                setCustomizeOpen(false);
+                setMenuOpen((prev) => !prev);
+              }}
+            >
+              <MoreVertical className="h-4 w-4" />
+            </IconActionButton>
           </div>
+
+          {/* Dedicated Customize Home Page Popup */}
+          {customizeOpen && (
+            <div className="absolute right-12 top-12 z-20 w-80 max-h-[420px] overflow-y-auto rounded-xl border border-hairline bg-surface p-3.5 shadow-lg space-y-3">
+              <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
+                <div className="flex items-center gap-2">
+                  <Palette className="h-4 w-4 text-blue-600" />
+                  <h3 className="text-xs font-semibold text-ink">Customize Home Page</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate('kestrel://customize');
+                    setCustomizeOpen(false);
+                  }}
+                  className="text-[11px] font-semibold text-blue-600 hover:underline"
+                >
+                  Open Page
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between rounded-lg bg-chrome px-2.5 py-2">
+                <span className="text-xs font-medium text-ink">Browser Theme</span>
+                <button
+                  type="button"
+                  onClick={onToggleDarkMode}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-subtle"
+                >
+                  {darkMode ? <Sun className="h-3 w-3" /> : <Moon className="h-3 w-3" />}
+                  <span>{darkMode ? 'Dark' : 'Light'}</span>
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold text-ink-secondary">
+                  Background Preset
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(Object.keys(BG_PRESET_CLASSES) as HomeBgPreset[]).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setBgPreset(preset)}
+                      className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                        bgPreset === preset
+                          ? 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-hairline bg-chrome text-ink hover:bg-subtle'
+                      }`}
+                    >
+                      {BG_PRESET_CLASSES[preset].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="border-t border-hairline pt-2.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-[11px] font-semibold text-ink-secondary">
+                    Link Shortcuts ({shortcuts.length}/12)
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShortcuts(DEFAULT_SIM_SHORTCUTS)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>Restore</span>
+                  </button>
+                </div>
+
+                <form onSubmit={handleAddShortcut} className="space-y-1.5">
+                  <input
+                    type="text"
+                    value={newShortcutTitle}
+                    onChange={(e) => setNewShortcutTitle(e.target.value)}
+                    placeholder="Title (e.g. GitHub)"
+                    className="w-full rounded-md border border-hairline bg-canvas px-2.5 py-1 text-xs text-ink outline-none focus:border-blue-600"
+                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={newShortcutUrl}
+                      onChange={(e) => setNewShortcutUrl(e.target.value)}
+                      placeholder="https://github.com"
+                      className="min-w-0 flex-1 rounded-md border border-hairline bg-canvas px-2.5 py-1 font-mono text-xs text-ink outline-none focus:border-blue-600"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-700 shrink-0"
+                    >
+                      Add
+                    </button>
+                  </div>
+                </form>
+
+                <div className="max-h-28 overflow-y-auto space-y-1">
+                  {shortcuts.map((sc, idx) => (
+                    <div
+                      key={`${sc.url}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-md border border-hairline bg-chrome px-2 py-1"
+                    >
+                      <span className="truncate text-[11px] font-medium text-ink">
+                        {sc.title}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${sc.title}`}
+                        onClick={() => handleRemoveShortcut(idx)}
+                        className="rounded p-0.5 text-ink-muted hover:text-red-500"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 3-Dot Menu with Bookmarks */}
+          {menuOpen && (
+            <div className="absolute right-3 top-12 z-20 w-72 rounded-xl border border-hairline bg-surface p-3 shadow-lg space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onNewTab('kestrel://start', 'New Tab');
+                  setMenuOpen(false);
+                }}
+                className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
+              >
+                <span>New Tab</span>
+                <span className="text-[11px] text-ink-muted">Ctrl+T</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleBookmark();
+                  setMenuOpen(false);
+                }}
+                className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
+              >
+                <span>{isBookmarked ? 'Remove Bookmark' : 'Bookmark This Page'}</span>
+                <Bookmark className="h-3.5 w-3.5" fill={isBookmarked ? 'currentColor' : 'none'} />
+              </button>
+              <div className="border-t border-hairline pt-2 space-y-1">
+                <p className="px-2.5 text-[11px] font-semibold text-ink-secondary">
+                  Bookmarks ({bookmarks.length})
+                </p>
+                {bookmarks.length === 0 ? (
+                  <p className="px-2.5 py-1 text-[11px] text-ink-muted">
+                    No bookmarks saved yet.
+                  </p>
+                ) : (
+                  <div className="max-h-36 overflow-y-auto space-y-1">
+                    {bookmarks.map((bm) => (
+                      <button
+                        key={bm.url}
+                        type="button"
+                        onClick={() => {
+                          onNavigate(bm.url);
+                          setMenuOpen(false);
+                        }}
+                        className="w-full truncate rounded-lg px-2.5 py-1.5 text-left text-xs text-ink hover:bg-subtle transition-colors"
+                      >
+                        {bm.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="border-t border-hairline pt-2 space-y-1">
+                <div className="flex items-center justify-between rounded-lg bg-chrome px-2.5 py-1.5">
+                  <span className="text-[11px] font-semibold text-ink-secondary">Window</span>
+                  <div className="flex items-center gap-1">
+                    {(['compact', 'default', 'max'] as const).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setWindowPreset(preset);
+                          setMenuOpen(false);
+                        }}
+                        className={`rounded px-2 py-0.5 text-[11px] font-medium capitalize transition-colors ${
+                          windowPreset === preset
+                            ? 'bg-blue-600 text-white'
+                            : 'border border-hairline bg-surface text-ink hover:bg-subtle'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate('kestrel://customize');
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
+                >
+                  <span>Customize Home Page</span>
+                  <Palette className="h-3.5 w-3.5 text-ink-muted" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenExtensionsView();
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
+                >
+                  <span>Extensions</span>
+                  <span className="text-[11px] text-ink-muted">{extensions.length}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Extension Popup Surface */}
           {activePopupExt && (

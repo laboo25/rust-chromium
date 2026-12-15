@@ -46,16 +46,18 @@ export {
 
 export component AppWindow inherits Window {
     no-frame: true;
+    resize-border-width: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     icon: @image-url("../assets/kestrel.png");
     title: "Kestrel Browser (" + root.app-version + ")";
     preferred-width: 1320px;
     preferred-height: 840px;
-    min-width: 940px;
-    min-height: 620px;
+    min-width: 680px;
+    min-height: 460px;
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.32";
+    in-out property <string> app-version: "v0.1.0-alpha.35";
+    private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
     in-out property <bool> active-tab-muted: false;
@@ -148,6 +150,8 @@ export component AppWindow inherits Window {
     in-out property <string> downloads-search-query: "";
     in-out property <string> downloads-filter: "all";
     in-out property <string> downloads-status-banner: "";
+    private property <string> customize-shortcut-title: "";
+    private property <string> customize-shortcut-url: "";
 
     // Active relative popup: "", "omnibox", "extensions", "ext-popup", "ext-installed", "downloads", "users", "menu", "tab-menu", "tab-group-menu", "tab-manager", "url-menu", "page-menu"
     in-out property <string> active-panel: "";
@@ -339,6 +343,8 @@ export component AppWindow inherits Window {
     callback panel-changed(string);
 
     callback start-window-drag();
+    callback start-window-resize(string);
+    callback resize-window-preset-requested(string);
     callback minimize-window-requested();
     callback maximize-window-requested();
     callback close-window-requested();
@@ -511,10 +517,21 @@ export component AppWindow inherits Window {
             return EventResult.reject;
         }
 
-        VerticalLayout {
-            spacing: 0px;
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.bg-chrome;
+            border-width: (root.is-maximized || root.is-fullscreen) ? 0px : 1px;
+            border-color: Theme.border-hairline;
 
-            // 1. TOP BAR: App Icon + Scrollable Rounded Tab Island + Draggable Space + Window Control Bar
+            VerticalLayout {
+                padding-top: 0px;
+                padding-left: root.window-border-size;
+                padding-right: root.window-border-size;
+                padding-bottom: root.window-border-size;
+                spacing: 0px;
+
+                // 1. TOP BAR: App Icon + Scrollable Rounded Tab Island + Draggable Space + Window Control Bar
             Rectangle {
                 height: Theme.top-bar-height;
                 background: Theme.bg-chrome;
@@ -1089,6 +1106,16 @@ export component AppWindow inherits Window {
                                 active: root.split-tabs-enabled;
                                 clicked => { root.toggle-split-tabs-requested(); }
                             }
+
+                            SvgIconButton {
+                                width: 26px;
+                                height: 26px;
+                                corner-radius: 13px;
+                                icon-size: 15px;
+                                icon-commands: RemixIcons.palette-line;
+                                active: root.active-panel == "customize" || root.active-page-url == "kestrel://customize";
+                                clicked => { root.toggle-panel("customize"); }
+                            }
                         }
                     }
 
@@ -1275,30 +1302,16 @@ export component AppWindow inherits Window {
                     if root.active-page-url == "kestrel://start" : StartPage {
                         width: 100%;
                         height: 100%;
-                        app-version: root.app-version;
-                        active-profile-name: root.active-profile-name;
-                        active-extension-count: root.active-extension-count;
                         selected-engine: root.default-search-engine;
                         speed-dials-row1: root.speed-dials-row1;
                         speed-dials-row2: root.speed-dials-row2;
                         speed-dials-row3: root.speed-dials-row3;
-                        speed-dials-count: root.speed-dials-count;
-                        bookmark-dials: root.bookmark-dials;
                         is-incognito: root.active-tab-incognito || root.is-incognito-window;
                         background-preset: root.newtab-bg-preset;
                         has-background-image: root.newtab-has-bg-image;
                         background-image: root.newtab-bg-image;
                         search-submitted(q, engine) => { root.start-search-requested(q, engine); }
                         open-url-requested(url) => { root.navigate-requested(url); }
-                        remove-bookmark-requested(url) => { root.remove-bookmark-requested(url); }
-                        open-extensions-requested => { root.navigate-requested("kestrel://extensions"); }
-                        toggle-theme-requested => { root.toggle-theme-requested(); }
-                        set-background-preset-requested(preset) => { root.set-newtab-bg-preset-requested(preset); }
-                        pick-background-image-requested => { root.pick-newtab-bg-image-requested(); }
-                        clear-background-image-requested => { root.clear-newtab-bg-image-requested(); }
-                        add-shortcut-requested(title, url) => { root.add-newtab-shortcut-requested(title, url); }
-                        remove-shortcut-requested(id) => { root.remove-newtab-shortcut-requested(id); }
-                        reset-shortcuts-requested => { root.reset-newtab-shortcuts-requested(); }
                     }
 
                     if root.active-page-url == "kestrel://extensions" || root.active-page-url == "kestrel://store" : ExtensionsAndStorePage {
@@ -1335,7 +1348,7 @@ export component AppWindow inherits Window {
                         install-chromium-extension(target) => { root.install-chromium-extension-requested(target); }
                     }
 
-                    if root.active-page-url == "kestrel://settings" || root.active-page-url == "kestrel://history" || root.active-page-url == "kestrel://bookmarks" || root.active-page-url == "kestrel://downloads" : BrowserSystemPages {
+                    if root.active-page-url == "kestrel://settings" || root.active-page-url == "kestrel://history" || root.active-page-url == "kestrel://bookmarks" || root.active-page-url == "kestrel://downloads" || root.active-page-url == "kestrel://customize" : BrowserSystemPages {
                         width: 100%;
                         height: 100%;
                         active-page: root.active-page-url;
@@ -1359,6 +1372,12 @@ export component AppWindow inherits Window {
                         downloads-filter: root.downloads-filter;
                         downloads-status-banner: root.downloads-status-banner;
                         downloads: root.downloads;
+                        newtab-bg-preset: root.newtab-bg-preset;
+                        newtab-has-bg-image: root.newtab-has-bg-image;
+                        speed-dials-row1: root.speed-dials-row1;
+                        speed-dials-row2: root.speed-dials-row2;
+                        speed-dials-row3: root.speed-dials-row3;
+                        speed-dials-count: root.speed-dials-count;
                         navigate-page(url) => { root.navigate-requested(url); }
                         open-url(url) => { root.navigate-requested(url); }
                         toggle-theme => { root.toggle-theme-requested(); }
@@ -1393,6 +1412,12 @@ export component AppWindow inherits Window {
                         toggle-ask-where-to-save(v) => { root.toggle-ask-where-to-save-requested(v); }
                         open-downloads-folder => { root.open-downloads-folder-requested(); }
                         clear-downloads => { root.clear-downloads-requested(); }
+                        set-background-preset(preset) => { root.set-newtab-bg-preset-requested(preset); }
+                        pick-background-image => { root.pick-newtab-bg-image-requested(); }
+                        clear-background-image => { root.clear-newtab-bg-image-requested(); }
+                        add-shortcut(title, url) => { root.add-newtab-shortcut-requested(title, url); }
+                        remove-shortcut(id) => { root.remove-newtab-shortcut-requested(id); }
+                        reset-shortcuts => { root.reset-newtab-shortcuts-requested(); }
                     }
 
                     if !root.is-internal-page : VerticalLayout {
@@ -1515,15 +1540,10 @@ export component AppWindow inherits Window {
 
                         if root.split-url == "" || root.split-url == "kestrel://start" : StartPage {
                             vertical-stretch: 1;
-                            app-version: root.app-version;
-                            active-profile-name: root.active-profile-name;
-                            active-extension-count: root.active-extension-count;
                             selected-engine: root.default-search-engine;
                             speed-dials-row1: root.speed-dials-row1;
                             speed-dials-row2: root.speed-dials-row2;
                             speed-dials-row3: root.speed-dials-row3;
-                            speed-dials-count: root.speed-dials-count;
-                            bookmark-dials: root.bookmark-dials;
                             is-incognito: root.active-tab-incognito || root.is-incognito-window;
                             background-preset: root.newtab-bg-preset;
                             has-background-image: root.newtab-has-bg-image;
@@ -1532,15 +1552,6 @@ export component AppWindow inherits Window {
                                 root.split-navigate-requested(q);
                             }
                             open-url-requested(url) => { root.split-navigate-requested(url); }
-                            remove-bookmark-requested(url) => { root.remove-bookmark-requested(url); }
-                            open-extensions-requested => { root.navigate-requested("kestrel://extensions"); }
-                            toggle-theme-requested => { root.toggle-theme-requested(); }
-                            set-background-preset-requested(preset) => { root.set-newtab-bg-preset-requested(preset); }
-                            pick-background-image-requested => { root.pick-newtab-bg-image-requested(); }
-                            clear-background-image-requested => { root.clear-newtab-bg-image-requested(); }
-                            add-shortcut-requested(title, url) => { root.add-newtab-shortcut-requested(title, url); }
-                            remove-shortcut-requested(id) => { root.remove-newtab-shortcut-requested(id); }
-                            reset-shortcuts-requested => { root.reset-newtab-shortcuts-requested(); }
                         }
 
                         if root.split-url != "" && root.split-url != "kestrel://start" : VerticalLayout {
@@ -1594,6 +1605,36 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                }
+            }
+        }
+
+        // Bottom-right corner resize grip (accessible even when webpages are active)
+        if !root.is-maximized && !root.is-fullscreen : Rectangle {
+            x: parent.width - 10px;
+            y: parent.height - 10px;
+            width: 10px;
+            height: 10px;
+            background: transparent;
+
+            Rectangle {
+                x: 5px;
+                y: 5px;
+                width: 3px;
+                height: 3px;
+                border-radius: 1.5px;
+                background: corner-resize-touch.has-hover ? Theme.accent-primary : Theme.text-muted;
+            }
+
+            corner-resize-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: nwse-resize;
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                        root.start-window-resize("south-east");
+                    }
+                }
             }
         }
 
@@ -1619,9 +1660,13 @@ export component AppWindow inherits Window {
                    root.active-panel == "extensions" ? 344px :
                    root.active-panel == "ext-installed" ? 336px :
                    root.active-panel == "downloads" ? 356px :
+                   root.active-panel == "customize" ? 372px :
                    root.active-panel == "menu" ? 330px :
-                                                    320px;
-            height: root.active-panel == "ext-popup" && root.active-ext-popup-has-html ? 430px : popup-body.preferred-height;
+                                                   320px;
+            height: min(
+                max(160px, root.height - 96px),
+                root.active-panel == "ext-popup" && root.active-ext-popup-has-html ? 430px : popup-body.preferred-height
+            );
             y: (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager") ? (Theme.top-bar-height + 4px) :
                root.active-panel == "url-menu"  ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
                root.active-panel == "omnibox"   ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
@@ -1640,8 +1685,9 @@ export component AppWindow inherits Window {
                                 : (root.active-panel == "omnibox"
                                     ? 132px
                                     : max(12px, min(root.width - self.width - 8px,
-                                        (root.active-panel == "extensions" || root.active-panel == "ext-popup" || root.active-panel == "ext-installed") ? root.width - self.width - 133px :
-                                        root.active-panel == "downloads"  ? root.width - self.width - 105px :
+                                        (root.active-panel == "extensions" || root.active-panel == "ext-popup" || root.active-panel == "ext-installed") ? root.width - self.width - 160px :
+                                        root.active-panel == "downloads"  ? root.width - self.width - 132px :
+                                        root.active-panel == "customize"  ? root.width - self.width - 76px :
                                         root.active-panel == "users"      ? root.width - self.width - 40px :
                                                                             root.width - self.width - 8px)))))));
 
@@ -3122,6 +3168,375 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // HOME PAGE CUSTOMIZATION POPOVER
+                if root.active-panel == "customize" : VerticalLayout {
+                    spacing: 10px;
+
+                    DrawerHeader {
+                        title: "Customize Home Page";
+                        close-requested => { root.toggle-panel(""); }
+                    }
+
+                    ScrollView {
+                        height: min(460px, max(220px, root.height - 170px));
+
+                        VerticalLayout {
+                            spacing: 10px;
+                            padding-right: 4px;
+                            alignment: start;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+
+                                CompactActionButton {
+                                    horizontal-stretch: 1;
+                                    label: "Open Customize Page";
+                                    primary: true;
+                                    clicked => {
+                                        root.navigate-requested("kestrel://customize");
+                                        root.toggle-panel("");
+                                    }
+                                }
+
+                                CompactActionButton {
+                                    label: Theme.dark-mode ? "Light Theme" : "Dark Theme";
+                                    clicked => { root.toggle-theme-requested(); }
+                                }
+                            }
+
+                            MenuDivider {}
+
+                            Text {
+                                text: "Background Theme";
+                                color: Theme.text-secondary;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                CompactActionButton {
+                                    horizontal-stretch: 1;
+                                    height: 26px;
+                                    label: "Default";
+                                    active: root.newtab-bg-preset == "default";
+                                    clicked => { root.set-newtab-bg-preset-requested("default"); }
+                                }
+                                CompactActionButton {
+                                    horizontal-stretch: 1;
+                                    height: 26px;
+                                    label: "Aurora";
+                                    active: root.newtab-bg-preset == "aurora";
+                                    clicked => { root.set-newtab-bg-preset-requested("aurora"); }
+                                }
+                                CompactActionButton {
+                                    horizontal-stretch: 1;
+                                    height: 26px;
+                                    label: "Sunset";
+                                    active: root.newtab-bg-preset == "sunset";
+                                    clicked => { root.set-newtab-bg-preset-requested("sunset"); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                CompactActionButton {
+                                    horizontal-stretch: 1;
+                                    height: 26px;
+                                    label: "Forest";
+                                    active: root.newtab-bg-preset == "forest";
+                                    clicked => { root.set-newtab-bg-preset-requested("forest"); }
+                                }
+                                CompactActionButton {
+                                    horizontal-stretch: 1;
+                                    height: 26px;
+                                    label: "Midnight";
+                                    active: root.newtab-bg-preset == "midnight";
+                                    clicked => { root.set-newtab-bg-preset-requested("midnight"); }
+                                }
+                                CompactActionButton {
+                                    horizontal-stretch: 1;
+                                    height: 26px;
+                                    label: "Paper";
+                                    active: root.newtab-bg-preset == "paper";
+                                    clicked => { root.set-newtab-bg-preset-requested("paper"); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                CompactActionButton {
+                                    horizontal-stretch: 1;
+                                    height: 28px;
+                                    label: "Choose Wallpaper...";
+                                    primary: true;
+                                    clicked => { root.pick-newtab-bg-image-requested(); }
+                                }
+                                if root.newtab-has-bg-image || root.newtab-bg-preset != "default" : CompactActionButton {
+                                    height: 28px;
+                                    label: "Reset";
+                                    clicked => { root.clear-newtab-bg-image-requested(); }
+                                }
+                            }
+
+                            MenuDivider {}
+
+                            Text {
+                                text: "Home Search Engine";
+                                color: Theme.text-secondary;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                CompactActionButton {
+                                    horizontal-stretch: 1;
+                                    height: 26px;
+                                    label: "DuckDuckGo";
+                                    active: root.default-search-engine == "duckduckgo";
+                                    clicked => { root.set-default-search-engine-requested("duckduckgo"); }
+                                }
+                                CompactActionButton {
+                                    horizontal-stretch: 1;
+                                    height: 26px;
+                                    label: "Google";
+                                    active: root.default-search-engine == "google";
+                                    clicked => { root.set-default-search-engine-requested("google"); }
+                                }
+                                CompactActionButton {
+                                    horizontal-stretch: 1;
+                                    height: 26px;
+                                    label: "GitHub";
+                                    active: root.default-search-engine == "github";
+                                    clicked => { root.set-default-search-engine-requested("github"); }
+                                }
+                            }
+
+                            MenuDivider {}
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "Link Shortcuts (" + root.speed-dials-count + "/12)";
+                                    color: Theme.text-secondary;
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                CompactActionButton {
+                                    height: 24px;
+                                    label: "Restore Defaults";
+                                    clicked => { root.reset-newtab-shortcuts-requested(); }
+                                }
+                            }
+
+                            if root.speed-dials-count < 12 : VerticalLayout {
+                                spacing: 6px;
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: 30px;
+                                        border-radius: Theme.radius-sm;
+                                        background: Theme.bg-input;
+                                        border-width: 1px;
+                                        border-color: Theme.border-hairline;
+
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            OmniboxInput {
+                                                horizontal-stretch: 1;
+                                                height: 28px;
+                                                text <=> root.customize-shortcut-title;
+                                                placeholder: "Name (e.g. YouTube)";
+                                                font-size: 11.5px;
+                                            }
+                                        }
+                                    }
+
+                                    CompactActionButton {
+                                        height: 30px;
+                                        label: "Add";
+                                        primary: true;
+                                        clicked => {
+                                            if (root.customize-shortcut-url != "") {
+                                                root.add-newtab-shortcut-requested(root.customize-shortcut-title, root.customize-shortcut-url);
+                                                root.customize-shortcut-title = "";
+                                                root.customize-shortcut-url = "";
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.bg-input;
+                                    border-width: 1px;
+                                    border-color: Theme.border-hairline;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        OmniboxInput {
+                                            horizontal-stretch: 1;
+                                            height: 28px;
+                                            text <=> root.customize-shortcut-url;
+                                            placeholder: "URL (e.g. youtube.com)";
+                                            font-size: 11.5px;
+                                            submitted(u) => {
+                                                if (u != "") {
+                                                    root.add-newtab-shortcut-requested(root.customize-shortcut-title, u);
+                                                    root.customize-shortcut-title = "";
+                                                    root.customize-shortcut-url = "";
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            for sc in root.speed-dials-row1 : Rectangle {
+                                height: 34px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: Theme.border-hairline;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 6px;
+                                    spacing: 8px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 8px;
+                                        Text {
+                                            text: sc.title;
+                                            color: Theme.text-primary;
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: sc.domain;
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SvgIconButton {
+                                            width: 24px;
+                                            height: 24px;
+                                            corner-radius: 6px;
+                                            icon-size: 12px;
+                                            icon-commands: RemixIcons.delete-bin-line;
+                                            clicked => { root.remove-newtab-shortcut-requested(sc.id); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            for sc in root.speed-dials-row2 : Rectangle {
+                                height: 34px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: Theme.border-hairline;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 6px;
+                                    spacing: 8px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 8px;
+                                        Text {
+                                            text: sc.title;
+                                            color: Theme.text-primary;
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: sc.domain;
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SvgIconButton {
+                                            width: 24px;
+                                            height: 24px;
+                                            corner-radius: 6px;
+                                            icon-size: 12px;
+                                            icon-commands: RemixIcons.delete-bin-line;
+                                            clicked => { root.remove-newtab-shortcut-requested(sc.id); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            for sc in root.speed-dials-row3 : Rectangle {
+                                height: 34px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: Theme.border-hairline;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 6px;
+                                    spacing: 8px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 8px;
+                                        Text {
+                                            text: sc.title;
+                                            color: Theme.text-primary;
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: sc.domain;
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SvgIconButton {
+                                            width: 24px;
+                                            height: 24px;
+                                            corner-radius: 6px;
+                                            icon-size: 12px;
+                                            icon-commands: RemixIcons.delete-bin-line;
+                                            clicked => { root.remove-newtab-shortcut-requested(sc.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // PROFILES POPOVER
                 if root.active-panel == "users" : VerticalLayout {
                     spacing: 10px;
@@ -3314,6 +3729,98 @@ export component AppWindow inherits Window {
                                 }
                             }
 
+                            // Section 2b: Window Resize & Snap Presets
+                            Rectangle {
+                                height: 34px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: Theme.border-hairline;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 6px;
+                                    spacing: 4px;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: "Window";
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CompactActionButton {
+                                            min-width: 56px;
+                                            height: 24px;
+                                            label: "Compact";
+                                            clicked => {
+                                                root.resize-window-preset-requested("compact");
+                                                root.toggle-panel("");
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CompactActionButton {
+                                            min-width: 52px;
+                                            height: 24px;
+                                            label: "Default";
+                                            clicked => {
+                                                root.resize-window-preset-requested("default");
+                                                root.toggle-panel("");
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CompactActionButton {
+                                            min-width: 36px;
+                                            height: 24px;
+                                            label: "Left";
+                                            clicked => {
+                                                root.resize-window-preset-requested("half-left");
+                                                root.toggle-panel("");
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CompactActionButton {
+                                            min-width: 40px;
+                                            height: 24px;
+                                            label: "Right";
+                                            clicked => {
+                                                root.resize-window-preset-requested("half-right");
+                                                root.toggle-panel("");
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SvgIconButton {
+                                            width: 24px;
+                                            height: 24px;
+                                            corner-radius: 6px;
+                                            icon-size: 13px;
+                                            icon-commands: root.is-maximized ? RemixIcons.checkbox-multiple-blank-line : RemixIcons.checkbox-blank-line;
+                                            active: root.is-maximized;
+                                            clicked => {
+                                                root.resize-window-preset-requested("maximize");
+                                                root.toggle-panel("");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             MenuDivider {}
 
                             // Section 3: Page Tools (Find, Print, Mute Audio)
@@ -3352,7 +3859,17 @@ export component AppWindow inherits Window {
                             // Section 4: Browser Libraries & Extensions
                             MenuRowButton {
                                 compact: true;
-                                title: "Bookmarks";
+                                title: root.is-bookmarked ? "Remove Bookmark" : "Bookmark This Page";
+                                active: root.is-bookmarked;
+                                enabled: !root.is-internal-page;
+                                clicked => {
+                                    root.toggle-bookmark-requested();
+                                    root.toggle-panel("");
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
+                                title: root.bookmark-dials.length > 0 ? ("Bookmarks (" + root.bookmark-dials.length + ")") : "Bookmarks";
                                 shortcut: "Ctrl+Shift+O";
                                 clicked => {
                                     root.navigate-requested("kestrel://bookmarks");
@@ -3424,6 +3941,14 @@ export component AppWindow inherits Window {
                                 clicked => {
                                     root.clear-browsing-data-requested();
                                     root.navigate-requested("kestrel://settings");
+                                    root.toggle-panel("");
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
+                                title: "Customize Home Page...";
+                                clicked => {
+                                    root.navigate-requested("kestrel://customize");
                                     root.toggle-panel("");
                                 }
                             }
