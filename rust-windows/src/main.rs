@@ -1648,12 +1648,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(tab) = c.tm.go_back() {
                 if let Some(ui) = c.ui() {
                     let is_webui = is_cef_webui_url(&tab.url) && c.eng.is_cef_ready();
-                    let norm = |s: &str| s.trim_end_matches('/');
                     let remount = is_webui
                         || (!is_internal_url(&tab.url)
                             && c.eng
                                 .browser_current_url(&tab.id)
-                                .map(|u| norm(&u) != norm(&tab.url))
+                                .map(|u| u.trim_end_matches('/') != tab.url.trim_end_matches('/'))
                                 .unwrap_or(true));
                     if is_webui && c.eng.has_tab_browser(&tab.id) {
                         c.eng.close_tab_browser(&tab.id);
@@ -1678,12 +1677,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(tab) = c.tm.go_forward() {
                 if let Some(ui) = c.ui() {
                     let is_webui = is_cef_webui_url(&tab.url) && c.eng.is_cef_ready();
-                    let norm = |s: &str| s.trim_end_matches('/');
                     let remount = is_webui
                         || (!is_internal_url(&tab.url)
                             && c.eng
                                 .browser_current_url(&tab.id)
-                                .map(|u| norm(&u) != norm(&tab.url))
+                                .map(|u| u.trim_end_matches('/') != tab.url.trim_end_matches('/'))
                                 .unwrap_or(true));
                     if is_webui && c.eng.has_tab_browser(&tab.id) {
                         c.eng.close_tab_browser(&tab.id);

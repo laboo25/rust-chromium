@@ -191,6 +191,10 @@ impl BrowserModule for WebUiServerModule {
         }
     }
 
+    fn on_init(&self, _registry: &ModuleRegistry) -> Result<(), String> {
+        Ok(())
+    }
+
     fn on_shutdown(&self) -> Result<(), String> {
         self.shutdown.store(true, Ordering::Relaxed);
         let _ = TcpStream::connect(&self.listener_addr);
@@ -300,7 +304,7 @@ fn handle_connection(
             let resp = HistoryApiResponse {
                 dark_mode: ss.get().dark_mode,
                 total_count,
-                closed_tabs_count: tm.closed_tabs_count(),
+                closed_tabs_count: tm.list_closed_tabs().len(),
                 finished_downloads_count,
                 entries,
             };
