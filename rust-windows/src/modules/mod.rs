@@ -8,3 +8,4 @@ pub mod favicon_cache;
 pub mod history_store;
 pub mod settings_store;
 pub mod tab_manager;
+pub mod webui_server;

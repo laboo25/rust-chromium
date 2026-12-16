@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  Clock,
   Code2,
   Globe,
   Moon,
@@ -28,14 +29,27 @@ import type {
   BookmarkEntry,
   BrowserTab,
   ChromiumExtension,
+  HistoryEntry,
 } from '../registry/types';
-import { APP_VERSION, MAIN_PROJECT_ROOT } from '../registry/version';
+import {
+  APP_NAME,
+  APP_VERSION,
+  INTERNAL_SCHEME_PREFIX,
+  MAIN_PROJECT_ROOT,
+  internalUrl,
+} from '../registry/version';
+import {
+  type ClearRangeKey,
+  type HistoryFilterKey,
+  HistoryViewModule,
+} from './HistoryViewModule';
 
 interface BrowserSimulatorModuleProps {
   tabs: BrowserTab[];
   activeTabId: string;
   extensions: ChromiumExtension[];
   bookmarks: BookmarkEntry[];
+  historyEntries: HistoryEntry[];
   darkMode: boolean;
   onToggleDarkMode: () => void;
   onSelectTab: (id: string) => void;
@@ -47,6 +61,12 @@ interface BrowserSimulatorModuleProps {
   onGoForward: () => void;
   onReload: () => void;
   onToggleBookmark: () => void;
+  onRemoveBookmark: (url: string) => void;
+  onRemoveHistoryEntry: (id: string) => void;
+  onClearHistory: (
+    range: ClearRangeKey,
+    opts?: { query?: string; filter?: HistoryFilterKey; clearClosedTabs?: boolean },
+  ) => void;
   onToggleExtension: (id: string, enabled: boolean) => void;
   onOpenExtensionsView: () => void;
 }
@@ -117,11 +137,11 @@ const BG_PRESET_CLASSES: Record<HomeBgPreset, { light: string; dark: string; lab
 
 function normalizeUrl(input: string): string {
   const trimmed = input.trim();
-  if (!trimmed) return 'kestrel://start';
+  if (!trimmed) return internalUrl('start');
   if (
     trimmed.startsWith('http://') ||
     trimmed.startsWith('https://') ||
-    trimmed.startsWith('kestrel://')
+    trimmed.startsWith(INTERNAL_SCHEME_PREFIX)
   ) {
     return trimmed;
   }
@@ -136,6 +156,7 @@ export function BrowserSimulatorModule({
   activeTabId,
   extensions,
   bookmarks,
+  historyEntries,
   darkMode,
   onToggleDarkMode,
   onSelectTab,
@@ -147,13 +168,19 @@ export function BrowserSimulatorModule({
   onGoForward,
   onReload,
   onToggleBookmark,
+  onRemoveBookmark,
+  onRemoveHistoryEntry,
+  onClearHistory,
   onToggleExtension,
   onOpenExtensionsView,
 }: BrowserSimulatorModuleProps) {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
-  const [addressDraft, setAddressDraft] = useState(activeTab?.url ?? 'kestrel://start');
+  const [addressDraft, setAddressDraft] = useState(activeTab?.url ?? internalUrl('start'));
   const [homeQuery, setHomeQuery] = useState('');
+  const [omniboxFocused, setOmniboxFocused] = useState(false);
+  const [homeSearchFocused, setHomeSearchFocused] = useState(false);
   const [openPopupExtId, setOpenPopupExtId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [devToolsOpen, setDevToolsOpen] = useState(false);
@@ -169,6 +196,41 @@ export function BrowserSimulatorModule({
       setAddressDraft(activeTab.url);
     }
   }, [activeTab?.id, activeTab?.url]);
+
+  const buildHistorySuggestions = (query: string) => {
+    const q = query.trim().toLowerCase();
+    const isBrowsingInternal = q.startsWith(INTERNAL_SCHEME_PREFIX);
+    const matches: { kind: 'bookmark' | 'history'; title: string; url: string; badge: string }[] = [];
+    const seen = new Set<string>();
+    for (const bm of bookmarks) {
+      if (q && !isBrowsingInternal && !bm.title.toLowerCase().includes(q) && !bm.url.toLowerCase().includes(q)) {
+        continue;
+      }
+      if (!q || isBrowsingInternal) continue;
+      seen.add(bm.url);
+      matches.push({ kind: 'bookmark', title: bm.title, url: bm.url, badge: 'Bookmark' });
+      if (matches.length >= 3) break;
+    }
+    const sortedHistory = [...historyEntries].sort((a, b) => b.visitedAt - a.visitedAt);
+    for (const h of sortedHistory) {
+      if (seen.has(h.url)) continue;
+      if (q && !isBrowsingInternal && !h.title.toLowerCase().includes(q) && !h.url.toLowerCase().includes(q)) {
+        continue;
+      }
+      seen.add(h.url);
+      matches.push({
+        kind: 'history',
+        title: h.title,
+        url: h.url,
+        badge: h.visitCount > 1 ? `History · ${h.visitCount}x` : 'History',
+      });
+      if (matches.length >= 6) break;
+    }
+    return matches;
+  };
+
+  const omniboxSuggestions = omniboxFocused ? buildHistorySuggestions(addressDraft) : [];
+  const homeSuggestions = homeSearchFocused ? buildHistorySuggestions(homeQuery) : [];
 
   const adBlockActive = extensions.some(
     (e) => e.effectType === 'adblock' && e.enabled,
@@ -209,13 +271,27 @@ export function BrowserSimulatorModule({
   };
 
   const renderViewportContent = () => {
-    const url = activeTab?.url ?? 'kestrel://start';
+    const url = activeTab?.url ?? internalUrl('start');
     const pageDarkSurface = darkMode || darkReaderActive;
 
-    if (url === 'kestrel://start') {
+    if (url === internalUrl('history')) {
+      return (
+        <HistoryViewModule
+          entries={historyEntries}
+          pageDarkSurface={pageDarkSurface}
+          onNavigate={onNavigate}
+          onNewTab={onNewTab}
+          onRemoveEntry={onRemoveHistoryEntry}
+          onClearHistory={onClearHistory}
+        />
+      );
+    }
+
+    if (url === internalUrl('start')) {
       const handleHomeSearch = (e: React.FormEvent) => {
         e.preventDefault();
         if (!homeQuery.trim()) return;
+        setHomeSearchFocused(false);
         onNavigate(normalizeUrl(homeQuery));
         setHomeQuery('');
       };
@@ -231,10 +307,10 @@ export function BrowserSimulatorModule({
         >
           <div className="w-full max-w-2xl space-y-7">
             <div className="flex items-center justify-center gap-2.5">
-              <h1 className="text-2xl font-bold tracking-tight">Kestrel</h1>
+              <h1 className="text-2xl font-bold tracking-tight">{APP_NAME}</h1>
             </div>
 
-            <form onSubmit={handleHomeSearch} className="mx-auto max-w-xl">
+            <form onSubmit={handleHomeSearch} className="relative mx-auto max-w-xl">
               <div
                 className={`flex h-12 items-center gap-3 rounded-full border px-4 shadow-sm focus-within:border-blue-600 ${
                   pageDarkSurface || isVivid
@@ -246,8 +322,10 @@ export function BrowserSimulatorModule({
                 <input
                   type="text"
                   value={homeQuery}
+                  onFocus={() => setHomeSearchFocused(true)}
+                  onBlur={() => window.setTimeout(() => setHomeSearchFocused(false), 140)}
                   onChange={(e) => setHomeQuery(e.target.value)}
-                  placeholder="Search the web or enter URL..."
+                  placeholder="Search or enter web address"
                   className="w-full bg-transparent text-sm outline-none placeholder:text-ink-muted"
                 />
                 <button
@@ -258,6 +336,64 @@ export function BrowserSimulatorModule({
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
+
+              {homeSearchFocused && (
+                <div className="absolute left-0 right-0 top-14 z-20 rounded-xl border border-hairline bg-surface p-2 shadow-lg text-ink">
+                  {homeSuggestions.length === 0 ? (
+                    <p className="px-2.5 py-2 text-xs text-ink-muted">
+                      No matching history yet.
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {homeSuggestions.map((s) => (
+                        <button
+                          key={`${s.kind}-${s.url}`}
+                          type="button"
+                          onMouseDown={(ev) => {
+                            ev.preventDefault();
+                            onNavigate(s.url);
+                            setHomeQuery('');
+                            setHomeSearchFocused(false);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-subtle transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold text-ink">{s.title}</p>
+                            <p className="truncate font-mono text-[11px] text-ink-muted">{s.url}</p>
+                          </div>
+                          <span className="rounded bg-blue-600/15 px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 dark:text-blue-400 shrink-0">
+                            {s.badge}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="mt-1.5 flex items-center justify-between border-t border-hairline pt-1.5 px-2">
+                    <button
+                      type="button"
+                      onMouseDown={(ev) => {
+                        ev.preventDefault();
+                        onNavigate(internalUrl('history'));
+                        setHomeSearchFocused(false);
+                      }}
+                      className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                      View Full History
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(ev) => {
+                        ev.preventDefault();
+                        onClearHistory('all');
+                        setHomeSearchFocused(false);
+                      }}
+                      className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline"
+                    >
+                      Clear History
+                    </button>
+                  </div>
+                </div>
+              )}
             </form>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -287,7 +423,7 @@ export function BrowserSimulatorModule({
       );
     }
 
-    if (url === 'kestrel://customize') {
+    if (url === internalUrl('customize')) {
       return (
         <div
           className={`min-h-[440px] p-8 transition-colors duration-150 ${
@@ -616,7 +752,17 @@ export function BrowserSimulatorModule({
                     {!tab.pinned && <span className="truncate">{tab.title}</span>}
                   </button>
 
-                  {!tab.pinned && (
+                  {tab.pinned ? (
+                    <button
+                      type="button"
+                      title="Unpin tab"
+                      aria-label={`Unpin ${tab.title}`}
+                      onClick={() => onTogglePinTab(tab.id)}
+                      className="rounded p-0.5 text-blue-600 dark:text-blue-400 hover:bg-subtle transition-colors shrink-0"
+                    >
+                      <Pin className="h-3 w-3 fill-current" />
+                    </button>
+                  ) : (
                     <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
@@ -677,20 +823,29 @@ export function BrowserSimulatorModule({
               <ArrowRight className="h-4 w-4" />
             </IconActionButton>
             <IconActionButton label="Reload" onClick={onReload}>
-              <RotateCw className="h-4 w-4" />
+              <RotateCw className={`h-4 w-4 ${activeTab?.loading ? 'animate-spin' : ''}`} />
             </IconActionButton>
           </div>
 
-          <form onSubmit={handleAddressSubmit} className="min-w-[200px] flex-1">
+          <form onSubmit={handleAddressSubmit} className="relative min-w-[200px] flex-1">
             <div className="flex h-8 items-center gap-2 rounded-lg border border-hairline bg-canvas px-3 focus-within:border-blue-600">
               <input
                 type="text"
                 aria-label="Omnibox URL input"
                 value={addressDraft}
+                onFocus={() => setOmniboxFocused(true)}
+                onBlur={() => window.setTimeout(() => setOmniboxFocused(false), 140)}
                 onChange={(e) => setAddressDraft(e.target.value)}
                 className="w-full bg-transparent font-mono text-xs text-ink outline-none"
-                placeholder="Search or enter URL (e.g. https://news.kestrel.dev)"
+                placeholder="Search or enter web address"
               />
+              <IconActionButton
+                label="History"
+                active={activeTab?.url === internalUrl('history')}
+                onClick={() => onNavigate(internalUrl('history'))}
+              >
+                <Clock className="h-3.5 w-3.5" />
+              </IconActionButton>
               <IconActionButton
                 label={isBookmarked ? 'Remove Bookmark' : 'Add Bookmark'}
                 active={isBookmarked}
@@ -702,6 +857,57 @@ export function BrowserSimulatorModule({
                 />
               </IconActionButton>
             </div>
+
+            {omniboxFocused && omniboxSuggestions.length > 0 && (
+              <div className="absolute left-0 right-0 top-9 z-30 rounded-xl border border-hairline bg-surface p-2 shadow-lg">
+                <div className="space-y-1">
+                  {omniboxSuggestions.map((s) => (
+                    <button
+                      key={`omni-${s.kind}-${s.url}`}
+                      type="button"
+                      onMouseDown={(ev) => {
+                        ev.preventDefault();
+                        onNavigate(s.url);
+                        setOmniboxFocused(false);
+                      }}
+                      className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-subtle transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-ink">{s.title}</p>
+                        <p className="truncate font-mono text-[11px] text-ink-muted">{s.url}</p>
+                      </div>
+                      <span className="rounded bg-blue-600/15 px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 dark:text-blue-400 shrink-0">
+                        {s.badge}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-1.5 flex items-center justify-between border-t border-hairline pt-1.5 px-2">
+                  <button
+                    type="button"
+                    onMouseDown={(ev) => {
+                      ev.preventDefault();
+                      onNavigate(internalUrl('history'));
+                      setOmniboxFocused(false);
+                    }}
+                    className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    Open Full History
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(ev) => {
+                      ev.preventDefault();
+                      onClearHistory('all');
+                      setOmniboxFocused(false);
+                    }}
+                    className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline"
+                  >
+                    Clear History
+                  </button>
+                </div>
+              </div>
+            )}
           </form>
 
           {/* Chromium Extension Action Bar */}
@@ -713,9 +919,12 @@ export function BrowserSimulatorModule({
                   key={ext.id}
                   label={ext.manifest.actionTitle ?? ext.manifest.name}
                   active={openPopupExtId === ext.id}
-                  onClick={() =>
-                    setOpenPopupExtId((curr) => (curr === ext.id ? null : ext.id))
-                  }
+                  onClick={() => {
+                    setHistoryOpen(false);
+                    setCustomizeOpen(false);
+                    setMenuOpen(false);
+                    setOpenPopupExtId((curr) => (curr === ext.id ? null : ext.id));
+                  }}
                 >
                   {ext.effectType === 'adblock' ? (
                     <ShieldCheck className="h-4 w-4" />
@@ -732,10 +941,23 @@ export function BrowserSimulatorModule({
               Manage ({extensions.filter((e) => e.enabled).length})
             </button>
             <IconActionButton
-              label="Customize Home Page"
-              active={customizeOpen || activeTab?.url === 'kestrel://customize'}
+              label="History"
+              active={historyOpen || activeTab?.url === internalUrl('history')}
               onClick={() => {
                 setOpenPopupExtId(null);
+                setCustomizeOpen(false);
+                setMenuOpen(false);
+                setHistoryOpen((prev) => !prev);
+              }}
+            >
+              <Clock className="h-4 w-4" />
+            </IconActionButton>
+            <IconActionButton
+              label="Customize Home Page"
+              active={customizeOpen || activeTab?.url === internalUrl('customize')}
+              onClick={() => {
+                setOpenPopupExtId(null);
+                setHistoryOpen(false);
                 setMenuOpen(false);
                 setCustomizeOpen((prev) => !prev);
               }}
@@ -747,6 +969,7 @@ export function BrowserSimulatorModule({
               active={menuOpen}
               onClick={() => {
                 setOpenPopupExtId(null);
+                setHistoryOpen(false);
                 setCustomizeOpen(false);
                 setMenuOpen((prev) => !prev);
               }}
@@ -754,6 +977,97 @@ export function BrowserSimulatorModule({
               <MoreVertical className="h-4 w-4" />
             </IconActionButton>
           </div>
+
+          {/* Click-outside backdrop to dismiss open popovers */}
+          {(customizeOpen || historyOpen || menuOpen || openPopupExtId !== null) && (
+            <div
+              className="fixed inset-0 z-10"
+              onClick={() => {
+                setCustomizeOpen(false);
+                setHistoryOpen(false);
+                setMenuOpen(false);
+                setOpenPopupExtId(null);
+              }}
+            />
+          )}
+
+          {/* Toolbar History Quick Popover */}
+          {historyOpen && (
+            <div className="absolute right-20 top-12 z-20 w-80 max-h-[400px] overflow-y-auto rounded-xl border border-hairline bg-surface p-3.5 shadow-lg space-y-2.5">
+              <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
+                <div className="flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-blue-600" />
+                  <h3 className="text-xs font-semibold text-ink">
+                    Recent History ({historyEntries.length})
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate(internalUrl('history'));
+                    setHistoryOpen(false);
+                  }}
+                  className="text-[11px] font-semibold text-blue-600 hover:underline"
+                >
+                  Manage All
+                </button>
+              </div>
+              {historyEntries.length === 0 ? (
+                <p className="py-3 text-center text-xs text-ink-muted">No browsing history yet.</p>
+              ) : (
+                <div className="max-h-52 overflow-y-auto space-y-1">
+                  {historyEntries.slice(0, 8).map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 hover:bg-subtle transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onNavigate(entry.url);
+                          setHistoryOpen(false);
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <p className="truncate text-xs font-medium text-ink">{entry.title}</p>
+                        <p className="truncate font-mono text-[10px] text-ink-muted">{entry.url}</p>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${entry.title}`}
+                        onClick={() => onRemoveHistoryEntry(entry.id)}
+                        className="rounded p-1 text-ink-muted hover:text-red-500 shrink-0"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center justify-between border-t border-hairline pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearHistory('24h');
+                    setHistoryOpen(false);
+                  }}
+                  className="rounded-md border border-hairline px-2 py-1 text-[11px] font-medium text-ink hover:bg-subtle"
+                >
+                  Clear 24h
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate(internalUrl('history'));
+                    setHistoryOpen(false);
+                  }}
+                  className="rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+                >
+                  Clear Data...
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Dedicated Customize Home Page Popup */}
           {customizeOpen && (
@@ -909,17 +1223,30 @@ export function BrowserSimulatorModule({
                 ) : (
                   <div className="max-h-36 overflow-y-auto space-y-1">
                     {bookmarks.map((bm) => (
-                      <button
+                      <div
                         key={bm.url}
-                        type="button"
-                        onClick={() => {
-                          onNavigate(bm.url);
-                          setMenuOpen(false);
-                        }}
-                        className="w-full truncate rounded-lg px-2.5 py-1.5 text-left text-xs text-ink hover:bg-subtle transition-colors"
+                        className="flex items-center justify-between gap-1 rounded-lg px-2 py-1 hover:bg-subtle transition-colors"
                       >
-                        {bm.title}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onNavigate(bm.url);
+                            setMenuOpen(false);
+                          }}
+                          className="min-w-0 flex-1 truncate text-left text-xs text-ink"
+                        >
+                          {bm.title}
+                        </button>
+                        <button
+                          type="button"
+                          title={`Remove ${bm.title}`}
+                          aria-label={`Remove ${bm.title}`}
+                          onClick={() => onRemoveBookmark(bm.url)}
+                          className="rounded p-1 text-ink-muted hover:text-red-500 shrink-0"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -950,7 +1277,18 @@ export function BrowserSimulatorModule({
                 <button
                   type="button"
                   onClick={() => {
-                    onNavigate('kestrel://customize');
+                    onNavigate(internalUrl('history'));
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
+                >
+                  <span>History</span>
+                  <Clock className="h-3.5 w-3.5 text-ink-muted" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate(internalUrl('customize'));
                     setMenuOpen(false);
                   }}
                   className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"

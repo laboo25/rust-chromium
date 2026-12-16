@@ -36,6 +36,14 @@ export interface BookmarkEntry {
   title: string;
 }
 
+export interface HistoryEntry {
+  id: string;
+  url: string;
+  title: string;
+  visitedAt: number;
+  visitCount: number;
+}
+
 export interface AlphaPhaseItem {
   id: string;
   number: string;

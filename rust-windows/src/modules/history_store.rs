@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
+use crate::registry::{
+    is_internal_url, BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
@@ -32,7 +34,7 @@ impl HistoryStoreModule {
     pub fn record_visit(&self, url: &str, title: &str) {
         let trimmed_url = url.trim();
         if trimmed_url.is_empty()
-            || trimmed_url.starts_with("kestrel://")
+            || is_internal_url(trimmed_url)
             || trimmed_url.starts_with("about:")
         {
             return;
@@ -80,10 +82,20 @@ impl HistoryStoreModule {
     }
 
     pub fn remove_by_url(&self, url: &str) {
+        let _ = self.remove_entry(url);
+    }
+
+    pub fn remove_entry(&self, key: &str) -> bool {
+        let mut removed = false;
         if let Ok(mut list) = self.entries.write() {
-            list.retain(|e| e.url != url);
+            let before = list.len();
+            list.retain(|e| e.id != key && e.url != key);
+            removed = list.len() != before;
         }
-        let _ = self.persist();
+        if removed {
+            let _ = self.persist();
+        }
+        removed
     }
 
     pub fn clear_all(&self) {
@@ -91,6 +103,52 @@ impl HistoryStoreModule {
             list.clear();
         }
         let _ = self.persist();
+    }
+
+    pub fn clear_range(&self, range: &str) -> usize {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let cutoff = match range {
+            "hour" => Some(now.saturating_sub(3_600)),
+            "24h" => Some(now.saturating_sub(86_400)),
+            "today" => Some(now.saturating_sub(now % 86_400)),
+            "7d" => Some(now.saturating_sub(7 * 86_400)),
+            "all" => None,
+            _ => Some(now.saturating_sub(86_400)),
+        };
+
+        let mut removed = 0usize;
+        if let Ok(mut list) = self.entries.write() {
+            let before = list.len();
+            match cutoff {
+                None => list.clear(),
+                Some(cut) => list.retain(|e| e.visited_at_unix < cut),
+            }
+            removed = before.saturating_sub(list.len());
+        }
+        if removed > 0 {
+            let _ = self.persist();
+        }
+        removed
+    }
+
+    pub fn clear_matching(&self, time_filter: &str, query: &str) -> usize {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut removed = 0usize;
+        if let Ok(mut list) = self.entries.write() {
+            let before = list.len();
+            list.retain(|e| !matches_history_filter(e, time_filter, query, now));
+            removed = before.saturating_sub(list.len());
+        }
+        if removed > 0 {
+            let _ = self.persist();
+        }
+        removed
     }
 
     fn persist(&self) -> Result<(), String> {
@@ -101,6 +159,29 @@ impl HistoryStoreModule {
         let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
         fs::write(&self.storage_file, json).map_err(|e| e.to_string())
     }
+}
+
+pub fn matches_history_filter(
+    entry: &HistoryEntry,
+    time_filter: &str,
+    query: &str,
+    now_unix: u64,
+) -> bool {
+    let time_ok = match time_filter {
+        "today" => entry.visited_at_unix >= now_unix.saturating_sub(now_unix % 86_400),
+        "24h" => entry.visited_at_unix >= now_unix.saturating_sub(86_400),
+        "7d" => entry.visited_at_unix >= now_unix.saturating_sub(7 * 86_400),
+        "frequent" => entry.visit_count >= 2,
+        _ => true,
+    };
+    if !time_ok {
+        return false;
+    }
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    entry.title.to_ascii_lowercase().contains(&q) || entry.url.to_ascii_lowercase().contains(&q)
 }
 
 impl BrowserModule for HistoryStoreModule {

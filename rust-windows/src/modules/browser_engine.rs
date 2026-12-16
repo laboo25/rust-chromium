@@ -11,9 +11,10 @@ use crate::modules::cef_bindings::{
     CefBaseRefCounted, CefBeforeDownloadCallback, CefBrowser, CefBrowserSettings, CefClient,
     CefCommandLine, CefContextMenuHandler, CefContextMenuParams, CefDisplayHandler,
     CefDownloadHandler, CefDownloadItem, CefDownloadItemCallback, CefFindHandler, CefFrame,
-    CefLifeSpanHandler, CefLoadHandler, CefMainArgs, CefMenuModel, CefPoint, CefRect,
-    CefRequestContextSettings, CefRunContextMenuCallback, CefSettings, CefStringUtf16,
-    CefWindowInfo, LoadedCefApi, OwnedCefString,
+    CefKeyEvent, CefKeyboardHandler, CefLifeSpanHandler, CefLoadHandler, CefMainArgs,
+    CefMenuModel, CefPoint, CefRect, CefRequestContextSettings, CefRunContextMenuCallback,
+    CefSettings, CefStringUtf16, CefWindowInfo, LoadedCefApi, OwnedCefString, EVENTFLAG_ALT_DOWN,
+    EVENTFLAG_CONTROL_DOWN, EVENTFLAG_SHIFT_DOWN, KEYEVENT_RAWKEYDOWN,
 };
 use crate::modules::download_store::{unique_download_path, CefDownloadSnapshot};
 use crate::modules::extension_host::LiveExtensionScript;
@@ -135,7 +136,10 @@ struct CefRuntimeShared {
     browser_to_tab: HashMap<usize, String>,
     incognito_tabs: HashSet<String>,
     is_incognito_window: bool,
+    pending_nav_urls: HashMap<String, String>,
     pending_popup_urls: Vec<String>,
+    pending_shortcuts: Vec<String>,
+    intercept_escape_shortcut: bool,
     pending_context_menus: Vec<PageContextMenuEvent>,
     find_results: HashMap<String, (i32, i32)>,
     download_dir: PathBuf,
@@ -386,11 +390,12 @@ unsafe extern "system" fn lsh_on_after_created(
     };
 
     let bptr = browser as usize;
-    let old_to_release = if let Ok(mut shared) = shared_state().lock() {
+    let (old_to_release, queued_nav_url) = if let Ok(mut shared) = shared_state().lock() {
         let old = shared.tabs.remove(&tab_id).map(|o| {
             shared.browser_to_tab.remove(&o.browser_ptr);
             o.browser_ptr
         });
+        let queued = shared.pending_nav_urls.remove(&tab_id);
         shared.browser_to_tab.insert(bptr, tab_id.clone());
         shared.tabs.insert(
             tab_id,
@@ -405,15 +410,31 @@ unsafe extern "system" fn lsh_on_after_created(
                 can_go_forward: false,
             },
         );
-        old
+        (old, queued)
     } else {
-        None
+        (None, None)
     };
     if let Some(old_ptr) = old_to_release {
         let old_b = old_ptr as *mut CefBrowser;
         if !old_b.is_null() {
             if let Some(rel) = (*old_b).base.release {
                 rel(&mut (*old_b).base);
+            }
+        }
+    }
+    if let Some(next_url) = queued_nav_url {
+        if !next_url.is_empty() {
+            if let Some(get_frame) = (*browser).get_main_frame {
+                let frame = get_frame(browser);
+                if !frame.is_null() {
+                    if let Some(load_url) = (*frame).load_url {
+                        let url_s = OwnedCefString::from_str(&next_url);
+                        load_url(frame, &url_s.raw);
+                    }
+                    if let Some(rel) = (*frame).base.release {
+                        rel(&mut (*frame).base);
+                    }
+                }
             }
         }
     }
@@ -505,7 +526,7 @@ impl KestrelLoadHandler {
                     has_at_least_one_ref: Some(lh_has_at_least_one_ref),
                 },
                 on_loading_state_change: Some(lh_on_loading_state_change),
-                on_load_start: std::ptr::null(),
+                on_load_start: Some(lh_on_load_start),
                 on_load_end: Some(lh_on_load_end),
                 on_load_error: std::ptr::null(),
             },
@@ -570,6 +591,64 @@ unsafe extern "system" fn lh_on_loading_state_change(
                 entry.can_go_forward = can_go_forward != 0;
             }
         }
+    }
+}
+
+unsafe extern "system" fn lh_on_load_start(
+    _self: *mut CefLoadHandler,
+    browser: *mut CefBrowser,
+    frame: *mut CefFrame,
+    _transition_type: c_int,
+) {
+    if browser.is_null() || frame.is_null() {
+        return;
+    }
+    let is_main = (*frame).is_main.map(|f| f(frame) != 0).unwrap_or(false);
+    if !is_main {
+        return;
+    }
+    let frame_url = (*frame)
+        .get_url
+        .map(|f| consume_cef_userfree_string(f(frame)))
+        .unwrap_or_default();
+    if frame_url.is_empty() {
+        return;
+    }
+    let Some(exec_js) = (*frame).execute_java_script else {
+        return;
+    };
+
+    let bptr = browser as usize;
+    let (tab_id, scripts, active_url, active_title) = match shared_state().lock() {
+        Ok(s) => (
+            s.browser_to_tab.get(&bptr).cloned().unwrap_or_default(),
+            s.live_scripts.clone(),
+            s.active_tab_url.clone(),
+            s.active_tab_title.clone(),
+        ),
+        Err(_) => return,
+    };
+
+    if tab_id == "__ext_popup__" || frame_url.starts_with("file:///") {
+        let shim = build_chrome_api_shim(&active_url, &active_title);
+        let code_s = OwnedCefString::from_str(&shim);
+        let src_s = OwnedCefString::from_str("kestrel://extension-shim");
+        exec_js(frame, &code_s.raw, &src_s.raw, 0);
+        return;
+    }
+
+    if !frame_url.starts_with("http://") && !frame_url.starts_with("https://") {
+        return;
+    }
+
+    let has_matching = scripts
+        .iter()
+        .any(|r| r.site_access != "On click" && rule_matches_url(r, &frame_url));
+    if has_matching {
+        let shim = build_chrome_api_shim(&frame_url, "");
+        let shim_s = OwnedCefString::from_str(&shim);
+        let shim_src = OwnedCefString::from_str("kestrel://extension-shim");
+        exec_js(frame, &shim_s.raw, &shim_src.raw, 0);
     }
 }
 
@@ -776,6 +855,20 @@ fn build_chrome_api_shim(active_url: &str, active_title: &str) -> String {
   }}
   if (!c.i18n) {{
     c.i18n = {{ getMessage: function(k){{ return k || ''; }}, getUILanguage: function(){{ return navigator.language || 'en'; }} }};
+  }}
+  if (!c.action) {{
+    c.action = {{
+      setBadgeText: function(_o, cb){{ if (typeof cb === 'function') cb(); return Promise.resolve(); }},
+      setBadgeBackgroundColor: function(_o, cb){{ if (typeof cb === 'function') cb(); return Promise.resolve(); }},
+      setIcon: function(_o, cb){{ if (typeof cb === 'function') cb(); return Promise.resolve(); }},
+      setTitle: function(_o, cb){{ if (typeof cb === 'function') cb(); return Promise.resolve(); }}
+    }};
+  }}
+  if (!c.scripting) {{
+    c.scripting = {{
+      executeScript: function(_o, cb){{ if (typeof cb === 'function') cb([]); return Promise.resolve([]); }},
+      insertCSS: function(_o, cb){{ if (typeof cb === 'function') cb(); return Promise.resolve(); }}
+    }};
   }}
 }})();"#,
         url_json = url_json,
@@ -1518,6 +1611,164 @@ unsafe extern "system" fn dlh_on_download_updated(
 }
 
 #[repr(C)]
+struct KestrelKeyboardHandler {
+    raw: CefKeyboardHandler,
+    ref_count: AtomicUsize,
+}
+
+impl KestrelKeyboardHandler {
+    fn new_raw() -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefKeyboardHandler {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefKeyboardHandler>(),
+                    add_ref: Some(kh_add_ref),
+                    release: Some(kh_release),
+                    has_one_ref: Some(kh_has_one_ref),
+                    has_at_least_one_ref: Some(kh_has_at_least_one_ref),
+                },
+                on_pre_key_event: Some(kh_on_pre_key_event),
+                on_key_event: Some(kh_on_key_event),
+            },
+            ref_count: AtomicUsize::new(1),
+        }))
+    }
+}
+
+unsafe extern "system" fn kh_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelKeyboardHandler);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn kh_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelKeyboardHandler;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn kh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelKeyboardHandler);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn kh_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelKeyboardHandler);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn kh_on_pre_key_event(
+    _self: *mut CefKeyboardHandler,
+    _browser: *mut CefBrowser,
+    event: *const CefKeyEvent,
+    _os_event: *mut c_void,
+    is_keyboard_shortcut: *mut c_int,
+) -> c_int {
+    if event.is_null() {
+        return 0;
+    }
+    let ev = &*event;
+    if ev.type_ != KEYEVENT_RAWKEYDOWN {
+        return 0;
+    }
+    let ctrl = (ev.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
+    let shift = (ev.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
+    let alt = (ev.modifiers & EVENTFLAG_ALT_DOWN) != 0;
+    let vk = ev.windows_key_code;
+
+    let action: Option<&'static str> = if ctrl && shift && !alt {
+        match vk {
+            0x41 => Some("tab-manager"),
+            0x54 => Some("reopen-closed"),
+            0x4F => Some("bookmarks"),
+            0x45 => Some("extensions"),
+            0x4E => Some("incognito-window"),
+            0x50 => Some("incognito-tab"),
+            0x49 => Some("devtools"),
+            0xBB => Some("zoom-in"),
+            _ => None,
+        }
+    } else if ctrl && !shift && !alt {
+        match vk {
+            0x4C => Some("focus-address"),
+            0x54 => Some("new-tab"),
+            0x57 => Some("close-tab"),
+            0x4E => Some("new-window"),
+            0x52 => Some("reload"),
+            0x46 => Some("find"),
+            0x48 => Some("history"),
+            0x4A => Some("downloads"),
+            0xBC => Some("settings"),
+            0x50 => Some("print"),
+            0x55 => Some("view-source"),
+            0xBB | 0x6B => Some("zoom-in"),
+            0xBD | 0x6D => Some("zoom-out"),
+            0x30 | 0x60 => Some("zoom-reset"),
+            0x09 => Some("cycle-tab"),
+            _ => None,
+        }
+    } else if alt && !ctrl && !shift {
+        match vk {
+            0x44 => Some("focus-address"),
+            0x25 => Some("back"),
+            0x27 => Some("forward"),
+            _ => None,
+        }
+    } else if !ctrl && !shift && !alt {
+        match vk {
+            0x74 => Some("reload"),
+            0x7A => Some("fullscreen"),
+            0x7B => Some("devtools"),
+            0x1B => {
+                let intercept = shared_state()
+                    .lock()
+                    .map(|s| s.intercept_escape_shortcut)
+                    .unwrap_or(false);
+                if intercept { Some("escape") } else { None }
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    if let Some(cmd) = action {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.pending_shortcuts.push(cmd.to_string());
+        }
+        if !is_keyboard_shortcut.is_null() {
+            *is_keyboard_shortcut = 1;
+        }
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn kh_on_key_event(
+    _self: *mut CefKeyboardHandler,
+    _browser: *mut CefBrowser,
+    _event: *const CefKeyEvent,
+    _os_event: *mut c_void,
+) -> c_int {
+    0
+}
+
+#[repr(C)]
 struct KestrelClient {
     raw: CefClient,
     ref_count: AtomicUsize,
@@ -1527,6 +1778,7 @@ struct KestrelClient {
     context_menu: *mut KestrelContextMenuHandler,
     download_handler: *mut KestrelDownloadHandler,
     find_handler: *mut KestrelFindHandler,
+    keyboard_handler: *mut KestrelKeyboardHandler,
 }
 
 impl KestrelClient {
@@ -1537,6 +1789,7 @@ impl KestrelClient {
         let context_menu = KestrelContextMenuHandler::new_raw();
         let download_handler = KestrelDownloadHandler::new_raw();
         let find_handler = KestrelFindHandler::new_raw();
+        let keyboard_handler = KestrelKeyboardHandler::new_raw();
         let boxed = Box::new(Self {
             raw: CefClient {
                 base: CefBaseRefCounted {
@@ -1558,7 +1811,7 @@ impl KestrelClient {
                 get_frame_handler: std::ptr::null(),
                 get_permission_handler: std::ptr::null(),
                 get_jsdialog_handler: std::ptr::null(),
-                get_keyboard_handler: std::ptr::null(),
+                get_keyboard_handler: Some(client_get_keyboard_handler),
                 get_life_span_handler: Some(client_get_life_span_handler),
                 get_load_handler: Some(client_get_load_handler),
                 get_print_handler: std::ptr::null(),
@@ -1573,6 +1826,7 @@ impl KestrelClient {
             context_menu,
             download_handler,
             find_handler,
+            keyboard_handler,
         });
         Box::into_raw(boxed) as *mut CefClient
     }
@@ -1612,6 +1866,9 @@ unsafe extern "system" fn client_release(base: *mut CefBaseRefCounted) -> c_int 
         if !boxed.find_handler.is_null() {
             fh_release(&mut (*boxed.find_handler).raw.base);
         }
+        if !boxed.keyboard_handler.is_null() {
+            kh_release(&mut (*boxed.keyboard_handler).raw.base);
+        }
         return 1;
     }
     0
@@ -1631,6 +1888,19 @@ unsafe extern "system" fn client_has_at_least_one_ref(base: *mut CefBaseRefCount
     }
     let this = &*(base as *const KestrelClient);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn client_get_keyboard_handler(
+    self_: *mut CefClient,
+) -> *mut CefKeyboardHandler {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelClient);
+    if !this.keyboard_handler.is_null() {
+        kh_add_ref(&mut (*this.keyboard_handler).raw.base);
+    }
+    this.keyboard_handler as *mut CefKeyboardHandler
 }
 
 unsafe extern "system" fn client_get_download_handler(
@@ -1830,29 +2100,27 @@ fn position_child_hwnd(
     height: i32,
     cutout: Option<(i32, i32, i32, i32)>,
     update_cutout: bool,
+    bring_to_top: bool,
 ) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, ShowWindowAsync, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-        SW_SHOW,
+        SW_SHOWNA,
     };
     let w = width.max(200);
     let h_px = height.max(160);
     unsafe {
         let h = child_hwnd as windows_sys::Win32::Foundation::HWND;
         if visible {
-            SetWindowPos(
-                h,
-                std::ptr::null_mut(),
-                x,
-                y,
-                w,
-                h_px,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-            );
+            let flags = if bring_to_top {
+                SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+            } else {
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+            };
+            SetWindowPos(h, std::ptr::null_mut(), x, y, w, h_px, flags);
             if update_cutout {
                 apply_hwnd_cutout(child_hwnd, x, y, w, h_px, cutout);
             }
-            ShowWindowAsync(h, SW_SHOW);
+            ShowWindowAsync(h, SW_SHOWNA);
         } else {
             if update_cutout {
                 apply_hwnd_cutout(child_hwnd, x, y, w, h_px, None);
@@ -1872,6 +2140,7 @@ fn position_child_hwnd(
     _height: i32,
     _cutout: Option<(i32, i32, i32, i32)>,
     _update_cutout: bool,
+    _bring_to_top: bool,
 ) {
 }
 
@@ -2284,6 +2553,75 @@ impl BrowserEngineModule {
             .lock()
             .map(|mut s| std::mem::take(&mut s.find_results))
             .unwrap_or_default()
+    }
+
+    pub fn set_intercept_escape_shortcut(&self, intercept: bool) {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.intercept_escape_shortcut = intercept;
+        }
+    }
+
+    pub fn drain_shortcut_events(&self) -> Vec<String> {
+        shared_state()
+            .lock()
+            .map(|mut s| s.pending_shortcuts.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn focus_parent_window(&self) {
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(guard) = self.parent_hwnd.read() {
+                if let Some(hwnd) = *guard {
+                    if hwnd != 0 && is_valid_win32_window(hwnd) {
+                        unsafe {
+                            windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(
+                                hwnd as windows_sys::Win32::Foundation::HWND,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn focus_tab_browser(&self, tab_id: &str) {
+        if let Some(browser) = self.get_tab_browser_ptr(tab_id) {
+            unsafe {
+                if let Some(get_host) = (*browser).get_host {
+                    let host = get_host(browser);
+                    if !host.is_null() {
+                        if let Some(set_focus) = (*host).set_focus {
+                            set_focus(host, 1);
+                        }
+                        if let Some(rel) = (*host).base.release {
+                            rel(&mut (*host).base);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn is_child_hwnd_focused(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            let parent = self.parent_hwnd.read().ok().and_then(|g| *g).unwrap_or(0);
+            if parent == 0 {
+                return false;
+            }
+            unsafe {
+                let focused = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus();
+                let parent_h = parent as windows_sys::Win32::Foundation::HWND;
+                if focused.is_null() || focused == parent_h {
+                    return false;
+                }
+                return windows_sys::Win32::UI::WindowsAndMessaging::IsChild(parent_h, focused)
+                    != 0;
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        false
     }
 
     pub fn set_download_preferences(&self, dir: PathBuf, ask_where_to_save: bool) {
@@ -2854,6 +3192,25 @@ impl BrowserEngineModule {
         }
     }
 
+    pub fn browser_current_url(&self, tab_id: &str) -> Option<String> {
+        let browser = self.get_tab_browser_ptr(tab_id)?;
+        unsafe {
+            let get_frame = (*browser).get_main_frame?;
+            let frame = get_frame(browser);
+            if frame.is_null() {
+                return None;
+            }
+            let url = (*frame)
+                .get_url
+                .map(|f| consume_cef_userfree_string(f(frame)))
+                .filter(|u| !u.is_empty());
+            if let Some(rel) = (*frame).base.release {
+                rel(&mut (*frame).base);
+            }
+            url
+        }
+    }
+
     fn ensure_incognito_request_context(&self) -> *mut c_void {
         if let Ok(guard) = self.incognito_ctx_ptr.lock() {
             if *guard != 0 {
@@ -2927,6 +3284,23 @@ impl BrowserEngineModule {
             return;
         }
 
+        // Prevent duplicate concurrent child CefBrowser spawns while initial creation is still async.
+        {
+            let already_pending = self
+                .pending_tabs
+                .lock()
+                .map(|p| p.contains(tab_id))
+                .unwrap_or(false);
+            if already_pending {
+                if let Ok(mut shared) = shared_state().lock() {
+                    shared
+                        .pending_nav_urls
+                        .insert(tab_id.to_string(), url.to_string());
+                }
+                return;
+            }
+        }
+
         if let Ok(mut pending) = self.pending_tabs.lock() {
             pending.insert(tab_id.to_string());
         }
@@ -2988,6 +3362,16 @@ impl BrowserEngineModule {
                 if let Ok(mut pending) = self.pending_tabs.lock() {
                     pending.remove(tab_id);
                 }
+                if let Ok(mut shared) = shared_state().lock() {
+                    shared.pending_nav_urls.remove(tab_id);
+                }
+            }
+        } else {
+            if let Ok(mut pending) = self.pending_tabs.lock() {
+                pending.remove(tab_id);
+            }
+            if let Ok(mut shared) = shared_state().lock() {
+                shared.pending_nav_urls.remove(tab_id);
             }
         }
     }
@@ -3005,13 +3389,14 @@ impl BrowserEngineModule {
             if let Ok(mut layouts) = self.last_hwnd_layouts.lock() {
                 layouts.remove(&ch);
             }
-            position_child_hwnd(ch, false, 0, 0, 200, 160, None, false);
+            position_child_hwnd(ch, false, 0, 0, 200, 160, None, false, false);
         }
         let bptr = shared_state()
             .lock()
             .ok()
             .and_then(|mut s| {
                 s.incognito_tabs.remove(tab_id);
+                s.pending_nav_urls.remove(tab_id);
                 s.tabs.remove(tab_id).map(|e| e.browser_ptr)
             });
         if let Some(ptr) = bptr {
@@ -3052,6 +3437,15 @@ impl BrowserEngineModule {
             .unwrap_or(false)
     }
 
+    pub fn has_tab_browser_or_pending(&self, tab_id: &str) -> bool {
+        self.has_tab_browser(tab_id)
+            || self
+                .pending_tabs
+                .lock()
+                .map(|p| p.contains(tab_id))
+                .unwrap_or(false)
+    }
+
     /// Shows & resizes active main + optional split-pane Chromium child HWNDs with popup region cutouts.
     pub fn sync_viewports(&self, layout: &ViewportLayout) {
         if let Ok(mut guard) = self.parent_hwnd.write() {
@@ -3075,7 +3469,8 @@ impl BrowserEngineModule {
         }
 
         // Prune any destroyed HWNDs directly via Win32 IsWindow without allocations.
-        let mut updates: Vec<(isize, HwndLayoutState, bool)> = Vec::new();
+        let mut updates: Vec<(isize, HwndLayoutState, bool, bool)> = Vec::new();
+        let mut ext_popup_hwnd: Option<(isize, HwndLayoutState)> = None;
         if let Ok(mut map) = self.tab_hwnds.lock() {
             map.retain(|_, h| is_valid_win32_window(*h));
             let mut layouts = self.last_hwnd_layouts.lock().ok();
@@ -3086,7 +3481,8 @@ impl BrowserEngineModule {
             let (sx, sy, sw, sh) = layout.split_rect;
             let (epx, epy, epw, eph) = layout.ext_popup_rect;
             for (tid, child_hwnd) in map.iter() {
-                let desired = if tid == "__ext_popup__" {
+                let is_ext_popup = tid == "__ext_popup__";
+                let desired = if is_ext_popup {
                     HwndLayoutState {
                         visible: layout.ext_popup_visible,
                         x: epx,
@@ -3127,6 +3523,9 @@ impl BrowserEngineModule {
                         cutout: None,
                     }
                 };
+                if is_ext_popup && desired.visible {
+                    ext_popup_hwnd = Some((*child_hwnd, desired));
+                }
 
                 let prev = layouts.as_ref().and_then(|lmap| lmap.get(child_hwnd).copied());
                 if prev == Some(desired) {
@@ -3146,10 +3545,15 @@ impl BrowserEngineModule {
                 if let Some(ref mut lmap) = layouts {
                     lmap.insert(*child_hwnd, desired);
                 }
-                updates.push((*child_hwnd, desired, update_cutout));
+                updates.push((*child_hwnd, desired, update_cutout, is_ext_popup));
             }
         }
-        for (child_hwnd, desired, update_cutout) in updates {
+        let had_updates = !updates.is_empty();
+        let mut ext_popup_updated = false;
+        for (child_hwnd, desired, update_cutout, is_ext_popup) in updates {
+            if is_ext_popup && desired.visible {
+                ext_popup_updated = true;
+            }
             position_child_hwnd(
                 child_hwnd,
                 desired.visible,
@@ -3159,7 +3563,23 @@ impl BrowserEngineModule {
                 desired.h,
                 desired.cutout,
                 update_cutout,
+                is_ext_popup,
             );
+        }
+        if had_updates && !ext_popup_updated {
+            if let Some((ep_hwnd, desired)) = ext_popup_hwnd {
+                position_child_hwnd(
+                    ep_hwnd,
+                    desired.visible,
+                    desired.x,
+                    desired.y,
+                    desired.w,
+                    desired.h,
+                    desired.cutout,
+                    false,
+                    true,
+                );
+            }
         }
     }
 }

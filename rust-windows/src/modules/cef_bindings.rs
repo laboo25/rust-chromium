@@ -466,7 +466,14 @@ pub struct CefLoadHandler {
             can_go_forward: c_int,
         ),
     >,
-    pub on_load_start: *const c_void,
+    pub on_load_start: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefLoadHandler,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            transition_type: c_int,
+        ),
+    >,
     pub on_load_end: Option<
         unsafe extern "system" fn(
             self_: *mut CefLoadHandler,
@@ -700,6 +707,47 @@ pub struct CefDownloadHandler {
     >,
 }
 
+pub const EVENTFLAG_SHIFT_DOWN: u32 = 1 << 1;
+pub const EVENTFLAG_CONTROL_DOWN: u32 = 1 << 2;
+pub const EVENTFLAG_ALT_DOWN: u32 = 1 << 3;
+pub const KEYEVENT_RAWKEYDOWN: c_int = 0;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CefKeyEvent {
+    pub size: usize,
+    pub type_: c_int,
+    pub modifiers: u32,
+    pub windows_key_code: c_int,
+    pub native_key_code: c_int,
+    pub is_system_key: c_int,
+    pub character: u16,
+    pub unmodified_character: u16,
+    pub focus_on_editable_field: c_int,
+}
+
+#[repr(C)]
+pub struct CefKeyboardHandler {
+    pub base: CefBaseRefCounted,
+    pub on_pre_key_event: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefKeyboardHandler,
+            browser: *mut CefBrowser,
+            event: *const CefKeyEvent,
+            os_event: *mut c_void,
+            is_keyboard_shortcut: *mut c_int,
+        ) -> c_int,
+    >,
+    pub on_key_event: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefKeyboardHandler,
+            browser: *mut CefBrowser,
+            event: *const CefKeyEvent,
+            os_event: *mut c_void,
+        ) -> c_int,
+    >,
+}
+
 #[repr(C)]
 pub struct CefClient {
     pub base: CefBaseRefCounted,
@@ -719,7 +767,8 @@ pub struct CefClient {
     pub get_frame_handler: *const c_void,
     pub get_permission_handler: *const c_void,
     pub get_jsdialog_handler: *const c_void,
-    pub get_keyboard_handler: *const c_void,
+    pub get_keyboard_handler:
+        Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefKeyboardHandler>,
     pub get_life_span_handler:
         Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefLifeSpanHandler>,
     pub get_load_handler:

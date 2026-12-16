@@ -47,12 +47,13 @@ jobs:
       - name: Download Open-Source CEF Minimal Distribution
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Continue"
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path cef_dist | Out-Null
+          $pinnedMinimalFile = "cef_binary_131.4.1+g437feba+chromium-131.0.6778.265_windows64_minimal.tar.bz2"
+          $minimalFile = $null
           try {
-            Write-Host "Querying official CEF build index..."
+            Write-Host "Querying official CEF build index for CEF 131..."
             $index = Invoke-RestMethod -Uri "https://cef-builds.spotifycdn.com/index.json" -TimeoutSec 30
-            $minimalFile = $null
             foreach ($ver in $index.windows64.versions) {
               if ($ver.cef_version -like "131.*") {
                 $found = $ver.files | Where-Object { $_.type -eq "minimal" } | Select-Object -First 1
@@ -62,53 +63,64 @@ jobs:
                 }
               }
             }
-            if (-not $minimalFile) {
-              foreach ($ver in $index.windows64.versions) {
-                $found = $ver.files | Where-Object { $_.type -eq "minimal" } | Select-Object -First 1
-                if ($found) {
-                  $minimalFile = $found.name
-                  break
-                }
-              }
-            }
-
-            if ($minimalFile) {
-              $cefUrl = "https://cef-builds.spotifycdn.com/$([uri]::EscapeDataString($minimalFile))"
-              $archivePath = "cef_dist/$minimalFile"
-              Write-Host "Fetching open-source CEF distribution: $cefUrl"
-              Invoke-WebRequest -Uri $cefUrl -OutFile $archivePath -UseBasicParsing
-
-              if (Test-Path $archivePath) {
-                if (Get-Command 7z -ErrorAction SilentlyContinue) {
-                  7z x $archivePath -ocef_dist -y | Out-Null
-                  $innerTar = Get-ChildItem cef_dist -Filter *.tar | Select-Object -First 1
-                  if ($innerTar) {
-                    7z x $innerTar.FullName -ocef_dist -y | Out-Null
-                    Remove-Item $innerTar.FullName -Force -ErrorAction SilentlyContinue
-                  }
-                } else {
-                  tar -xf $archivePath -C cef_dist
-                }
-
-                $extractedRoot = Get-ChildItem cef_dist -Directory | Where-Object { $_.Name -like "cef_binary_*" } | Select-Object -First 1
-                if ($extractedRoot) {
-                  if (Test-Path "$($extractedRoot.FullName)/Release") {
-                    Copy-Item "$($extractedRoot.FullName)/Release" "cef_dist/Release" -Recurse -Force
-                  }
-                  if (Test-Path "$($extractedRoot.FullName)/Resources") {
-                    Copy-Item "$($extractedRoot.FullName)/Resources" "cef_dist/Resources" -Recurse -Force
-                  }
-                }
-                Remove-Item $archivePath -Force -ErrorAction SilentlyContinue
-                Write-Host "CEF runtime extracted successfully."
-              }
-            } else {
-              Write-Warning "No windows64 minimal CEF entry found in index.json; proceeding with Rust + Slint binary build."
-            }
           } catch {
-            Write-Warning "CEF archive download skipped ($($_.Exception.Message)); proceeding with Rust + Slint binary build."
+            Write-Warning "CEF index.json query failed ($($_.Exception.Message)); falling back to pinned CEF 131 archive."
           }
-          $global:LASTEXITCODE = 0
+
+          if (-not $minimalFile) {
+            $minimalFile = $pinnedMinimalFile
+          }
+
+          $encodedName = [uri]::EscapeDataString($minimalFile) -replace '%2B', '%2B'
+          $cefUrl = "https://cef-builds.spotifycdn.com/$encodedName"
+          $archivePath = "cef_dist/$minimalFile"
+          Write-Host "Fetching open-source CEF 131 distribution: $cefUrl"
+          try {
+            Invoke-WebRequest -Uri $cefUrl -OutFile $archivePath -UseBasicParsing
+          } catch {
+            if ($minimalFile -ne $pinnedMinimalFile) {
+              Write-Warning "Primary CEF 131 download failed ($($_.Exception.Message)); retrying pinned CEF 131 archive..."
+              $archivePath = "cef_dist/$pinnedMinimalFile"
+              $cefUrl = "https://cef-builds.spotifycdn.com/$([uri]::EscapeDataString($pinnedMinimalFile))"
+              Invoke-WebRequest -Uri $cefUrl -OutFile $archivePath -UseBasicParsing
+            } else {
+              throw
+            }
+          }
+
+          if (-not (Test-Path $archivePath) -or (Get-Item $archivePath).Length -lt 1048576) {
+            throw "Downloaded CEF archive missing or incomplete: $archivePath"
+          }
+
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            7z x $archivePath -ocef_dist -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z failed extracting bzip2 stream (exit code $LASTEXITCODE)" }
+            $innerTar = Get-ChildItem cef_dist -Filter *.tar | Select-Object -First 1
+            if ($innerTar) {
+              7z x $innerTar.FullName -ocef_dist -y | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "7z failed extracting tar stream (exit code $LASTEXITCODE)" }
+              Remove-Item $innerTar.FullName -Force -ErrorAction SilentlyContinue
+            }
+          } else {
+            tar -xf $archivePath -C cef_dist
+            if ($LASTEXITCODE -ne 0) { throw "tar failed extracting CEF archive (exit code $LASTEXITCODE)" }
+          }
+
+          $extractedRoot = Get-ChildItem cef_dist -Directory | Where-Object { $_.Name -like "cef_binary_*" } | Select-Object -First 1
+          if (-not $extractedRoot) {
+            throw "Extracted CEF root directory (cef_binary_*) not found inside cef_dist"
+          }
+          if (-not (Test-Path "$($extractedRoot.FullName)/Release") -or -not (Test-Path "$($extractedRoot.FullName)/Resources")) {
+            throw "CEF Release or Resources folder missing inside $($extractedRoot.FullName)"
+          }
+          Copy-Item "$($extractedRoot.FullName)/Release" "cef_dist/Release" -Recurse -Force
+          Copy-Item "$($extractedRoot.FullName)/Resources" "cef_dist/Resources" -Recurse -Force
+          Remove-Item $archivePath -Force -ErrorAction SilentlyContinue
+
+          if (-not (Test-Path "cef_dist/Release/libcef.dll") -or -not (Test-Path "cef_dist/Resources/icudtl.dat")) {
+            throw "Required CEF 131 runtime files (libcef.dll / icudtl.dat) missing after extraction."
+          }
+          Write-Host "CEF 131 runtime extracted and verified successfully."
 
       - name: Check & Build Rust + Slint Browser
         run: |
@@ -140,11 +152,14 @@ jobs:
           if (Test-Path (Join-Path $rootDir "docs\alpha-version.md")) {
             Copy-Item (Join-Path $rootDir "docs\alpha-version.md") $outDir -Force
           }
-          if (Test-Path (Join-Path $rootDir "cef_dist\Release")) {
-            Copy-Item (Join-Path $rootDir "cef_dist\Release\*") $outDir -Recurse -Force
+          if (-not (Test-Path (Join-Path $rootDir "cef_dist\Release\libcef.dll")) -or -not (Test-Path (Join-Path $rootDir "cef_dist\Resources\icudtl.dat"))) {
+            throw "CEF 131 runtime files missing from cef_dist before packaging."
           }
-          if (Test-Path (Join-Path $rootDir "cef_dist\Resources")) {
-            Copy-Item (Join-Path $rootDir "cef_dist\Resources\*") $outDir -Recurse -Force
+          Copy-Item (Join-Path $rootDir "cef_dist\Release\*") $outDir -Recurse -Force
+          Copy-Item (Join-Path $rootDir "cef_dist\Resources\*") $outDir -Recurse -Force
+
+          if (-not (Test-Path (Join-Path $outDir "libcef.dll")) -or -not (Test-Path (Join-Path $outDir "icudtl.dat"))) {
+            throw "Portable output directory missing libcef.dll or icudtl.dat."
           }
 
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }

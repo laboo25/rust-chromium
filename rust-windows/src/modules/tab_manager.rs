@@ -8,7 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::modules::bookmark_store::BookmarkEntry;
-use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
+use crate::modules::history_store::HistoryEntry;
+use crate::registry::{
+    internal_url, is_internal_url, APP_NAME, APP_VERSION, BrowserModule, INTERNAL_SCHEME,
+    INTERNAL_SCHEME_PREFIX, ModuleDescriptor, ModulePhase, ModuleRegistry,
+};
 
 pub const ISLAND_COLORS: &[&str] = &[
     "blue", "purple", "green", "amber", "rose", "teal", "slate",
@@ -73,6 +77,7 @@ pub struct OmniboxSuggestion {
     pub title: String,
     pub url: String,
     pub kind: &'static str,
+    pub badge: String,
 }
 
 pub struct TabManagerModule {
@@ -82,6 +87,7 @@ pub struct TabManagerModule {
     closed_tabs: RwLock<Vec<ClosedTabEntry>>,
     default_search_engine: RwLock<String>,
     next_color_idx: RwLock<usize>,
+    is_incognito_window: RwLock<bool>,
 }
 
 fn unix_now_secs() -> u64 {
@@ -187,6 +193,13 @@ impl TabManagerModule {
             closed_tabs: RwLock::new(Vec::new()),
             default_search_engine: RwLock::new("duckduckgo".to_string()),
             next_color_idx: RwLock::new(0),
+            is_incognito_window: RwLock::new(false),
+        }
+    }
+
+    pub fn set_incognito_window(&self, incognito: bool) {
+        if let Ok(mut w) = self.is_incognito_window.write() {
+            *w = incognito;
         }
     }
 
@@ -325,12 +338,20 @@ impl TabManagerModule {
         group_id: Option<String>,
         is_incognito: bool,
     ) -> BrowserTab {
+        let eff_incognito = is_incognito
+            || self.is_incognito_window.read().map(|v| *v).unwrap_or(false);
         let id = Uuid::new_v4().to_string();
         let engine = self.get_default_search_engine();
         let normalized = normalize_omnibox_input_with_engine(url, &engine);
         let derived_title = title
             .map(|t| t.to_string())
-            .unwrap_or_else(|| derive_tab_title(&normalized));
+            .unwrap_or_else(|| {
+                if eff_incognito && normalized == "kestrel://start" {
+                    "Incognito Tab".to_string()
+                } else {
+                    derive_tab_title(&normalized)
+                }
+            });
         let tab = BrowserTab {
             id: id.clone(),
             title: derived_title,
@@ -344,7 +365,7 @@ impl TabManagerModule {
             history: vec![normalized],
             history_index: 0,
             group_id: group_id.clone(),
-            is_incognito,
+            is_incognito: eff_incognito,
             is_muted: false,
         };
         if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
@@ -373,6 +394,16 @@ impl TabManagerModule {
     }
 
     pub fn open_tab_after(&self, anchor_id: &str, url: &str, title: Option<&str>) -> BrowserTab {
+        self.open_tab_after_with_incognito(anchor_id, url, title, false)
+    }
+
+    pub fn open_tab_after_with_incognito(
+        &self,
+        anchor_id: &str,
+        url: &str,
+        title: Option<&str>,
+        force_incognito: bool,
+    ) -> BrowserTab {
         let id = Uuid::new_v4().to_string();
         let engine = self.get_default_search_engine();
         let normalized = normalize_omnibox_input_with_engine(url, &engine);
@@ -381,7 +412,9 @@ impl TabManagerModule {
             .unwrap_or_else(|| derive_tab_title(&normalized));
         let anchor_meta = self.get_tab(anchor_id);
         let anchor_group = anchor_meta.as_ref().and_then(|t| t.group_id.clone());
-        let anchor_incognito = anchor_meta.as_ref().map(|t| t.is_incognito).unwrap_or(false);
+        let anchor_incognito = anchor_meta.as_ref().map(|t| t.is_incognito).unwrap_or(false)
+            || force_incognito
+            || self.is_incognito_window.read().map(|v| *v).unwrap_or(false);
         let tab = BrowserTab {
             id: id.clone(),
             title: derived_title,
@@ -562,6 +595,7 @@ impl TabManagerModule {
     }
 
     pub fn close_tab(&self, tab_id: &str) -> bool {
+        let is_incog_win = self.is_incognito_window.read().map(|v| *v).unwrap_or(false);
         let mut closed_tab_snap: Option<(BrowserTab, Vec<TabGroup>)> = None;
         let mut closed_ok = false;
         if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
@@ -572,7 +606,7 @@ impl TabManagerModule {
                         closed_tab_snap = Some((only.clone(), groups_snap));
                         let fresh_id = Uuid::new_v4().to_string();
                         only.id = fresh_id.clone();
-                        only.title = "New Tab".to_string();
+                        only.title = if is_incog_win { "Incognito Tab" } else { "New Tab" }.to_string();
                         only.url = "kestrel://start".to_string();
                         only.favicon_url = None;
                         only.is_loading = false;
@@ -582,6 +616,7 @@ impl TabManagerModule {
                         only.history = vec!["kestrel://start".to_string()];
                         only.history_index = 0;
                         only.group_id = None;
+                        only.is_incognito = is_incog_win;
                         only.is_muted = false;
                         groups.clear();
                         if let Ok(mut active) = self.active_tab_id.write() {
@@ -878,23 +913,39 @@ impl TabManagerModule {
     }
 
     pub fn toggle_group_collapsed(&self, group_id: &str) -> Option<bool> {
-        let (Ok(list), Ok(mut groups)) = (self.tabs.read(), self.groups.write()) else {
-            return None;
+        let (now_collapsed, collapsed_ids) = {
+            let mut groups = self.groups.write().ok()?;
+            let group = groups.iter_mut().find(|g| g.id == group_id)?;
+            group.collapsed = !group.collapsed;
+            let now_collapsed = group.collapsed;
+            let collapsed_ids: HashSet<String> = groups
+                .iter()
+                .filter(|g| g.collapsed)
+                .map(|g| g.id.clone())
+                .collect();
+            (now_collapsed, collapsed_ids)
         };
-        let group = groups.iter_mut().find(|g| g.id == group_id)?;
-        group.collapsed = !group.collapsed;
-        let now_collapsed = group.collapsed;
-        drop(groups);
 
-        // If collapsing the island that owns the active tab, switch active to another visible tab if available.
+        let list = self.tabs.read().ok()?;
+        // If collapsing the island that owns the active tab, switch active to another visible (non-collapsed) tab if available.
         if now_collapsed {
             let active_id = self.active_tab_id.read().ok().and_then(|a| a.clone());
-            let active_in_group = active_id.as_deref().map(|aid| {
-                list.iter()
-                    .any(|t| t.id == aid && t.group_id.as_deref() == Some(group_id))
-            }).unwrap_or(false);
+            let active_in_group = active_id
+                .as_deref()
+                .map(|aid| {
+                    list.iter()
+                        .any(|t| t.id == aid && t.group_id.as_deref() == Some(group_id))
+                })
+                .unwrap_or(false);
             if active_in_group {
-                if let Some(other) = list.iter().find(|t| t.group_id.as_deref() != Some(group_id)) {
+                if let Some(other) = list.iter().find(|t| {
+                    t.group_id.as_deref() != Some(group_id)
+                        && !t
+                            .group_id
+                            .as_deref()
+                            .map(|gid| collapsed_ids.contains(gid))
+                            .unwrap_or(false)
+                }) {
                     if let Ok(mut active) = self.active_tab_id.write() {
                         *active = Some(other.id.clone());
                     }
@@ -925,6 +976,7 @@ impl TabManagerModule {
     }
 
     pub fn close_group(&self, group_id: &str) -> Vec<String> {
+        let is_incog_win = self.is_incognito_window.read().map(|v| *v).unwrap_or(false);
         let mut closed_ids = Vec::new();
         let mut closed_snaps = Vec::new();
         let groups_snap = self.groups.read().map(|g| g.clone()).unwrap_or_default();
@@ -943,7 +995,7 @@ impl TabManagerModule {
                 let fresh_id = Uuid::new_v4().to_string();
                 remaining.push(BrowserTab {
                     id: fresh_id.clone(),
-                    title: "New Tab".to_string(),
+                    title: if is_incog_win { "Incognito Tab" } else { "New Tab" }.to_string(),
                     url: "kestrel://start".to_string(),
                     favicon_url: None,
                     is_loading: false,
@@ -954,7 +1006,7 @@ impl TabManagerModule {
                     history: vec!["kestrel://start".to_string()],
                     history_index: 0,
                     group_id: None,
-                    is_incognito: false,
+                    is_incognito: is_incog_win,
                     is_muted: false,
                 });
                 if let Ok(mut active) = self.active_tab_id.write() {
@@ -1091,29 +1143,42 @@ impl TabManagerModule {
             list.swap(pos, pos - 1);
             return true;
         }
-        // Moving into or out of an island cleanly:
-        if prev_gid.is_some() && cur_gid.is_none() {
-            // Join the adjacent left island at its end.
-            list[pos].group_id = prev_gid;
+        let collapsed_groups: HashSet<String> = groups
+            .iter()
+            .filter(|g| g.collapsed)
+            .map(|g| g.id.clone())
+            .collect();
+        // Moving into an expanded island or cleanly jumping over a collapsed island:
+        if let (None, Some(pgid)) = (&cur_gid, &prev_gid) {
+            if collapsed_groups.contains(pgid) {
+                let prev_start = list
+                    .iter()
+                    .position(|t| t.group_id.as_deref() == Some(pgid.as_str()))
+                    .unwrap_or(pos - 1);
+                let item = list.remove(pos);
+                let insert_idx = prev_start.min(list.len());
+                list.insert(insert_idx, item);
+            } else {
+                list[pos].group_id = Some(pgid.clone());
+            }
             normalize_island_layout(&mut list, &mut groups);
             return true;
         }
-        if cur_gid.is_some() && prev_gid.is_none() {
-            // Leave current island to the left, or jump before the island.
-            let gid = cur_gid.unwrap();
+        // Moving out of the current island at its left boundary (even when adjacent to another island):
+        if let Some(gid) = cur_gid {
             let island_start = list
                 .iter()
                 .position(|t| t.group_id.as_deref() == Some(gid.as_str()))
                 .unwrap_or(pos);
             if pos == island_start {
-                list[pos].group_id = None;
-                let item = list.remove(pos);
-                list.insert(island_start, item);
+                let mut item = list.remove(pos);
+                item.group_id = None;
+                let insert_idx = island_start.min(list.len());
+                list.insert(insert_idx, item);
                 normalize_island_layout(&mut list, &mut groups);
                 return true;
             }
         }
-        // Jumping across another island: swap island blocks or move tab before prev island
         list.swap(pos, pos - 1);
         normalize_island_layout(&mut list, &mut groups);
         true
@@ -1135,22 +1200,39 @@ impl TabManagerModule {
             list.swap(pos, pos + 1);
             return true;
         }
-        if next_gid.is_some() && cur_gid.is_none() {
-            list[pos].group_id = next_gid;
+        let collapsed_groups: HashSet<String> = groups
+            .iter()
+            .filter(|g| g.collapsed)
+            .map(|g| g.id.clone())
+            .collect();
+        // Moving into an expanded island or cleanly jumping over a collapsed island:
+        if let (None, Some(ngid)) = (&cur_gid, &next_gid) {
+            if collapsed_groups.contains(ngid) {
+                let item = list.remove(pos);
+                let next_end = list
+                    .iter()
+                    .rposition(|t| t.group_id.as_deref() == Some(ngid.as_str()))
+                    .map(|p| p + 1)
+                    .unwrap_or(pos);
+                let insert_idx = next_end.min(list.len());
+                list.insert(insert_idx, item);
+            } else {
+                list[pos].group_id = Some(ngid.clone());
+            }
             normalize_island_layout(&mut list, &mut groups);
             return true;
         }
-        if cur_gid.is_some() && next_gid.is_none() {
-            let gid = cur_gid.unwrap();
+        // Moving out of the current island at its right boundary (even when adjacent to another island):
+        if let Some(gid) = cur_gid {
             let island_end = list
                 .iter()
                 .rposition(|t| t.group_id.as_deref() == Some(gid.as_str()))
                 .unwrap_or(pos);
             if pos == island_end {
-                list[pos].group_id = None;
-                let item = list.remove(pos);
-                let target = island_end.min(list.len());
-                list.insert(target, item);
+                let mut item = list.remove(pos);
+                item.group_id = None;
+                let insert_idx = island_end.min(list.len());
+                list.insert(insert_idx, item);
                 normalize_island_layout(&mut list, &mut groups);
                 return true;
             }
@@ -1339,10 +1421,15 @@ impl TabManagerModule {
         if tab.history_index == 0 {
             return Some(tab.clone());
         }
+        let old_url = tab.url.clone();
         tab.history_index -= 1;
         let url = tab.history[tab.history_index].clone();
+        if url == "kestrel://start" || derive_tab_title(&old_url) != derive_tab_title(&url) {
+            tab.favicon_url = None;
+        }
         tab.url = url.clone();
         tab.title = derive_tab_title(&url);
+        tab.is_loading = !url.starts_with("kestrel://");
         tab.can_go_back = tab.history_index > 0;
         tab.can_go_forward = tab.history_index + 1 < tab.history.len();
         Some(tab.clone())
@@ -1355,10 +1442,15 @@ impl TabManagerModule {
         if tab.history_index + 1 >= tab.history.len() {
             return Some(tab.clone());
         }
+        let old_url = tab.url.clone();
         tab.history_index += 1;
         let url = tab.history[tab.history_index].clone();
+        if url == "kestrel://start" || derive_tab_title(&old_url) != derive_tab_title(&url) {
+            tab.favicon_url = None;
+        }
         tab.url = url.clone();
         tab.title = derive_tab_title(&url);
+        tab.is_loading = !url.starts_with("kestrel://");
         tab.can_go_back = tab.history_index > 0;
         tab.can_go_forward = tab.history_index + 1 < tab.history.len();
         Some(tab.clone())
@@ -1451,6 +1543,7 @@ impl TabManagerModule {
         &self,
         raw_query: &str,
         bookmarks: &[BookmarkEntry],
+        history: &[HistoryEntry],
     ) -> Vec<OmniboxSuggestion> {
         let q = raw_query.trim().to_ascii_lowercase();
         if q.is_empty() {
@@ -1468,14 +1561,16 @@ impl TabManagerModule {
                         title: bm.title.clone(),
                         url: bm.url.clone(),
                         kind: "bookmark",
+                        badge: "Bookmark".to_string(),
                     });
                 }
             }
-            if out.len() >= 4 {
+            if out.len() >= 3 {
                 break;
             }
         }
 
+        let mut tab_hits = 0usize;
         if let Ok(list) = self.tabs.read() {
             for tab in list.iter() {
                 if tab.url == "kestrel://start" {
@@ -1489,42 +1584,99 @@ impl TabManagerModule {
                             title: tab.title.clone(),
                             url: tab.url.clone(),
                             kind: "tab",
+                            badge: "Open Tab".to_string(),
                         });
+                        tab_hits += 1;
                     }
                 }
-                if out.len() >= 6 {
+                if tab_hits >= 2 {
                     break;
                 }
             }
         }
 
+        let mut history_matches: Vec<&HistoryEntry> = history
+            .iter()
+            .filter(|h| {
+                h.title.to_ascii_lowercase().contains(&q)
+                    || h.url.to_ascii_lowercase().contains(&q)
+            })
+            .collect();
+        history_matches.sort_by(|a, b| {
+            let a_prefix = a.title.to_ascii_lowercase().starts_with(&q)
+                || a.url
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_start_matches("www.")
+                    .to_ascii_lowercase()
+                    .starts_with(&q);
+            let b_prefix = b.title.to_ascii_lowercase().starts_with(&q)
+                || b.url
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_start_matches("www.")
+                    .to_ascii_lowercase()
+                    .starts_with(&q);
+            b_prefix
+                .cmp(&a_prefix)
+                .then_with(|| b.visit_count.cmp(&a.visit_count))
+                .then_with(|| b.visited_at_unix.cmp(&a.visited_at_unix))
+        });
+        let mut hist_hits = 0usize;
+        for h in history_matches {
+            if seen_urls.insert(h.url.clone()) {
+                let badge = if h.visit_count > 1 {
+                    format!("History · {}x", h.visit_count)
+                } else {
+                    "History".to_string()
+                };
+                out.push(OmniboxSuggestion {
+                    title: h.title.clone(),
+                    url: h.url.clone(),
+                    kind: "history",
+                    badge,
+                });
+                hist_hits += 1;
+            }
+            if hist_hits >= 4 || out.len() >= 8 {
+                break;
+            }
+        }
+
         let builtin_pages = [
-            ("Customize Home Page (edge://customize)", "kestrel://customize"),
-            ("Kestrel Extension Store", "kestrel://store"),
-            ("Extensions Manager (edge://extensions)", "kestrel://extensions"),
-            ("Browser Settings (edge://settings)", "kestrel://settings"),
-            ("Browsing History (edge://history)", "kestrel://history"),
-            ("Bookmarks Manager (edge://favorites)", "kestrel://bookmarks"),
-            ("Downloads Manager (edge://downloads)", "kestrel://downloads"),
+            ("Customize Home Page", "customize"),
+            ("Extension Store", "store"),
+            ("Extensions Manager", "extensions"),
+            ("Browser Settings", "settings"),
+            ("Browsing History", "history"),
+            ("Bookmarks Manager", "bookmarks"),
+            ("Downloads Manager", "downloads"),
         ];
-        for (ptitle, purl) in builtin_pages {
-            if ptitle.to_ascii_lowercase().contains(&q) || purl.contains(&q) {
-                if seen_urls.insert(purl.to_string()) {
+        for (ptitle, slug) in builtin_pages {
+            let purl = internal_url(slug);
+            let full_title = if slug == "store" {
+                format!("{} {}", APP_NAME, ptitle)
+            } else {
+                ptitle.to_string()
+            };
+            if full_title.to_ascii_lowercase().contains(&q) || purl.contains(&q) {
+                if seen_urls.insert(purl.clone()) {
                     out.push(OmniboxSuggestion {
-                        title: ptitle.to_string(),
-                        url: purl.to_string(),
+                        title: full_title,
+                        url: purl,
                         kind: "page",
+                        badge: "Page".to_string(),
                     });
                 }
             }
-            if out.len() >= 5 {
+            if out.len() >= 9 {
                 break;
             }
         }
 
         let engine = self.get_default_search_engine();
         let normalized = normalize_omnibox_input_with_engine(raw_query, &engine);
-        if normalized != "kestrel://start" && seen_urls.insert(normalized.clone()) {
+        if normalized != internal_url("start") && seen_urls.insert(normalized.clone()) {
             let engine_label = match engine.as_str() {
                 "google" => "Google",
                 "github" => "GitHub",
@@ -1539,9 +1691,28 @@ impl TabManagerModule {
                 title: label,
                 url: normalized,
                 kind: "search",
+                badge: engine_label.to_string(),
             });
         }
-        out.truncate(6);
+        out.truncate(9);
+        out
+    }
+
+    pub fn recent_history_suggestions(&self, history: &[HistoryEntry], limit: usize) -> Vec<OmniboxSuggestion> {
+        let mut out = Vec::new();
+        for h in history.iter().take(limit) {
+            let badge = if h.visit_count > 1 {
+                format!("History · {}x", h.visit_count)
+            } else {
+                "History".to_string()
+            };
+            out.push(OmniboxSuggestion {
+                title: h.title.clone(),
+                url: h.url.clone(),
+                kind: "history",
+                badge,
+            });
+        }
         out
     }
 }
@@ -1568,40 +1739,42 @@ pub fn encode_query_component(input: &str) -> String {
 
 pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String {
     let trimmed = input.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("kestrel://start") {
-        return "kestrel://start".to_string();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(&internal_url("start")) {
+        return internal_url("start");
     }
     let lowered = trimmed.trim_end_matches('/').to_ascii_lowercase();
-    match lowered.as_str() {
-        "kestrel://extensions" | "edge://extensions" | "chrome://extensions" => {
-            return "kestrel://extensions".to_string();
+    if let Some(slug) = lowered.strip_prefix(INTERNAL_SCHEME_PREFIX) {
+        return match slug {
+            "extensions/store" | "store" => internal_url("store"),
+            "extensions" => internal_url("extensions"),
+            "settings" => internal_url("settings"),
+            "history" => internal_url("history"),
+            "bookmarks" | "favorites" => internal_url("bookmarks"),
+            "downloads" => internal_url("downloads"),
+            "customize" => internal_url("customize"),
+            "start" | "newtab" => internal_url("start"),
+            _ => internal_url(slug),
+        };
+    }
+    if let Some(slug) = lowered
+        .strip_prefix("edge://")
+        .or_else(|| lowered.strip_prefix("chrome://"))
+    {
+        match slug {
+            "extensions" => return internal_url("extensions"),
+            "extensions/store" => return internal_url("store"),
+            "settings" => return internal_url("settings"),
+            "history" => return internal_url("history"),
+            "favorites" | "bookmarks" => return internal_url("bookmarks"),
+            "downloads" => return internal_url("downloads"),
+            "customize" => return internal_url("customize"),
+            "newtab" => return internal_url("start"),
+            _ => {}
         }
-        "kestrel://store" | "kestrel://extensions/store" | "edge://extensions/store" => {
-            return "kestrel://store".to_string();
-        }
-        "kestrel://settings" | "edge://settings" | "chrome://settings" => {
-            return "kestrel://settings".to_string();
-        }
-        "kestrel://history" | "edge://history" | "chrome://history" => {
-            return "kestrel://history".to_string();
-        }
-        "kestrel://bookmarks" | "edge://favorites" | "chrome://bookmarks" => {
-            return "kestrel://bookmarks".to_string();
-        }
-        "kestrel://downloads" | "edge://downloads" | "chrome://downloads" => {
-            return "kestrel://downloads".to_string();
-        }
-        "kestrel://customize" | "edge://customize" | "chrome://customize" => {
-            return "kestrel://customize".to_string();
-        }
-        "edge://newtab" | "chrome://newtab" => {
-            return "kestrel://start".to_string();
-        }
-        _ => {}
     }
     if trimmed.starts_with("http://")
         || trimmed.starts_with("https://")
-        || trimmed.starts_with("kestrel://")
+        || is_internal_url(trimmed)
         || trimmed.starts_with("chrome://")
     {
         return trimmed.to_string();
@@ -1625,17 +1798,20 @@ pub fn normalize_omnibox_input(input: &str) -> String {
 }
 
 pub fn derive_tab_title(url: &str) -> String {
-    match url {
-        "kestrel://start" => return "New Tab".to_string(),
-        "kestrel://extensions" => return "Extensions".to_string(),
-        "kestrel://store" => return "Extension Store".to_string(),
-        "kestrel://settings" => return "Settings".to_string(),
-        "kestrel://history" => return "History".to_string(),
-        "kestrel://bookmarks" => return "Bookmarks".to_string(),
-        "kestrel://downloads" => return "Downloads".to_string(),
-        "kestrel://customize" => return "Customize Home".to_string(),
-        _ => {}
+    if let Some(slug) = url.strip_prefix(INTERNAL_SCHEME_PREFIX) {
+        match slug {
+            "start" => return "New Tab".to_string(),
+            "extensions" => return "Extensions".to_string(),
+            "store" => return "Extension Store".to_string(),
+            "settings" => return "Settings".to_string(),
+            "history" => return "History".to_string(),
+            "bookmarks" => return "Bookmarks".to_string(),
+            "downloads" => return "Downloads".to_string(),
+            "customize" => return "Customize Home".to_string(),
+            _ => {}
+        }
     }
+    let _ = INTERNAL_SCHEME;
     if let Some(stripped) = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))

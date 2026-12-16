@@ -23,10 +23,13 @@ use modules::download_store::{
 };
 use modules::extension_host::ExtensionHostModule;
 use modules::favicon_cache::FaviconCacheModule;
-use modules::history_store::HistoryStoreModule;
+use modules::history_store::{matches_history_filter, HistoryStoreModule};
 use modules::settings_store::{effective_download_dir, pick_download_folder, SettingsStoreModule};
-use modules::tab_manager::TabManagerModule;
-use registry::{BrowserModule, ModuleRegistry, APP_VERSION};
+use modules::tab_manager::{derive_tab_title, TabManagerModule};
+use modules::webui_server::{
+    is_cef_webui_url, resolve_cef_url_for_internal, WebUiAction, WebUiServerModule,
+};
+use registry::{is_internal_url, BrowserModule, ModuleRegistry, APP_VERSION};
 
 slint::include_modules!();
 
@@ -51,6 +54,7 @@ struct AppCtx {
     fc: Arc<FaviconCacheModule>,
     cb: Arc<CommandBusModule>,
     eng: Arc<BrowserEngineModule>,
+    webui: Arc<WebUiServerModule>,
     active_profile_id: Rc<RefCell<String>>,
     direct_download_controls: Arc<Mutex<HashMap<String, DirectDownloadControl>>>,
     last_synced_url_tab: Rc<RefCell<String>>,
@@ -140,7 +144,7 @@ impl AppCtx {
     }
 
     fn nav_and_sync(&self, ui: &AppWindow, tab_id: &str, url: &str, force_remount: bool) {
-        if !url.starts_with("kestrel://") && !url.starts_with("about:") {
+        if !is_internal_url(url) && !url.starts_with("about:") {
             let title = self
                 .tm
                 .get_tab(tab_id)
@@ -287,6 +291,25 @@ fn compute_ext_popup_rect(ui: &AppWindow) -> (bool, (i32, i32, i32, i32)) {
     }
 }
 
+fn compute_ext_popup_fallback_rect(ui: &AppWindow) -> (i32, i32, i32, i32) {
+    let sz = ui.window().size();
+    let scale = ui.window().scale_factor().max(1.0);
+    let wl = (sz.width as f32 / scale).max(680.0);
+    let hl = (sz.height as f32 / scale).max(460.0);
+    let w_log = 360.0_f32;
+    let x_log = (wl - w_log - 160.0).min(wl - w_log - 8.0).max(12.0) + 1.0;
+    let find_offset = if ui.get_find_bar_open() { 38.0 } else { 0.0 };
+    let y_log = 76.0 + find_offset + 6.0 + 44.0;
+    let cw_log = 358.0_f32;
+    let ch_log = (430.0_f32.min((hl - 96.0).max(160.0)) - 45.0).max(160.0);
+    (
+        (x_log * scale).round() as i32,
+        (y_log * scale).round() as i32,
+        (cw_log * scale).round() as i32,
+        (ch_log * scale).round() as i32,
+    )
+}
+
 fn sync_cef_viewport_for_active_tab_with_size(
     ui: &AppWindow,
     tm: &TabManagerModule,
@@ -295,22 +318,28 @@ fn sync_cef_viewport_for_active_tab_with_size(
 ) {
     if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
         if let Some(active) = tm.active_tab() {
-            eng.set_active_tab_snapshot(&active.url, &active.title);
-            let main_visible = !active.url.starts_with("kestrel://");
+            let cef_ready = eng.is_cef_ready();
+            let is_webui = is_cef_webui_url(&active.url) && cef_ready;
+            let main_visible = !is_internal_url(&active.url) || is_webui;
             let split_url = ui.get_split_url().to_string();
             let split_visible = ui.get_split_tabs_enabled()
                 && !split_url.trim().is_empty()
-                && !split_url.starts_with("kestrel://");
+                && !is_internal_url(&split_url);
             let (main_rect, split_rect) = match override_size {
                 Some((w, h)) => compute_viewport_layout_rects_for_size(ui, w, h),
                 None => compute_viewport_layout_rects(ui),
             };
-            if main_visible && !eng.has_tab_browser(&active.id) {
+            if main_visible && !eng.has_tab_browser_or_pending(&active.id) {
                 let (mx, my, mw, mh) = main_rect;
+                let mount_url = if is_webui {
+                    resolve_cef_url_for_internal(&active.url).unwrap_or_else(|| active.url.clone())
+                } else {
+                    active.url.clone()
+                };
                 eng.mount_tab_in_hwnd_with_options(
                     &active.id,
                     hwnd,
-                    &active.url,
+                    &mount_url,
                     mx,
                     my,
                     mw,
@@ -365,7 +394,7 @@ fn navigate_tab_and_sync(
     if ui.get_active_panel() == "omnibox" {
         ui.set_active_panel(SharedString::from(""));
     }
-    if !url.starts_with("kestrel://") && !force_remount && eng.has_tab_browser(tab_id) {
+    if !is_internal_url(url) && !force_remount && eng.has_tab_browser(tab_id) {
         let (cef_back, cef_fwd) = eng.browser_nav_caps(tab_id);
         tm.sync_nav_caps(tab_id, cef_back, cef_fwd);
     }
@@ -385,11 +414,28 @@ fn navigate_tab_and_sync(
         cached_ext_icons,
         true,
     );
-    if !url.starts_with("kestrel://") && (force_remount || !eng.has_tab_browser(tab_id)) {
+    let is_webui = is_cef_webui_url(url) && eng.is_cef_ready();
+    if is_internal_url(url) && !is_webui {
+        eng.focus_parent_window();
+    } else if force_remount || !eng.has_tab_browser_or_pending(tab_id) {
         if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
             let ((mx, my, mw, mh), _) = compute_viewport_layout_rects(ui);
             let is_incog = tm.get_tab(tab_id).map(|t| t.is_incognito).unwrap_or(false);
-            eng.mount_tab_in_hwnd_with_options(tab_id, hwnd, url, mx, my, mw, mh, is_incog);
+            let mount_url = if is_webui {
+                resolve_cef_url_for_internal(url).unwrap_or_else(|| url.to_string())
+            } else {
+                url.to_string()
+            };
+            eng.mount_tab_in_hwnd_with_options(
+                tab_id,
+                hwnd,
+                &mount_url,
+                mx,
+                my,
+                mw,
+                mh,
+                is_incog,
+            );
         }
     }
     sync_cef_viewport_for_active_tab(ui, tm, eng);
@@ -935,6 +981,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app_data_dir.join("downloads.json"),
     ));
     let favicon_cache_arc = Arc::new(FaviconCacheModule::new());
+    let webui_server_arc = Arc::new(WebUiServerModule::start(
+        history_store_arc.clone(),
+        tab_manager_arc.clone(),
+        download_store_arc.clone(),
+        settings_store_arc.clone(),
+    )?);
     let engine_arc = Arc::new(engine);
 
     registry.register(ArcModuleBridge(command_bus_arc.clone()))?;
@@ -945,6 +997,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     registry.register(ArcModuleBridge(settings_store_arc.clone()))?;
     registry.register(ArcModuleBridge(download_store_arc.clone()))?;
     registry.register(ArcModuleBridge(favicon_cache_arc.clone()))?;
+    registry.register(ArcModuleBridge(webui_server_arc.clone()))?;
     registry.register(ArcModuleBridge(engine_arc.clone()))?;
 
     registry.init_all()?;
@@ -956,6 +1009,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ephemeral_session = incognito_cli || new_window_cli;
     tab_manager_arc.set_default_search_engine(&initial_settings.default_search_engine);
     if incognito_cli {
+        tab_manager_arc.set_incognito_window(true);
         tab_manager_arc.mark_all_tabs_incognito();
     } else if !new_window_cli {
         let session_file = app_data_dir.join("session.json");
@@ -1004,6 +1058,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fc: favicon_cache_arc,
         cb: command_bus_arc.clone(),
         eng: engine_arc,
+        webui: webui_server_arc,
         active_profile_id: Rc::new(RefCell::new("default".to_string())),
         direct_download_controls: Arc::new(Mutex::new(HashMap::new())),
         last_synced_url_tab: Rc::new(RefCell::new(String::new())),
@@ -1253,6 +1308,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let c = ctx.clone();
+        app.on_focus_parent_window_requested(move || {
+            c.eng.focus_parent_window();
+        });
+    }
+
+    {
+        let c = ctx.clone();
         let resizable_applied = Rc::new(Cell::new(false));
         app.window().on_winit_window_event(move |win, event| {
             if !resizable_applied.get()
@@ -1309,11 +1371,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_navigate_requested(move |input| {
-            let prev_was_internal = c
+            let prev_url = c
                 .tm
                 .active_tab()
-                .map(|t| t.url.starts_with("kestrel://"))
-                .unwrap_or(false);
+                .map(|t| t.url)
+                .unwrap_or_default();
+            let prev_was_internal = is_internal_url(&prev_url);
+            let prev_was_webui = is_cef_webui_url(&prev_url);
             if let Some(tab) = c.tm.navigate_active(input.as_str()) {
                 let _ = c.cb.dispatch(
                     "navigation",
@@ -1323,9 +1387,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
                 if let Some(ui) = c.ui() {
-                    if !tab.url.starts_with("kestrel://")
-                        && prev_was_internal
-                        && c.eng.has_tab_browser(&tab.id)
+                    let next_is_webui = is_cef_webui_url(&tab.url);
+                    if c.eng.has_tab_browser(&tab.id)
+                        && (prev_was_internal != is_internal_url(&tab.url)
+                            || prev_was_webui != next_is_webui)
                     {
                         c.eng.close_tab_browser(&tab.id);
                     }
@@ -1374,12 +1439,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let items: Vec<OmniboxSuggestionData> = c
                 .tm
-                .suggest_omnibox(trimmed, &c.bs.list())
+                .suggest_omnibox(trimmed, &c.bs.list(), &c.hs.list())
                 .into_iter()
                 .map(|s| OmniboxSuggestionData {
                     title: SharedString::from(s.title),
                     url: SharedString::from(s.url),
                     kind: SharedString::from(s.kind),
+                    badge: SharedString::from(s.badge),
                 })
                 .collect();
             let has_items = !items.is_empty();
@@ -1395,6 +1461,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let c = ctx.clone();
+        app.on_start_search_query_edited(move |query| {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let trimmed = query.trim();
+            if trimmed.is_empty() {
+                ui.set_start_search_suggestions(ModelRc::from(Rc::new(VecModel::from(Vec::<
+                    OmniboxSuggestionData,
+                >::new(
+                )))));
+                return;
+            }
+            let items: Vec<OmniboxSuggestionData> = c
+                .tm
+                .suggest_omnibox(trimmed, &c.bs.list(), &c.hs.list())
+                .into_iter()
+                .map(|s| OmniboxSuggestionData {
+                    title: SharedString::from(s.title),
+                    url: SharedString::from(s.url),
+                    kind: SharedString::from(s.kind),
+                    badge: SharedString::from(s.badge),
+                })
+                .collect();
+            ui.set_start_search_suggestions(ModelRc::from(Rc::new(VecModel::from(items))));
+        });
+    }
+
+    {
+        let c = ctx.clone();
         app.on_reload_requested(move || {
             if let Some(active) = c.tm.active_tab() {
                 let _ = c.cb.dispatch(
@@ -1404,7 +1499,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
                 if let Some(ui) = c.ui() {
-                    if !active.url.starts_with("kestrel://") && c.eng.reload_tab(&active.id) {
+                    let web_or_webui = !is_internal_url(&active.url)
+                        || (is_cef_webui_url(&active.url) && c.eng.is_cef_ready());
+                    if web_or_webui && c.eng.reload_tab(&active.id) {
                         c.tm.set_tab_loading(&active.id, true);
                         c.sync(&ui, false);
                         sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
@@ -1550,7 +1647,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(tab) = c.tm.go_back() {
                 if let Some(ui) = c.ui() {
-                    c.nav_and_sync(&ui, &tab.id, &tab.url, false);
+                    let is_webui = is_cef_webui_url(&tab.url) && c.eng.is_cef_ready();
+                    let norm = |s: &str| s.trim_end_matches('/');
+                    let remount = is_webui
+                        || (!is_internal_url(&tab.url)
+                            && c.eng
+                                .browser_current_url(&tab.id)
+                                .map(|u| norm(&u) != norm(&tab.url))
+                                .unwrap_or(true));
+                    if is_webui && c.eng.has_tab_browser(&tab.id) {
+                        c.eng.close_tab_browser(&tab.id);
+                    }
+                    c.nav_and_sync(&ui, &tab.id, &tab.url, remount);
                 }
             }
         });
@@ -1560,8 +1668,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_go_forward_requested(move || {
             if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") && c.eng.go_forward_in_browser(&active.id)
-                {
+                if !is_internal_url(&active.url) && c.eng.go_forward_in_browser(&active.id) {
                     if let Some(ui) = c.ui() {
                         sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
                     }
@@ -1570,7 +1677,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(tab) = c.tm.go_forward() {
                 if let Some(ui) = c.ui() {
-                    c.nav_and_sync(&ui, &tab.id, &tab.url, false);
+                    let is_webui = is_cef_webui_url(&tab.url) && c.eng.is_cef_ready();
+                    let norm = |s: &str| s.trim_end_matches('/');
+                    let remount = is_webui
+                        || (!is_internal_url(&tab.url)
+                            && c.eng
+                                .browser_current_url(&tab.id)
+                                .map(|u| norm(&u) != norm(&tab.url))
+                                .unwrap_or(true));
+                    if is_webui && c.eng.has_tab_browser(&tab.id) {
+                        c.eng.close_tab_browser(&tab.id);
+                    }
+                    c.nav_and_sync(&ui, &tab.id, &tab.url, remount);
                 }
             }
         });
@@ -1659,13 +1777,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_new_tab_after_requested(move |anchor_id| {
-            let created = c
-                .tm
-                .open_tab_after(anchor_id.as_str(), "kestrel://start", Some("New Tab"));
-            if c.is_incognito_window {
-                let _ = c.tm.close_tab(&created.id);
-                c.tm.open_incognito_tab("kestrel://start");
-            }
+            let title = if c.is_incognito_window {
+                Some("Incognito Tab")
+            } else {
+                Some("New Tab")
+            };
+            let _created = c.tm.open_tab_after_with_incognito(
+                anchor_id.as_str(),
+                "kestrel://start",
+                title,
+                c.is_incognito_window,
+            );
             if let Some(ui) = c.ui() {
                 if ui.get_active_panel() == "omnibox" {
                     ui.set_active_panel(SharedString::from(""));
@@ -2196,8 +2318,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             c.tm.toggle_group_collapsed(group_id.as_str());
             c.persist_session();
             if let Some(ui) = c.ui() {
-                c.sync(&ui, false);
-                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                if let Some(active) = c.tm.active_tab() {
+                    c.nav_and_sync(&ui, &active.id, &active.url, false);
+                } else {
+                    c.sync(&ui, false);
+                    sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                }
             }
         });
     }
@@ -2580,9 +2706,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let c = ctx.clone();
-        app.on_remove_history_item_requested(move |url| {
-            c.hs.remove_by_url(url.as_str());
+        app.on_history_filter_changed(move |filter| {
             if let Some(ui) = c.ui() {
+                ui.set_history_filter(filter);
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_remove_history_item_requested(move |key| {
+            c.hs.remove_entry(key.as_str());
+            if let Some(ui) = c.ui() {
+                ui.set_history_status_banner(SharedString::from("Removed item from browsing history."));
                 c.sync(&ui, false);
             }
         });
@@ -2591,8 +2728,80 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_clear_history_requested(move || {
-            c.hs.clear_all();
+            let removed = c.hs.clear_range("all");
             if let Some(ui) = c.ui() {
+                ui.set_history_status_banner(SharedString::from(format!(
+                    "Cleared {} history entry(s).",
+                    removed
+                )));
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_clear_history_range_requested(move |range| {
+            let removed = c.hs.clear_range(range.as_str());
+            if let Some(ui) = c.ui() {
+                ui.set_history_status_banner(SharedString::from(format!(
+                    "Cleared {} history entry(s) ({}).",
+                    removed, range
+                )));
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_clear_filtered_history_requested(move || {
+            if let Some(ui) = c.ui() {
+                let filter = ui.get_history_filter().to_string();
+                let query = ui.get_history_search_query().to_string();
+                let removed = c.hs.clear_matching(&filter, &query);
+                ui.set_history_status_banner(SharedString::from(format!(
+                    "Cleared {} filtered history entry(s).",
+                    removed
+                )));
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_clear_browsing_data_custom_requested(move |range, clear_hist, clear_closed, clear_dl| {
+            let removed_hist = if clear_hist {
+                c.hs.clear_range(range.as_str())
+            } else {
+                0
+            };
+            if clear_closed {
+                c.tm.clear_closed_tabs();
+                c.persist_session();
+            }
+            if clear_dl {
+                c.ds.clear_finished();
+            }
+            if let Some(ui) = c.ui() {
+                let mut parts: Vec<String> = Vec::new();
+                if clear_hist {
+                    parts.push(format!("{} history item(s)", removed_hist));
+                }
+                if clear_closed {
+                    parts.push("closed tabs".to_string());
+                }
+                if clear_dl {
+                    parts.push("finished downloads".to_string());
+                }
+                let summary = if parts.is_empty() {
+                    "No browsing data selected.".to_string()
+                } else {
+                    format!("Cleared {}.", parts.join(", "))
+                };
+                ui.set_history_status_banner(SharedString::from(summary.clone()));
+                ui.set_settings_status_banner(SharedString::from(summary));
                 c.sync(&ui, false);
             }
         });
@@ -2744,7 +2953,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(url) = popup_url {
                 c.eng.close_tab_browser("__ext_popup__");
                 if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
-                    let (_, (epx, epy, epw, eph)) = compute_ext_popup_rect(&ui);
+                    let (ok, mut rect) = compute_ext_popup_rect(&ui);
+                    if !ok {
+                        rect = compute_ext_popup_fallback_rect(&ui);
+                    }
+                    let (epx, epy, epw, eph) = rect;
                     c.eng
                         .mount_tab_in_hwnd("__ext_popup__", hwnd, &url, epx, epy, epw, eph);
                 }
@@ -3721,6 +3934,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         let last_size = Rc::new(RefCell::new((0u32, 0u32)));
         let last_popup = Rc::new(RefCell::new((String::new(), 0i32, 0i32, 0i32, 0i32)));
+        let last_ext_popup = Rc::new(RefCell::new((false, 0i32, 0i32, 0i32, 0i32)));
+        let last_child_focused = Cell::new(false);
         let last_dl_epoch = Cell::new(c.ds.change_epoch());
 
         sync_timer.start(
@@ -3730,6 +3945,95 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let Some(ui) = c.ui() else {
                     return;
                 };
+                let child_focused = c.eng.is_child_hwnd_focused();
+                if child_focused && !last_child_focused.get() && ui.get_active_panel() != "ext-popup"
+                {
+                    ui.invoke_clear_text_focus();
+                }
+                last_child_focused.set(child_focused);
+
+                c.eng.set_intercept_escape_shortcut(
+                    !ui.get_active_panel().is_empty()
+                        || ui.get_find_bar_open()
+                        || ui.get_is_fullscreen(),
+                );
+
+                for shortcut in c.eng.drain_shortcut_events() {
+                    match shortcut.as_str() {
+                        "focus-address" => {
+                            c.eng.focus_parent_window();
+                            ui.invoke_focus_address_bar();
+                        }
+                        "find" => {
+                            c.eng.focus_parent_window();
+                            ui.invoke_open_find_bar_requested();
+                        }
+                        "tab-manager" => {
+                            c.eng.focus_parent_window();
+                            let next = if ui.get_active_panel() == "tab-manager" {
+                                ""
+                            } else {
+                                "tab-manager"
+                            };
+                            ui.set_active_panel(SharedString::from(next));
+                            ui.invoke_panel_changed(SharedString::from(next));
+                        }
+                        "new-tab" => ui.invoke_new_tab_requested(),
+                        "close-tab" => ui.invoke_close_active_tab_requested(),
+                        "reopen-closed" => ui.invoke_reopen_closed_tab_requested(),
+                        "cycle-tab" => ui.invoke_cycle_next_tab_requested(),
+                        "bookmarks" => {
+                            ui.invoke_navigate_requested(SharedString::from("kestrel://bookmarks"))
+                        }
+                        "extensions" => {
+                            ui.invoke_navigate_requested(SharedString::from("kestrel://extensions"))
+                        }
+                        "history" => {
+                            ui.invoke_navigate_requested(SharedString::from("kestrel://history"))
+                        }
+                        "downloads" => {
+                            ui.invoke_navigate_requested(SharedString::from("kestrel://downloads"))
+                        }
+                        "settings" => {
+                            ui.invoke_navigate_requested(SharedString::from("kestrel://settings"))
+                        }
+                        "incognito-tab" => ui.invoke_new_incognito_tab_requested(),
+                        "incognito-window" => ui.invoke_new_incognito_window_requested(),
+                        "new-window" => ui.invoke_new_window_requested(),
+                        "reload" => ui.invoke_reload_requested(),
+                        "back" => ui.invoke_go_back_requested(),
+                        "forward" => ui.invoke_go_forward_requested(),
+                        "zoom-in" => ui.invoke_zoom_in_requested(),
+                        "zoom-out" => ui.invoke_zoom_out_requested(),
+                        "zoom-reset" => ui.invoke_zoom_reset_requested(),
+                        "fullscreen" => ui.invoke_toggle_fullscreen_requested(),
+                        "devtools" => ui.invoke_open_devtools_requested(),
+                        "print" => ui.invoke_print_page_requested(),
+                        "view-source" => ui.invoke_view_source_requested(),
+                        "escape" => {
+                            if !ui.get_active_panel().is_empty() {
+                                ui.set_active_panel(SharedString::from(""));
+                                ui.invoke_panel_changed(SharedString::from(""));
+                                if let Some(active) = c.tm.active_tab() {
+                                    if !active.url.starts_with("kestrel://") {
+                                        c.eng.focus_tab_browser(&active.id);
+                                    }
+                                }
+                            } else if ui.get_find_bar_open() {
+                                ui.invoke_close_find_bar_requested();
+                                if let Some(active) = c.tm.active_tab() {
+                                    if !active.url.starts_with("kestrel://") {
+                                        c.eng.focus_tab_browser(&active.id);
+                                    }
+                                }
+                            } else if ui.get_is_fullscreen() {
+                                ui.invoke_toggle_fullscreen_requested();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
                 let (updates, popups) = c.eng.drain_tab_updates();
                 let ctx_menus = c.eng.drain_context_menu_events();
                 let find_results = c.eng.drain_find_results();
@@ -3767,6 +4071,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             c.record_visit_if_allowed(&upd.tab_id, u, &resolved_title);
                         }
                         ui_dirty = true;
+                    }
+                }
+
+                for act in c.webui.drain_actions() {
+                    match act {
+                        WebUiAction::UiDirty { persist_session } => {
+                            if persist_session {
+                                c.persist_session();
+                            }
+                            ui_dirty = true;
+                        }
+                        WebUiAction::OpenUrl { url, new_tab } => {
+                            if new_tab {
+                                ui.invoke_open_url_new_tab_requested(SharedString::from(url));
+                            } else {
+                                ui.invoke_navigate_requested(SharedString::from(url));
+                            }
+                            ui_dirty = true;
+                        }
                     }
                 }
 
@@ -3920,10 +4243,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
 
+                let cur_ext_tuple = {
+                    let (ev, (ex, ey, ew, eh)) = compute_ext_popup_rect(&ui);
+                    (ev, ex, ey, ew, eh)
+                };
+                let ext_popup_changed = {
+                    let mut prev = last_ext_popup.borrow_mut();
+                    if *prev != cur_ext_tuple {
+                        *prev = cur_ext_tuple;
+                        true
+                    } else {
+                        false
+                    }
+                };
+
                 if ui_dirty {
                     c.sync(&ui, false);
                 }
-                if ui_dirty || size_changed || popup_changed || c.eng.has_pending_browsers() {
+                if ui_dirty
+                    || size_changed
+                    || popup_changed
+                    || ext_popup_changed
+                    || c.eng.has_pending_browsers()
+                {
                     sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
                 }
             },
@@ -4268,22 +4610,35 @@ fn sync_ui_from_state(
         .collect();
     ui.set_store_items(ModelRc::from(Rc::new(VecModel::from(store_items))));
 
-    // History List (filtered)
-    let hist_q = ui.get_history_search_query().to_string().to_ascii_lowercase();
-    let history_items: Vec<HistoryItemData> = hs
-        .list()
+    // History List (filtered & sorted)
+    let now_ts = now_unix();
+    let hist_q = ui.get_history_search_query().to_string();
+    let hist_filter = ui.get_history_filter().to_string();
+    let all_history = hs.list();
+    ui.set_history_total_count(all_history.len() as i32);
+    let mut filtered_history: Vec<_> = all_history
         .into_iter()
-        .filter(|h| {
-            hist_q.is_empty()
-                || h.title.to_ascii_lowercase().contains(&hist_q)
-                || h.url.to_ascii_lowercase().contains(&hist_q)
-        })
-        .map(|h| HistoryItemData {
-            id: SharedString::from(h.id),
-            title: SharedString::from(h.title),
-            url: SharedString::from(h.url),
-            time_label: SharedString::from(format_relative_time(h.visited_at_unix)),
-            visit_count: h.visit_count as i32,
+        .filter(|h| matches_history_filter(h, &hist_filter, &hist_q, now_ts))
+        .collect();
+    if hist_filter == "frequent" {
+        filtered_history.sort_by(|a, b| {
+            b.visit_count
+                .cmp(&a.visit_count)
+                .then_with(|| b.visited_at_unix.cmp(&a.visited_at_unix))
+        });
+    }
+    let history_items: Vec<HistoryItemData> = filtered_history
+        .into_iter()
+        .map(|h| {
+            let domain = derive_tab_title(&h.url);
+            HistoryItemData {
+                id: SharedString::from(h.id),
+                title: SharedString::from(h.title),
+                url: SharedString::from(h.url),
+                domain: SharedString::from(domain),
+                time_label: SharedString::from(format_relative_time(h.visited_at_unix)),
+                visit_count: h.visit_count as i32,
+            }
         })
         .collect();
     ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_items))));

@@ -3,6 +3,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 pub const APP_VERSION: &str = env!("KESTREL_APP_VERSION");
+pub const APP_NAME: &str = "Kestrel";
+pub const APP_DISPLAY_NAME: &str = "Kestrel Browser";
+pub const INTERNAL_SCHEME: &str = "kestrel";
+pub const INTERNAL_SCHEME_PREFIX: &str = "kestrel://";
+
+pub fn internal_url(page: &str) -> String {
+    format!("{}{}", INTERNAL_SCHEME_PREFIX, page)
+}
+
+pub fn is_internal_url(url: &str) -> bool {
+    url.starts_with(INTERNAL_SCHEME_PREFIX)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]

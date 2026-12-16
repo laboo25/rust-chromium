@@ -48,7 +48,7 @@ export component AppWindow inherits Window {
     no-frame: true;
     resize-border-width: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     icon: @image-url("../assets/kestrel.png");
-    title: "Kestrel Browser (" + root.app-version + ")";
+    title: Theme.brand-display-name + " (" + root.app-version + ")";
     preferred-width: 1320px;
     preferred-height: 840px;
     min-width: 680px;
@@ -56,7 +56,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.36";
+    in-out property <string> app-version: "v0.1.0-alpha.38";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -73,10 +73,12 @@ export component AppWindow inherits Window {
     in-out property <[ClosedTabData]> closed-tabs: [];
     in-out property <string> tab-manager-search: "";
     in-out property <[OmniboxSuggestionData]> omnibox-suggestions: [];
+    in-out property <[OmniboxSuggestionData]> start-search-suggestions: [];
     in-out property <[ExtensionItemData]> extensions: [];
     in-out property <[ExtensionItemData]> filtered-extensions: [];
     in-out property <[StoreExtensionData]> store-items: [];
     in-out property <[HistoryItemData]> history-items: [];
+    in-out property <int> history-total-count: 0;
     in-out property <[DownloadItemData]> downloads: [];
     in-out property <int> active-downloads-count: 0;
     in-out property <[UserProfileData]> profiles: [];
@@ -138,6 +140,12 @@ export component AppWindow inherits Window {
     in-out property <string> store-search-query: "";
     in-out property <string> store-category: "All";
     in-out property <string> history-search-query: "";
+    in-out property <string> history-filter: "all";
+    in-out property <string> history-status-banner: "";
+    in-out property <string> clear-history-range: "24h";
+    in-out property <bool> clear-opt-history: true;
+    in-out property <bool> clear-opt-closed-tabs: true;
+    in-out property <bool> clear-opt-downloads: false;
     in-out property <string> bookmarks-search-query: "";
     in-out property <string> ext-status-banner: "";
     in-out property <bool> store-installing: false;
@@ -153,7 +161,7 @@ export component AppWindow inherits Window {
     private property <string> customize-shortcut-title: "";
     private property <string> customize-shortcut-url: "";
 
-    // Active relative popup: "", "omnibox", "extensions", "ext-popup", "ext-installed", "downloads", "users", "menu", "tab-menu", "tab-group-menu", "tab-manager", "url-menu", "page-menu"
+    // Active relative popup: "", "omnibox", "history", "clear-history", "extensions", "ext-popup", "ext-installed", "downloads", "customize", "users", "menu", "tab-menu", "tab-group-menu", "tab-manager", "url-menu", "page-menu"
     in-out property <string> active-panel: "";
     in-out property <string> context-tab-id: "";
     in-out property <string> context-tab-title: "";
@@ -200,6 +208,7 @@ export component AppWindow inherits Window {
     callback navigate-requested(string);
     callback open-url-new-tab-requested(string);
     callback omnibox-query-edited(string);
+    callback start-search-query-edited(string);
     callback reload-requested();
     callback stop-load-requested();
     callback reload-tab-requested(string);
@@ -279,8 +288,12 @@ export component AppWindow inherits Window {
     callback add-bookmark-manual-requested(string, string);
     callback remove-bookmark-requested(string);
     callback history-search-edited(string);
+    callback history-filter-changed(string);
     callback remove-history-item-requested(string);
     callback clear-history-requested();
+    callback clear-history-range-requested(string);
+    callback clear-filtered-history-requested();
+    callback clear-browsing-data-custom-requested(string, bool, bool, bool);
     callback bookmarks-search-edited(string);
 
     callback toggle-extension-requested(string, bool);
@@ -348,12 +361,16 @@ export component AppWindow inherits Window {
     callback minimize-window-requested();
     callback maximize-window-requested();
     callback close-window-requested();
+    callback focus-parent-window-requested();
 
     function toggle-panel(name: string) {
         if (root.active-panel == name) {
             root.active-panel = "";
         } else {
             root.active-panel = name;
+            if (name != "" && name != "ext-popup") {
+                root.focus-parent-window-requested();
+            }
         }
         root.panel-changed(root.active-panel);
     }
@@ -384,11 +401,17 @@ export component AppWindow inherits Window {
     }
 
     public function focus-address-bar() {
+        root.focus-parent-window-requested();
         address-bar.focus-input();
     }
 
     public function focus-find-bar() {
+        root.focus-parent-window-requested();
         find-bar-input.focus-input();
+    }
+
+    public function clear-text-focus() {
+        root-scope.focus();
     }
 
     root-scope := FocusScope {
@@ -633,7 +656,7 @@ export component AppWindow inherits Window {
 
                                 tabs-row := HorizontalLayout {
                                     height: 26px;
-                                    spacing: 2px;
+                                    spacing: 0px;
                                     alignment: start;
 
                                     for tab in root.tabs : BrowserTabItem {
@@ -884,8 +907,9 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 height: 28px;
                                 text <=> root.url-input;
-                                placeholder: "Search or enter URL (e.g. edge://extensions, kestrel://store)";
+                                placeholder: "Search or enter web address";
                                 font-size: 12.5px;
+                                focused => { root.focus-parent-window-requested(); }
                                 edited(val) => { root.omnibox-query-edited(val); }
                                 submitted(val) => {
                                     if (root.active-panel == "omnibox") {
@@ -898,11 +922,25 @@ export component AppWindow inherits Window {
                                     if (root.active-panel == "omnibox") {
                                         root.toggle-panel("");
                                     }
-                                    root.url-input = root.active-page-url == "kestrel://start" ? "" : root.active-page-url;
+                                    root.url-input = root.active-page-url == Theme.url-start ? "" : root.active-page-url;
                                     root-scope.focus();
                                 }
                                 context-menu-requested(ax, ay) => {
                                     root.open-url-context-menu(ax);
+                                }
+                            }
+
+                            // Quick History access inside URL bar when focused & empty
+                            if address-bar.has-focus && root.url-input == "" : VerticalLayout {
+                                alignment: center;
+                                SvgIconButton {
+                                    width: 22px;
+                                    height: 22px;
+                                    corner-radius: 11px;
+                                    icon-size: 13px;
+                                    icon-commands: RemixIcons.history-line;
+                                    active: root.active-panel == "history";
+                                    clicked => { root.toggle-panel("history"); }
                                 }
                             }
 
@@ -1101,6 +1139,16 @@ export component AppWindow inherits Window {
                                 height: 26px;
                                 corner-radius: 13px;
                                 icon-size: 15px;
+                                icon-commands: RemixIcons.history-line;
+                                active: root.active-panel == "history" || root.active-panel == "clear-history" || root.active-page-url == Theme.url-history;
+                                clicked => { root.toggle-panel("history"); }
+                            }
+
+                            SvgIconButton {
+                                width: 26px;
+                                height: 26px;
+                                corner-radius: 13px;
+                                icon-size: 15px;
                                 icon-commands: RemixIcons.layout-column-line;
                                 active-icon-commands: RemixIcons.layout-column-fill;
                                 active: root.split-tabs-enabled;
@@ -1113,7 +1161,7 @@ export component AppWindow inherits Window {
                                 corner-radius: 13px;
                                 icon-size: 15px;
                                 icon-commands: RemixIcons.palette-line;
-                                active: root.active-panel == "customize" || root.active-page-url == "kestrel://customize";
+                                active: root.active-panel == "customize" || root.active-page-url == Theme.url-customize;
                                 clicked => { root.toggle-panel("customize"); }
                             }
                         }
@@ -1218,6 +1266,7 @@ export component AppWindow inherits Window {
                                 text <=> root.find-query;
                                 placeholder: "Search text on page... (Enter = Next)";
                                 font-size: 12px;
+                                focused => { root.focus-parent-window-requested(); }
                                 edited(q) => { root.find-query-edited(q); }
                                 submitted(_q) => { root.find-next-requested(); }
                                 escaped => {
@@ -1299,10 +1348,11 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     background: Theme.bg-canvas;
 
-                    if root.active-page-url == "kestrel://start" : StartPage {
+                    if root.active-page-url == Theme.url-start : StartPage {
                         width: 100%;
                         height: 100%;
                         selected-engine: root.default-search-engine;
+                        search-suggestions: root.start-search-suggestions;
                         speed-dials-row1: root.speed-dials-row1;
                         speed-dials-row2: root.speed-dials-row2;
                         speed-dials-row3: root.speed-dials-row3;
@@ -1311,13 +1361,18 @@ export component AppWindow inherits Window {
                         has-background-image: root.newtab-has-bg-image;
                         background-image: root.newtab-bg-image;
                         search-submitted(q, engine) => { root.start-search-requested(q, engine); }
+                        search-query-edited(q) => { root.start-search-query-edited(q); }
                         open-url-requested(url) => { root.navigate-requested(url); }
+                        open-history-requested => { root.navigate-requested(Theme.url-history); }
+                        clear-history-requested => { root.toggle-panel("clear-history"); }
+                        engine-changed(eng) => { root.set-default-search-engine-requested(eng); }
+                        focus-parent-requested => { root.focus-parent-window-requested(); }
                     }
 
-                    if root.active-page-url == "kestrel://extensions" || root.active-page-url == "kestrel://store" : ExtensionsAndStorePage {
+                    if root.active-page-url == Theme.url-extensions || root.active-page-url == Theme.url-store : ExtensionsAndStorePage {
                         width: 100%;
                         height: 100%;
-                        active-page: root.active-page-url == "kestrel://store" ? "store" : "installed";
+                        active-page: root.active-page-url == Theme.url-store ? "store" : "installed";
                         filtered-extensions: root.filtered-extensions;
                         store-items: root.store-items;
                         active-extension-count: root.active-extension-count;
@@ -1348,7 +1403,7 @@ export component AppWindow inherits Window {
                         install-chromium-extension(target) => { root.install-chromium-extension-requested(target); }
                     }
 
-                    if root.active-page-url == "kestrel://settings" || root.active-page-url == "kestrel://history" || root.active-page-url == "kestrel://bookmarks" || root.active-page-url == "kestrel://downloads" || root.active-page-url == "kestrel://customize" : BrowserSystemPages {
+                    if root.active-page-url == Theme.url-settings || (root.active-page-url == Theme.url-history && !root.cef-runtime-ready) || root.active-page-url == Theme.url-bookmarks || root.active-page-url == Theme.url-downloads || root.active-page-url == Theme.url-customize : BrowserSystemPages {
                         width: 100%;
                         height: 100%;
                         active-page: root.active-page-url;
@@ -1365,6 +1420,8 @@ export component AppWindow inherits Window {
                         download-dir: root.download-dir;
                         ask-where-to-save: root.ask-where-to-save;
                         history-search-query <=> root.history-search-query;
+                        history-filter: root.history-filter;
+                        history-status-banner: root.history-status-banner;
                         history-items: root.history-items;
                         bookmarks-search-query <=> root.bookmarks-search-query;
                         bookmark-list-items: root.bookmark-list-items;
@@ -1380,6 +1437,7 @@ export component AppWindow inherits Window {
                         speed-dials-count: root.speed-dials-count;
                         navigate-page(url) => { root.navigate-requested(url); }
                         open-url(url) => { root.navigate-requested(url); }
+                        open-url-new-tab(url) => { root.open-url-new-tab-requested(url); }
                         toggle-theme => { root.toggle-theme-requested(); }
                         toggle-home-button(val) => { root.toggle-home-button-requested(val); }
                         toggle-developer-mode(val) => { root.toggle-developer-mode-requested(val); }
@@ -1390,9 +1448,13 @@ export component AppWindow inherits Window {
                         save-startup-url(url) => { root.save-startup-url-requested(url); }
                         toggle-restore-tabs(val) => { root.toggle-restore-tabs-requested(val); }
                         clear-browsing-data => { root.clear-browsing-data-requested(); }
+                        open-clear-browsing-dialog => { root.toggle-panel("clear-history"); }
                         history-search-edited(q) => { root.history-search-edited(q); }
-                        remove-history-item(url) => { root.remove-history-item-requested(url); }
+                        history-filter-changed(f) => { root.history-filter-changed(f); }
+                        remove-history-item(id) => { root.remove-history-item-requested(id); }
                         clear-history => { root.clear-history-requested(); }
+                        clear-history-range(r) => { root.clear-history-range-requested(r); }
+                        clear-filtered-history => { root.clear-filtered-history-requested(); }
                         bookmarks-search-edited(q) => { root.bookmarks-search-edited(q); }
                         add-bookmark-manual(u, t) => { root.add-bookmark-manual-requested(u, t); }
                         remove-bookmark(url) => { root.remove-bookmark-requested(url); }
@@ -1420,7 +1482,7 @@ export component AppWindow inherits Window {
                         reset-shortcuts => { root.reset-newtab-shortcuts-requested(); }
                     }
 
-                    if !root.is-internal-page : VerticalLayout {
+                    if !root.is-internal-page || (root.active-page-url == Theme.url-history && root.cef-runtime-ready) : VerticalLayout {
                         alignment: center;
                         padding: 24px;
                         spacing: 12px;
@@ -1510,6 +1572,7 @@ export component AppWindow inherits Window {
                                         text <=> root.split-url;
                                         placeholder: "Enter URL for split pane...";
                                         font-size: 12px;
+                                        focused => { root.focus-parent-window-requested(); }
                                         submitted(val) => { root.split-navigate-requested(val); }
                                     }
                                 }
@@ -1538,9 +1601,10 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        if root.split-url == "" || root.split-url == "kestrel://start" : StartPage {
+                        if root.split-url == "" || root.split-url == Theme.url-start : StartPage {
                             vertical-stretch: 1;
                             selected-engine: root.default-search-engine;
+                            search-suggestions: root.start-search-suggestions;
                             speed-dials-row1: root.speed-dials-row1;
                             speed-dials-row2: root.speed-dials-row2;
                             speed-dials-row3: root.speed-dials-row3;
@@ -1551,7 +1615,12 @@ export component AppWindow inherits Window {
                             search-submitted(q, engine) => {
                                 root.split-navigate-requested(q);
                             }
+                            search-query-edited(q) => { root.start-search-query-edited(q); }
                             open-url-requested(url) => { root.split-navigate-requested(url); }
+                            open-history-requested => { root.navigate-requested(Theme.url-history); }
+                            clear-history-requested => { root.toggle-panel("clear-history"); }
+                            engine-changed(eng) => { root.set-default-search-engine-requested(eng); }
+                            focus-parent-requested => { root.focus-parent-window-requested(); }
                         }
 
                         if root.split-url != "" && root.split-url != "kestrel://start" : VerticalLayout {
@@ -1660,6 +1729,8 @@ export component AppWindow inherits Window {
                    root.active-panel == "extensions" ? 344px :
                    root.active-panel == "ext-installed" ? 336px :
                    root.active-panel == "downloads" ? 356px :
+                   root.active-panel == "history" ? 368px :
+                   root.active-panel == "clear-history" ? 368px :
                    root.active-panel == "customize" ? 372px :
                    root.active-panel == "menu" ? 330px :
                                                    320px;
@@ -1670,7 +1741,7 @@ export component AppWindow inherits Window {
             y: (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager") ? (Theme.top-bar-height + 4px) :
                root.active-panel == "url-menu"  ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
                root.active-panel == "omnibox"   ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
-               root.active-panel == "page-menu" ? max(Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 4px, min(root.height - popup-body.preferred-height - 8px, root.ctx-page-y * 1px)) :
+               root.active-panel == "page-menu" ? max(Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 4px, min(root.height - self.height - 8px, root.ctx-page-y * 1px)) :
                                                   (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 6px);
             x: root.active-panel == "tab-menu"
                 ? max(8px, min(root.width - 268px - 8px, root.context-tab-anchor-x - 16px))
@@ -1687,6 +1758,7 @@ export component AppWindow inherits Window {
                                     : max(12px, min(root.width - self.width - 8px,
                                         (root.active-panel == "extensions" || root.active-panel == "ext-popup" || root.active-panel == "ext-installed") ? root.width - self.width - 160px :
                                         root.active-panel == "downloads"  ? root.width - self.width - 132px :
+                                        (root.active-panel == "history" || root.active-panel == "clear-history") ? root.width - self.width - 104px :
                                         root.active-panel == "customize"  ? root.width - self.width - 76px :
                                         root.active-panel == "users"      ? root.width - self.width - 40px :
                                                                             root.width - self.width - 8px)))))));
@@ -1705,11 +1777,41 @@ export component AppWindow inherits Window {
                     for s in root.omnibox-suggestions : MenuRowButton {
                         title: s.title;
                         subtitle: s.url;
-                        active: s.kind == "bookmark" || s.kind == "page";
+                        shortcut: s.badge;
+                        active: s.kind == "bookmark" || s.kind == "history" || s.kind == "page";
                         clicked => {
                             root.toggle-panel("");
                             root.navigate-requested(s.url);
                             root-scope.focus();
+                        }
+                    }
+
+                    MenuDivider {}
+
+                    HorizontalLayout {
+                        padding-top: 2px;
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        alignment: space-between;
+                        spacing: 8px;
+
+                        CompactActionButton {
+                            height: 24px;
+                            label: "History (Ctrl+H)";
+                            clicked => {
+                                root.toggle-panel("");
+                                root.navigate-requested(Theme.url-history);
+                                root-scope.focus();
+                            }
+                        }
+
+                        CompactActionButton {
+                            height: 24px;
+                            label: "Clear History...";
+                            danger: true;
+                            clicked => {
+                                root.toggle-panel("clear-history");
+                            }
                         }
                     }
                 }
@@ -2724,12 +2826,21 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                     }
 
-                    for ext in root.extensions : ExtensionRow {
-                        ext: ext;
-                        open-clicked(id) => { root.open-extension-popup-requested(id); }
-                        pin-toggled(id) => { root.toggle-pin-extension-requested(id); }
-                        toggled(id, en) => { root.toggle-extension-requested(id, en); }
-                        remove-clicked(id) => { root.uninstall-extension-requested(id); }
+                    if root.extensions.length > 0 : ScrollView {
+                        height: min(300px, max(120px, root.height - 240px));
+
+                        VerticalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            for ext in root.extensions : ExtensionRow {
+                                ext: ext;
+                                open-clicked(id) => { root.open-extension-popup-requested(id); }
+                                pin-toggled(id) => { root.toggle-pin-extension-requested(id); }
+                                toggled(id, en) => { root.toggle-extension-requested(id, en); }
+                                remove-clicked(id) => { root.uninstall-extension-requested(id); }
+                            }
+                        }
                     }
 
                     MenuDivider {}
@@ -3163,6 +3274,310 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // QUICK HISTORY & FILTER POPOVER
+                if root.active-panel == "history" : VerticalLayout {
+                    spacing: 8px;
+
+                    DrawerHeader {
+                        title: "Browsing History (" + root.history-total-count + ")";
+                        close-requested => { root.toggle-panel(""); }
+                    }
+
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 16px;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: Theme.border-hairline;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            OmniboxInput {
+                                horizontal-stretch: 1;
+                                height: 30px;
+                                text <=> root.history-search-query;
+                                placeholder: "Filter history...";
+                                font-size: 12px;
+                                edited(q) => { root.history-search-edited(q); }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        FilterPillButton {
+                            label: "All";
+                            active: root.history-filter == "all";
+                            clicked => { root.history-filter-changed("all"); }
+                        }
+                        FilterPillButton {
+                            label: "Today";
+                            active: root.history-filter == "today";
+                            clicked => { root.history-filter-changed("today"); }
+                        }
+                        FilterPillButton {
+                            label: "7d";
+                            active: root.history-filter == "7d";
+                            clicked => { root.history-filter-changed("7d"); }
+                        }
+                        FilterPillButton {
+                            label: "Frequent";
+                            active: root.history-filter == "frequent";
+                            clicked => { root.history-filter-changed("frequent"); }
+                        }
+                    }
+
+                    if root.history-items.length == 0 : Text {
+                        text: "No matching history entries.";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+
+                    if root.history-items.length > 0 : ScrollView {
+                        height: min(290px, max(120px, root.history-items.length * 50px));
+
+                        VerticalLayout {
+                            spacing: 5px;
+                            padding-right: 4px;
+                            alignment: start;
+
+                            for item in root.history-items : Rectangle {
+                                height: 46px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: Theme.border-hairline;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 6px;
+                                    spacing: 6px;
+                                    alignment: space-between;
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        background: transparent;
+
+                                        h-touch := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.navigate-requested(item.url);
+                                                root.toggle-panel("");
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 1px;
+                                            Text {
+                                                text: item.title;
+                                                color: h-touch.has-hover ? Theme.accent-primary : Theme.text-primary;
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: item.domain + " · " + item.visit_count + "x · " + item.time_label;
+                                                color: Theme.text-muted;
+                                                font-size: 10.5px;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: 2px;
+                                            SvgIconButton {
+                                                width: 24px;
+                                                height: 24px;
+                                                corner-radius: 6px;
+                                                icon-size: 12px;
+                                                icon-commands: RemixIcons.external-link-line;
+                                                clicked => {
+                                                    root.open-url-new-tab-requested(item.url);
+                                                    root.toggle-panel("");
+                                                }
+                                            }
+                                            SvgIconButton {
+                                                width: 24px;
+                                                height: 24px;
+                                                corner-radius: 6px;
+                                                icon-size: 12px;
+                                                icon-commands: RemixIcons.delete-bin-line;
+                                                clicked => { root.remove-history-item-requested(item.id); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    MenuDivider {}
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            height: 28px;
+                            label: "Full History (Ctrl+H)";
+                            primary: true;
+                            clicked => {
+                                root.navigate-requested(Theme.url-history);
+                                root.toggle-panel("");
+                            }
+                        }
+                        CompactActionButton {
+                            height: 28px;
+                            label: "Clear History...";
+                            danger: true;
+                            clicked => { root.toggle-panel("clear-history"); }
+                        }
+                    }
+                }
+
+                // CLEAR BROWSING DATA / CLEAR HISTORY DIALOG
+                if root.active-panel == "clear-history" : VerticalLayout {
+                    spacing: 10px;
+
+                    DrawerHeader {
+                        title: "Clear Browsing Data";
+                        close-requested => { root.toggle-panel(""); }
+                    }
+
+                    Text {
+                        text: "Time Range";
+                        color: Theme.text-secondary;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        FilterPillButton {
+                            label: "Last Hour";
+                            active: root.clear-history-range == "hour";
+                            clicked => { root.clear-history-range = "hour"; }
+                        }
+                        FilterPillButton {
+                            label: "Last 24h";
+                            active: root.clear-history-range == "24h";
+                            clicked => { root.clear-history-range = "24h"; }
+                        }
+                        FilterPillButton {
+                            label: "7 Days";
+                            active: root.clear-history-range == "7d";
+                            clicked => { root.clear-history-range = "7d"; }
+                        }
+                        FilterPillButton {
+                            label: "All Time";
+                            active: root.clear-history-range == "all";
+                            clicked => { root.clear-history-range = "all"; }
+                        }
+                    }
+
+                    MenuDivider {}
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        VerticalLayout {
+                            spacing: 1px;
+                            Text {
+                                text: "Browsing History";
+                                color: Theme.text-primary;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: root.history-total-count + " recorded sites";
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                            }
+                        }
+                        ToggleSwitch {
+                            checked: root.clear-opt-history;
+                            toggled(v) => { root.clear-opt-history = v; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        VerticalLayout {
+                            spacing: 1px;
+                            Text {
+                                text: "Recently Closed Tabs";
+                                color: Theme.text-primary;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: root.closed-tabs.length + " closed tabs";
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                            }
+                        }
+                        ToggleSwitch {
+                            checked: root.clear-opt-closed-tabs;
+                            toggled(v) => { root.clear-opt-closed-tabs = v; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        VerticalLayout {
+                            spacing: 1px;
+                            Text {
+                                text: "Finished Downloads History";
+                                color: Theme.text-primary;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Keeps downloaded files on disk";
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                            }
+                        }
+                        ToggleSwitch {
+                            checked: root.clear-opt-downloads;
+                            toggled(v) => { root.clear-opt-downloads = v; }
+                        }
+                    }
+
+                    MenuDivider {}
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            height: 30px;
+                            label: "Cancel";
+                            clicked => { root.toggle-panel(""); }
+                        }
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            height: 30px;
+                            label: "Clear Data";
+                            danger: true;
+                            clicked => {
+                                root.clear-browsing-data-custom-requested(
+                                    root.clear-history-range,
+                                    root.clear-opt-history,
+                                    root.clear-opt-closed-tabs,
+                                    root.clear-opt-downloads
+                                );
+                                root.toggle-panel("");
                             }
                         }
                     }
@@ -3731,80 +4146,31 @@ export component AppWindow inherits Window {
 
                             // Section 2b: Window Resize & Snap Presets
                             Rectangle {
-                                height: 34px;
+                                height: 62px;
                                 border-radius: Theme.radius-sm;
                                 background: Theme.bg-surface;
                                 border-width: 1px;
                                 border-color: Theme.border-hairline;
 
-                                HorizontalLayout {
+                                VerticalLayout {
                                     padding-left: 10px;
-                                    padding-right: 6px;
-                                    spacing: 4px;
+                                    padding-right: 8px;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
+                                    spacing: 6px;
 
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: "Window";
-                                        color: Theme.text-primary;
-                                        font-size: 12px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
 
-                                    VerticalLayout {
-                                        alignment: center;
-                                        CompactActionButton {
-                                            min-width: 56px;
-                                            height: 24px;
-                                            label: "Compact";
-                                            clicked => {
-                                                root.resize-window-preset-requested("compact");
-                                                root.toggle-panel("");
-                                            }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "Window Size";
+                                            color: Theme.text-primary;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
                                         }
-                                    }
 
-                                    VerticalLayout {
-                                        alignment: center;
-                                        CompactActionButton {
-                                            min-width: 52px;
-                                            height: 24px;
-                                            label: "Default";
-                                            clicked => {
-                                                root.resize-window-preset-requested("default");
-                                                root.toggle-panel("");
-                                            }
-                                        }
-                                    }
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        CompactActionButton {
-                                            min-width: 36px;
-                                            height: 24px;
-                                            label: "Left";
-                                            clicked => {
-                                                root.resize-window-preset-requested("half-left");
-                                                root.toggle-panel("");
-                                            }
-                                        }
-                                    }
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        CompactActionButton {
-                                            min-width: 40px;
-                                            height: 24px;
-                                            label: "Right";
-                                            clicked => {
-                                                root.resize-window-preset-requested("half-right");
-                                                root.toggle-panel("");
-                                            }
-                                        }
-                                    }
-
-                                    VerticalLayout {
-                                        alignment: center;
                                         SvgIconButton {
                                             width: 24px;
                                             height: 24px;
@@ -3814,6 +4180,50 @@ export component AppWindow inherits Window {
                                             active: root.is-maximized;
                                             clicked => {
                                                 root.resize-window-preset-requested("maximize");
+                                                root.toggle-panel("");
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        CompactActionButton {
+                                            horizontal-stretch: 1;
+                                            height: 24px;
+                                            label: "Compact";
+                                            clicked => {
+                                                root.resize-window-preset-requested("compact");
+                                                root.toggle-panel("");
+                                            }
+                                        }
+
+                                        CompactActionButton {
+                                            horizontal-stretch: 1;
+                                            height: 24px;
+                                            label: "Default";
+                                            clicked => {
+                                                root.resize-window-preset-requested("default");
+                                                root.toggle-panel("");
+                                            }
+                                        }
+
+                                        CompactActionButton {
+                                            horizontal-stretch: 1;
+                                            height: 24px;
+                                            label: "Left";
+                                            clicked => {
+                                                root.resize-window-preset-requested("half-left");
+                                                root.toggle-panel("");
+                                            }
+                                        }
+
+                                        CompactActionButton {
+                                            horizontal-stretch: 1;
+                                            height: 24px;
+                                            label: "Right";
+                                            clicked => {
+                                                root.resize-window-preset-requested("half-right");
                                                 root.toggle-panel("");
                                             }
                                         }
@@ -3939,9 +4349,7 @@ export component AppWindow inherits Window {
                                 compact: true;
                                 title: "Clear Browsing Data...";
                                 clicked => {
-                                    root.clear-browsing-data-requested();
-                                    root.navigate-requested("kestrel://settings");
-                                    root.toggle-panel("");
+                                    root.toggle-panel("clear-history");
                                 }
                             }
                             MenuRowButton {

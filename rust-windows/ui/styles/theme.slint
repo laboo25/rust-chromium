@@ -3,6 +3,19 @@
 export global Theme {
     in-out property <bool> dark-mode: false;
 
+    out property <string> brand-name: "Kestrel";
+    out property <string> brand-display-name: "Kestrel Browser";
+    out property <string> brand-scheme: "kestrel";
+    out property <string> brand-scheme-prefix: "kestrel://";
+    out property <string> url-start: "kestrel://start";
+    out property <string> url-history: "kestrel://history";
+    out property <string> url-bookmarks: "kestrel://bookmarks";
+    out property <string> url-downloads: "kestrel://downloads";
+    out property <string> url-settings: "kestrel://settings";
+    out property <string> url-customize: "kestrel://customize";
+    out property <string> url-extensions: "kestrel://extensions";
+    out property <string> url-store: "kestrel://store";
+
     out property <color> bg-canvas: dark-mode ? #0B0F17 : #F5F7FA;
     out property <color> bg-chrome: dark-mode ? #101622 : #E6ECF4;
     out property <color> bg-tab-island: dark-mode ? #172030 : #DCE4EF;

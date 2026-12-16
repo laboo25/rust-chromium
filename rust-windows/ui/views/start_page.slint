@@ -3,14 +3,18 @@ import { Theme } from "../styles/theme.slint";
 import { RemixIcons } from "../styles/remix_icons.slint";
 import {
     SpeedDialItemData,
+    OmniboxSuggestionData,
     SpeedDialTile,
     OmniboxInput,
+    MenuRowButton,
+    CompactActionButton,
     VectorIcon
 } from "../components/reusable.slint";
 
 export component StartPage inherits Rectangle {
     in-out property <string> search-query: "";
     in-out property <string> selected-engine: "duckduckgo";
+    in-out property <[OmniboxSuggestionData]> search-suggestions: [];
     in-out property <[SpeedDialItemData]> speed-dials-row1: [];
     in-out property <[SpeedDialItemData]> speed-dials-row2: [];
     in-out property <[SpeedDialItemData]> speed-dials-row3: [];
@@ -30,7 +34,12 @@ export component StartPage inherits Rectangle {
     private property <color> hero-text: root.vivid-dark-bg ? #FFFFFF : (root.background-preset == "paper" ? #0F172A : Theme.text-primary);
 
     callback search-submitted(string, string);
+    callback search-query-edited(string);
     callback open-url-requested(string);
+    callback open-history-requested();
+    callback clear-history-requested();
+    callback engine-changed(string);
+    callback focus-parent-requested();
 
     background: root.background-preset == "aurora"   ? @linear-gradient(135deg, #0F172A 0%, #1E3A8A 52%, #0284C7 100%) :
                 root.background-preset == "sunset"   ? @linear-gradient(135deg, #3B0764 0%, #BE185D 54%, #F59E0B 100%) :
@@ -102,7 +111,7 @@ export component StartPage inherits Rectangle {
                         }
 
                         Text {
-                            text: root.is-incognito ? "Kestrel Private" : "Kestrel";
+                            text: root.is-incognito ? (Theme.brand-name + " Private") : Theme.brand-name;
                             color: root.hero-text;
                             font-size: 26px;
                             font-weight: 700;
@@ -147,14 +156,21 @@ export component StartPage inherits Rectangle {
                                     height: 36px;
                                     text <=> root.search-query;
                                     placeholder: root.is-incognito
-                                        ? "Search privately or enter URL..."
-                                        : "Search the web or enter URL...";
+                                        ? "Search privately or enter web address"
+                                        : "Search or enter web address";
                                     font-size: 14px;
+                                    focused => { root.focus-parent-requested(); }
+                                    edited(val) => { root.search-query-edited(val); }
                                     submitted(val) => {
                                         if (val != "") {
                                             root.search-submitted(val, root.selected-engine);
                                             root.search-query = "";
+                                            root.search-query-edited("");
                                         }
+                                    }
+                                    escaped => {
+                                        root.search-query = "";
+                                        root.search-query-edited("");
                                     }
                                 }
 
@@ -180,6 +196,7 @@ export component StartPage inherits Rectangle {
                                                 } else {
                                                     root.selected-engine = "duckduckgo";
                                                 }
+                                                root.engine-changed(root.selected-engine);
                                             }
                                         }
 
@@ -213,20 +230,79 @@ export component StartPage inherits Rectangle {
                                             height: 100%;
                                             mouse-cursor: pointer;
                                             clicked => {
-                                                if (root.search-query != "") {
-                                                    root.search-submitted(root.search-query, root.selected-engine);
-                                                    root.search-query = "";
-                                                }
+                                            if (root.search-query != "") {
+                                                root.search-submitted(root.search-query, root.selected-engine);
+                                                root.search-query = "";
+                                                root.search-query-edited("");
                                             }
                                         }
+                                    }
 
-                                        VectorIcon {
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            icon-commands: RemixIcons.arrow-right-line;
-                                            icon-color: #FFFFFF;
-                                            icon-size: 16px;
-                                        }
+                                    VectorIcon {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        icon-commands: RemixIcons.arrow-right-line;
+                                        icon-color: #FFFFFF;
+                                        icon-size: 16px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.search-query != "" && root.search-suggestions.length > 0 : HorizontalLayout {
+                        alignment: center;
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            max-width: 640px;
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-popover;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+                            drop-shadow-blur: 16px;
+                            drop-shadow-offset-y: 6px;
+                            drop-shadow-color: Theme.shadow-popup;
+
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 4px;
+
+                                for s in root.search-suggestions : MenuRowButton {
+                                    title: s.title;
+                                    subtitle: s.url;
+                                    shortcut: s.badge;
+                                    active: s.kind == "history" || s.kind == "bookmark";
+                                    clicked => {
+                                        root.open-url-requested(s.url);
+                                        root.search-query = "";
+                                        root.search-query-edited("");
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.border-hairline;
+                                }
+
+                                HorizontalLayout {
+                                    padding-top: 4px;
+                                    padding-left: 4px;
+                                    padding-right: 4px;
+                                    alignment: space-between;
+                                    spacing: 8px;
+
+                                    CompactActionButton {
+                                        height: 26px;
+                                        label: "History (Ctrl+H)";
+                                        clicked => { root.open-history-requested(); }
+                                    }
+
+                                    CompactActionButton {
+                                        height: 26px;
+                                        label: "Clear History...";
+                                        danger: true;
+                                        clicked => { root.clear-history-requested(); }
                                     }
                                 }
                             }

@@ -15,21 +15,25 @@ import {
     VectorIcon
 } from "../components/reusable.slint";
 
+import { HistoryPage } from "./history_page.slint";
+
 export component BrowserSystemPages inherits Rectangle {
-    in property <string> active-page: "kestrel://settings";
-    in property <string> app-version: "v0.1.0-alpha.36";
+    in property <string> active-page: Theme.url-settings;
+    in property <string> app-version: "v0.1.0-alpha.38";
     in property <bool> show-home-button: true;
     in property <bool> developer-mode: false;
     in property <string> default-search-engine: "duckduckgo";
     in property <string> tracking-prevention: "balanced";
     in property <bool> do-not-track: true;
     in property <bool> block-third-party-cookies: true;
-    in-out property <string> startup-url: "kestrel://start";
+    in-out property <string> startup-url: Theme.url-start;
     in property <bool> restore-tabs-on-startup: true;
     in property <string> settings-status-banner: "";
     in property <string> download-dir: "";
     in property <bool> ask-where-to-save: false;
     in-out property <string> history-search-query: "";
+    in property <string> history-filter: "all";
+    in property <string> history-status-banner: "";
     in-out property <[HistoryItemData]> history-items: [];
     in-out property <string> bookmarks-search-query: "";
     in-out property <[SpeedDialItemData]> bookmark-list-items: [];
@@ -52,6 +56,7 @@ export component BrowserSystemPages inherits Rectangle {
 
     callback navigate-page(string);
     callback open-url(string);
+    callback open-url-new-tab(string);
     callback toggle-theme();
     callback toggle-home-button(bool);
     callback toggle-developer-mode(bool);
@@ -62,9 +67,13 @@ export component BrowserSystemPages inherits Rectangle {
     callback save-startup-url(string);
     callback toggle-restore-tabs(bool);
     callback clear-browsing-data();
+    callback open-clear-browsing-dialog();
     callback history-search-edited(string);
+    callback history-filter-changed(string);
     callback remove-history-item(string);
     callback clear-history();
+    callback clear-history-range(string);
+    callback clear-filtered-history();
     callback bookmarks-search-edited(string);
     callback add-bookmark-manual(string, string);
     callback remove-bookmark(string);
@@ -129,7 +138,7 @@ export component BrowserSystemPages inherits Rectangle {
                     }
 
                     Text {
-                        text: "Kestrel Pages";
+                        text: Theme.brand-name + " Pages";
                         color: Theme.text-primary;
                         font-size: 16px;
                         font-weight: 700;
@@ -232,7 +241,7 @@ export component BrowserSystemPages inherits Rectangle {
                         }
                     }
 
-                    if root.active-page == "kestrel://history" : HorizontalLayout {
+                    if root.active-page == Theme.url-history : HorizontalLayout {
                         spacing: 8px;
 
                         Rectangle {
@@ -261,9 +270,9 @@ export component BrowserSystemPages inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             CompactActionButton {
-                                label: "Clear History";
+                                label: "Clear Browsing Data...";
                                 danger: true;
-                                clicked => { root.clear-history(); }
+                                clicked => { root.open-clear-browsing-dialog(); }
                             }
                         }
                     }
@@ -639,9 +648,9 @@ export component BrowserSystemPages inherits Rectangle {
                                         vertical-alignment: center;
                                     }
                                     CompactActionButton {
-                                        label: "Clear Browsing Data";
+                                        label: "Clear Browsing Data...";
                                         danger: true;
-                                        clicked => { root.clear-browsing-data(); }
+                                        clicked => { root.open-clear-browsing-dialog(); }
                                     }
                                 }
                             }
@@ -760,84 +769,24 @@ export component BrowserSystemPages inherits Rectangle {
                     }
 
                     // ============================================================
-                    // HISTORY PAGE
+                    // HISTORY PAGE (Slint Native Fallback Module)
                     // ============================================================
-                    if root.active-page == "kestrel://history" : VerticalLayout {
-                        spacing: 10px;
-
-                        if root.history-items.length == 0 : Rectangle {
-                            border-radius: Theme.radius-lg;
-                            background: Theme.bg-card;
-                            border-width: 1px;
-                            border-color: Theme.border-hairline;
-
-                            VerticalLayout {
-                                padding: 36px;
-                                spacing: 6px;
-                                alignment: center;
-
-                                Text {
-                                    text: "No browsing history recorded yet.";
-                                    color: Theme.text-primary;
-                                    font-size: 14px;
-                                    font-weight: 600;
-                                    horizontal-alignment: center;
-                                }
-                                Text {
-                                    text: "Visited websites will appear here automatically and persist locally.";
-                                    color: Theme.text-secondary;
-                                    font-size: 12px;
-                                    horizontal-alignment: center;
-                                }
-                            }
+                    if root.active-page == Theme.url-history : HistoryPage {
+                        history-items: root.history-items;
+                        history-search-query <=> root.history-search-query;
+                        history-filter: root.history-filter;
+                        history-status-banner: root.history-status-banner;
+                        open-url(u) => { root.open-url(u); }
+                        open-url-new-tab(u) => { root.open-url-new-tab(u); }
+                        remove-history-item(id) => { root.remove-history-item(id); }
+                        filter-changed(f) => { root.history-filter-changed(f); }
+                        filter-by-domain(dom) => {
+                            root.history-search-query = dom;
+                            root.history-search-edited(dom);
                         }
-
-                        for item in root.history-items : Rectangle {
-                            border-radius: Theme.radius-md;
-                            background: Theme.bg-card;
-                            border-width: 1px;
-                            border-color: Theme.border-hairline;
-
-                            HorizontalLayout {
-                                padding: 12px;
-                                spacing: 12px;
-                                alignment: space-between;
-
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 2px;
-
-                                    Text {
-                                        text: item.title;
-                                        color: Theme.text-primary;
-                                        font-size: 13.5px;
-                                        font-weight: 600;
-                                        overflow: elide;
-                                    }
-                                    Text {
-                                        text: item.url + " · " + item.visit_count + " visits · " + item.time_label;
-                                        color: Theme.text-secondary;
-                                        font-size: 11.5px;
-                                        overflow: elide;
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    CompactActionButton {
-                                        height: 28px;
-                                        label: "Open";
-                                        primary: true;
-                                        clicked => { root.open-url(item.url); }
-                                    }
-                                    CompactActionButton {
-                                        height: 28px;
-                                        label: "Remove";
-                                        clicked => { root.remove-history-item(item.url); }
-                                    }
-                                }
-                            }
-                        }
+                        clear-history-range(r) => { root.clear-history-range(r); }
+                        clear-filtered-history => { root.clear-filtered-history(); }
+                        open-clear-dialog => { root.open-clear-browsing-dialog(); }
                     }
 
                     // ============================================================

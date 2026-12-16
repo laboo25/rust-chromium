@@ -8,22 +8,60 @@ import { AlphaRoadmapModule } from './modules/AlphaRoadmapModule';
 import { BrowserSimulatorModule } from './modules/BrowserSimulatorModule';
 import { CodebaseExplorerModule } from './modules/CodebaseExplorerModule';
 import { ExtensionHostModule } from './modules/ExtensionHostModule';
+import {
+  type ClearRangeKey,
+  type HistoryFilterKey,
+  matchesHistoryEntry,
+} from './modules/HistoryViewModule';
 import { simulatorRegistry } from './registry/moduleRegistry';
 import type {
   AlphaPhaseItem,
   BookmarkEntry,
   BrowserTab,
   ChromiumExtension,
+  HistoryEntry,
   WorkspaceViewId,
 } from './registry/types';
 import {
+  APP_DISPLAY_NAME,
+  APP_NAME,
   APP_VERSION,
   GITHUB_ARTIFACT_NAME,
   MAIN_PROJECT_ROOT,
+  internalUrl,
+  isInternalUrl,
 } from './registry/version';
 
+const HISTORY_STORAGE_KEY = 'kestrel-sim-history-v1';
+
+const SEED_HISTORY: HistoryEntry[] = [
+  {
+    id: 'hist-seed-1',
+    url: 'https://news.kestrel.dev',
+    title: 'Kestrel Daily',
+    visitedAt: Date.now() - 12 * 60_000,
+    visitCount: 3,
+  },
+  {
+    id: 'hist-seed-2',
+    url: 'https://docs.slint-cef.dev',
+    title: 'Slint + CEF Docs',
+    visitedAt: Date.now() - 2 * 3_600_000,
+    visitCount: 2,
+  },
+  {
+    id: 'hist-seed-3',
+    url: 'https://api.kestrel.dev/manifest.json',
+    title: 'manifest.json',
+    visitedAt: Date.now() - 2 * 86_400_000,
+    visitCount: 1,
+  },
+];
+
 function deriveTitleFromUrl(url: string): string {
-  if (url === 'kestrel://start') return 'Kestrel Start';
+  if (url === internalUrl('start')) return `${APP_NAME} Start`;
+  if (url === internalUrl('history')) return `${APP_NAME} History`;
+  if (url === internalUrl('customize')) return 'Customize Home Page';
   if (url.includes('news.kestrel.dev')) return 'Kestrel Daily';
   if (url.includes('manifest.json')) return 'manifest.json';
   if (url.includes('docs.slint-cef.dev')) return 'Slint + CEF Docs';
@@ -65,12 +103,35 @@ export default function App() {
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([
     { url: 'https://news.kestrel.dev', title: 'Kestrel Daily' },
   ]);
+  const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage read failure
+    }
+    return SEED_HISTORY;
+  });
   const [alphaPhases, setAlphaPhases] =
     useState<AlphaPhaseItem[]>(INITIAL_ALPHA_PHASES);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        HISTORY_STORAGE_KEY,
+        JSON.stringify(historyEntries),
+      );
+    } catch {
+      // Ignore storage write failure
+    }
+  }, [historyEntries]);
 
   const handleNewTab = (url = 'kestrel://start', title?: string) => {
     const id = `tab-${Date.now().toString(36)}`;
@@ -91,16 +152,14 @@ export default function App() {
   };
 
   const handleCloseTab = (id: string) => {
-    setTabs((prev) => {
-      if (prev.length <= 1) return prev;
-      const idx = prev.findIndex((t) => t.id === id);
-      const next = prev.filter((t) => t.id !== id);
-      if (activeTabId === id && next.length > 0) {
-        const fallback = next[Math.min(idx, next.length - 1)];
-        setActiveTabId(fallback.id);
-      }
-      return next;
-    });
+    if (tabs.length <= 1) return;
+    const idx = tabs.findIndex((t) => t.id === id);
+    const next = tabs.filter((t) => t.id !== id);
+    setTabs(next);
+    if (activeTabId === id && next.length > 0) {
+      const fallback = next[Math.min(Math.max(idx, 0), next.length - 1)];
+      setActiveTabId(fallback.id);
+    }
   };
 
   const handleTogglePinTab = (id: string) => {
@@ -120,6 +179,35 @@ export default function App() {
       );
     }
 
+    if (!isInternalUrl(url)) {
+      const now = Date.now();
+      const title = deriveTitleFromUrl(url);
+      setHistoryEntries((prev) => {
+        const existing = prev.find((h) => h.url === url);
+        if (existing) {
+          return [
+            {
+              ...existing,
+              title,
+              visitedAt: now,
+              visitCount: existing.visitCount + 1,
+            },
+            ...prev.filter((h) => h.url !== url),
+          ];
+        }
+        return [
+          {
+            id: `hist-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            url,
+            title,
+            visitedAt: now,
+            visitCount: 1,
+          },
+          ...prev,
+        ].slice(0, 300);
+      });
+    }
+
     setTabs((prev) =>
       prev.map((t) => {
         if (t.id !== activeTabId) return t;
@@ -133,6 +221,33 @@ export default function App() {
           historyIndex: nextHistory.length - 1,
         };
       }),
+    );
+  };
+
+  const handleRemoveHistoryEntry = (id: string) => {
+    setHistoryEntries((prev) => prev.filter((h) => h.id !== id));
+  };
+
+  const handleClearHistory = (
+    range: ClearRangeKey,
+    opts?: { query?: string; filter?: HistoryFilterKey },
+  ) => {
+    const now = Date.now();
+    if (range === 'all') {
+      setHistoryEntries([]);
+      return;
+    }
+    if (range === 'filtered') {
+      const q = opts?.query ?? '';
+      const f = opts?.filter ?? 'all';
+      setHistoryEntries((prev) =>
+        prev.filter((h) => !matchesHistoryEntry(h, f, q, now)),
+      );
+      return;
+    }
+    const cutoffSec = range === 'hour' ? 3600 : range === '24h' ? 86_400 : 7 * 86_400;
+    setHistoryEntries((prev) =>
+      prev.filter((h) => now - h.visitedAt > cutoffSec * 1000),
     );
   };
 
@@ -171,10 +286,15 @@ export default function App() {
   };
 
   const handleReload = () => {
-    const active = tabs.find((t) => t.id === activeTabId);
-    if (active) {
-      handleNavigate(active.url);
-    }
+    const targetId = activeTabId;
+    setTabs((prev) =>
+      prev.map((t) => (t.id === targetId ? { ...t, loading: true } : t)),
+    );
+    window.setTimeout(() => {
+      setTabs((prev) =>
+        prev.map((t) => (t.id === targetId ? { ...t, loading: false } : t)),
+      );
+    }, 350);
   };
 
   const handleToggleBookmark = () => {
@@ -221,6 +341,7 @@ export default function App() {
           activeTabId={activeTabId}
           extensions={extensions}
           bookmarks={bookmarks}
+          historyEntries={historyEntries}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((prev) => !prev)}
           onSelectTab={setActiveTabId}
@@ -232,6 +353,11 @@ export default function App() {
           onGoForward={handleGoForward}
           onReload={handleReload}
           onToggleBookmark={handleToggleBookmark}
+          onRemoveBookmark={(url) =>
+            setBookmarks((prev) => prev.filter((b) => b.url !== url))
+          }
+          onRemoveHistoryEntry={handleRemoveHistoryEntry}
+          onClearHistory={handleClearHistory}
           onToggleExtension={handleToggleExtension}
           onOpenExtensionsView={() => setActiveView('extensions')}
         />
@@ -270,7 +396,7 @@ export default function App() {
         />
       ),
     });
-  }, [tabs, activeTabId, extensions, bookmarks, darkMode, alphaPhases]);
+  }, [tabs, activeTabId, extensions, bookmarks, historyEntries, darkMode, alphaPhases]);
 
   const registeredModules = simulatorRegistry.list();
   const currentModule = simulatorRegistry.get(activeView);
@@ -315,7 +441,7 @@ export default function App() {
       <footer className="border-t border-hairline bg-surface/60">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4 px-6 py-4 text-xs text-ink-secondary">
           <span>
-            Kestrel Browser v{APP_VERSION} · Main Project: {MAIN_PROJECT_ROOT} (Rust + Slint + Chromium/CEF)
+            {APP_DISPLAY_NAME} v{APP_VERSION} · Main Project: {MAIN_PROJECT_ROOT} (Rust + Slint + Chromium/CEF)
           </span>
           <span>
             100% Free & Open-Source Stack · React Simulator Only
