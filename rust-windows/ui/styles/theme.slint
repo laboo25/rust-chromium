@@ -1,8 +1,11 @@
-// Global styling tokens for Kestrel Browser (Slint UI)
+// Global styling tokens & reusable design variables for Kestrel Browser (Slint UI)
 
 export global Theme {
     in-out property <bool> dark-mode: false;
 
+    // ------------------------------------------------------------------
+    // Brand & Internal URL Registry
+    // ------------------------------------------------------------------
     out property <string> brand-name: "Kestrel";
     out property <string> brand-display-name: "Kestrel Browser";
     out property <string> brand-scheme: "kestrel";
@@ -16,6 +19,9 @@ export global Theme {
     out property <string> url-extensions: "kestrel://extensions";
     out property <string> url-store: "kestrel://store";
 
+    // ------------------------------------------------------------------
+    // Surface, Background & Border Palette
+    // ------------------------------------------------------------------
     out property <color> bg-canvas: dark-mode ? #0B0F17 : #F5F7FA;
     out property <color> bg-chrome: dark-mode ? #101622 : #E6ECF4;
     out property <color> bg-tab-island: dark-mode ? #172030 : #DCE4EF;
@@ -23,14 +29,26 @@ export global Theme {
     out property <color> bg-card: dark-mode ? #151D2C : #FFFFFF;
     out property <color> bg-input: dark-mode ? #111827 : #FFFFFF;
     out property <color> bg-surface-hover: dark-mode ? #242E44 : #EFF3F8;
+    out property <color> bg-hover-subtle: dark-mode ? #FFFFFF22 : #0F172A18;
     out property <color> bg-popover: dark-mode ? #182132 : #FFFFFF;
     out property <color> border-hairline: dark-mode ? #28344C : #D2DCE8;
     out property <color> shadow-popup: dark-mode ? #00000070 : #0F172A1E;
+    out property <color> shadow-card: dark-mode ? #00000088 : #0F172A24;
+    out property <color> shadow-tab: dark-mode ? #00000048 : #0F172A18;
+    out property <color> overlay-image: dark-mode ? #0B0F1778 : #0F172A46;
 
+    // ------------------------------------------------------------------
+    // Text & Foreground Tokens
+    // ------------------------------------------------------------------
     out property <color> text-primary: dark-mode ? #F1F5F9 : #0F172A;
     out property <color> text-secondary: dark-mode ? #94A3B8 : #475569;
     out property <color> text-muted: dark-mode ? #64748B : #64748B;
+    out property <color> text-on-accent: #FFFFFF;
+    out property <color> text-on-light: #0F172A;
 
+    // ------------------------------------------------------------------
+    // Brand Accent, Incognito & Semantic Status Colors
+    // ------------------------------------------------------------------
     out property <color> accent-primary: #2563EB;
     out property <color> accent-hover: #1D4ED8;
     out property <color> accent-subtle: dark-mode ? #1E3A8A : #DBEAFE;
@@ -40,21 +58,133 @@ export global Theme {
     out property <color> incognito-text: dark-mode ? #DDD6FE : #5B21B6;
 
     out property <color> status-success: #16A34A;
+    out property <color> status-success-subtle: dark-mode ? #14532D : #DCFCE7;
     out property <color> status-warning: #D97706;
     out property <color> status-danger: #DC2626;
+    out property <color> status-danger-hover: #B91C1C;
+    out property <color> status-danger-subtle: dark-mode ? #7F1D1D : #FEE2E2;
     out property <color> window-close-hover: #E11D48;
 
+    out property <color> control-track-off: dark-mode ? #334155 : #CBD5E1;
+    out property <color> progress-track-bg: dark-mode ? #243047 : #E2E8F0;
+
+    // ------------------------------------------------------------------
+    // Typography Scale & Weights
+    // ------------------------------------------------------------------
+    out property <length> font-badge: 7.5px;
+    out property <length> font-2xs: 9.5px;
+    out property <length> font-micro: 10px;
+    out property <length> font-xs: 10.5px;
+    out property <length> font-sm: 11px;
+    out property <length> font-ui-sm: 11.5px;
+    out property <length> font-ui: 12px;
+    out property <length> font-body: 12.5px;
+    out property <length> font-md: 13px;
+    out property <length> font-subhead: 13.5px;
+    out property <length> font-lg: 14px;
+    out property <length> font-title-sm: 14.5px;
+    out property <length> font-title: 15px;
+    out property <length> font-heading: 16px;
+    out property <length> font-page-title: 18px;
+    out property <length> font-2xl: 20px;
+    out property <length> font-hero: 26px;
+
+    out property <int> weight-medium: 500;
+    out property <int> weight-semibold: 600;
+    out property <int> weight-bold: 700;
+
+    // ------------------------------------------------------------------
+    // Spacing, Sizing, Radii & Borders
+    // ------------------------------------------------------------------
     out property <length> top-bar-height: 38px;
     out property <length> nav-bar-height: 38px;
-    out property <length> radius-sm: 6px;
-    out property <length> radius-md: 10px;
-    out property <length> radius-lg: 12px;
-    out property <length> radius-island: 15px;
-    out property <length> spacing-xs: 4px;
-    out property <length> spacing-sm: 8px;
-    out property <length> spacing-md: 12px;
-    out property <length> spacing-lg: 16px;
+    out property <length> sidebar-width: 230px;
+    out property <length> page-header-height: 62px;
 
+    out property <length> btn-height-xs: 26px;
+    out property <length> btn-height-sm: 28px;
+    out property <length> btn-height-md: 32px;
+    out property <length> btn-height-lg: 34px;
+    out property <length> btn-height-xl: 36px;
+
+    out property <length> input-height-sm: 32px;
+    out property <length> input-height-md: 34px;
+    out property <length> input-height-lg: 36px;
+    out property <length> pill-height: 28px;
+    out property <length> tab-height: 26px;
+
+    out property <length> icon-xs: 12px;
+    out property <length> icon-sm: 14px;
+    out property <length> icon-md: 16px;
+    out property <length> icon-lg: 18px;
+    out property <length> icon-xl: 20px;
+    out property <length> icon-empty: 32px;
+
+    out property <length> border-thin: 1px;
+    out property <length> border-focus: 1.5px;
+
+    out property <length> radius-xs-dot: 1.5px;
+    out property <length> radius-2xs: 2px;
+    out property <length> radius-xs: 4px;
+    out property <length> radius-dot: 5.5px;
+    out property <length> radius-sm: 6px;
+    out property <length> radius-btn: 8px;
+    out property <length> radius-badge: 9px;
+    out property <length> radius-md: 10px;
+    out property <length> radius-chip: 11px;
+    out property <length> radius-lg: 12px;
+    out property <length> radius-tab: 13px;
+    out property <length> radius-pill: 14px;
+    out property <length> radius-island: 15px;
+    out property <length> radius-xl: 16px;
+    out property <length> radius-search: 17px;
+    out property <length> radius-hero-search: 25px;
+
+    out property <length> space-2xs: 2px;
+    out property <length> space-xs: 4px;
+    out property <length> space-sm: 6px;
+    out property <length> space-md: 8px;
+    out property <length> space-lg: 12px;
+    out property <length> space-xl: 16px;
+    out property <length> space-page: 24px;
+    out property <length> space-empty: 36px;
+
+    // ------------------------------------------------------------------
+    // Motion Durations
+    // ------------------------------------------------------------------
+    out property <duration> anim-fast: 110ms;
+    out property <duration> anim-normal: 130ms;
+    out property <duration> anim-smooth: 150ms;
+
+    // ------------------------------------------------------------------
+    // Start Page Preset Brushes & Contrast Helpers
+    // ------------------------------------------------------------------
+    public pure function start-bg(preset: string) -> brush {
+        return preset == "aurora"   ? @linear-gradient(135deg, #0F172A 0%, #1E3A8A 52%, #0284C7 100%) :
+               preset == "sunset"   ? @linear-gradient(135deg, #3B0764 0%, #BE185D 54%, #F59E0B 100%) :
+               preset == "forest"   ? @linear-gradient(135deg, #052E16 0%, #065F46 52%, #10B981 100%) :
+               preset == "midnight" ? @linear-gradient(135deg, #020617 0%, #1E293B 60%, #312E81 100%) :
+               preset == "paper"    ? @linear-gradient(135deg, #F8FAFC 0%, #E0E7FF 55%, #FCE7F3 100%) :
+                                      bg-canvas;
+    }
+
+    public pure function start-bg-is-dark(preset: string, has-img: bool) -> bool {
+        return preset == "aurora"
+            || preset == "sunset"
+            || preset == "forest"
+            || preset == "midnight"
+            || (preset == "image" && has-img);
+    }
+
+    public pure function start-hero-text(preset: string, has-img: bool) -> color {
+        return start-bg-is-dark(preset, has-img)
+            ? text-on-accent
+            : (preset == "paper" ? text-on-light : text-primary);
+    }
+
+    // ------------------------------------------------------------------
+    // Tab Island Color Tokens
+    // ------------------------------------------------------------------
     public pure function island-accent(c: string) -> color {
         return c == "purple" ? #8B5CF6 :
                c == "green"  ? #16A34A :
@@ -85,4 +215,3 @@ export global Theme {
         );
     }
 }
-

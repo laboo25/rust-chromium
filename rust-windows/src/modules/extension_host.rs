@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
 
-const MAX_CRX_DOWNLOAD_BYTES: usize = 32 * 1024 * 1024;
-const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_ZIP_ENTRY_COUNT: usize = 2000;
+const MAX_CRX_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ZIP_ENTRY_COUNT: usize = 10_000;
 const CHROMIUM_CRX_PROD_VERSION: &str = "131.0.6778.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,26 +20,33 @@ pub enum RemoteStoreKind {
     EdgeAddons,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExtensionAction {
+    #[serde(default)]
     pub default_popup: Option<String>,
+    #[serde(default)]
     pub default_title: Option<String>,
     #[serde(default)]
     pub default_icon: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExtensionOptionsUi {
-    pub page: String,
+    #[serde(default)]
+    pub page: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ContentScriptRule {
+    #[serde(default)]
     pub matches: Vec<String>,
     #[serde(default)]
     pub exclude_matches: Option<Vec<String>>,
+    #[serde(default)]
     pub js: Option<Vec<String>>,
+    #[serde(default)]
     pub css: Option<Vec<String>>,
+    #[serde(default)]
     pub run_at: Option<String>,
 }
 
@@ -47,12 +54,14 @@ pub struct ContentScriptRule {
 pub struct ExtensionManifest {
     pub manifest_version: u8,
     pub name: String,
+    #[serde(default)]
     pub version: String,
+    #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
     pub default_locale: Option<String>,
     #[serde(default)]
-    pub icons: Option<HashMap<String, String>>,
+    pub icons: Option<HashMap<String, serde_json::Value>>,
     #[serde(default)]
     pub permissions: Option<Vec<serde_json::Value>>,
     #[serde(default)]
@@ -89,7 +98,7 @@ impl ExtensionManifest {
     pub fn options_rel_path(&self) -> Option<&str> {
         self.options_ui
             .as_ref()
-            .map(|o| o.page.as_str())
+            .and_then(|o| o.page.as_deref())
             .or(self.options_page.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -113,13 +122,17 @@ impl ExtensionManifest {
         const PREFERRED: &[&str] = &["32", "48", "24", "64", "16", "128"];
         if let Some(ref map) = self.icons {
             for key in PREFERRED {
-                if let Some(p) = map.get(*key) {
+                if let Some(serde_json::Value::String(p)) = map.get(*key) {
                     if !p.trim().is_empty() {
                         return Some(p.trim().to_string());
                     }
                 }
             }
-            if let Some(first) = map.values().find(|v| !v.trim().is_empty()) {
+            if let Some(first) = map
+                .values()
+                .filter_map(|v| v.as_str())
+                .find(|v| !v.trim().is_empty())
+            {
                 return Some(first.trim().to_string());
             }
         }
@@ -632,7 +645,7 @@ impl ExtensionHostModule {
         let manifest_path = dir.join("manifest.json");
         let raw = fs::read_to_string(&manifest_path)
             .map_err(|e| format!("Failed reading {}: {}", manifest_path.display(), e))?;
-        let mut manifest: ExtensionManifest = serde_json::from_str(&raw)
+        let mut manifest = parse_manifest_json(&raw)
             .map_err(|e| format!("Invalid manifest.json in {}: {}", dir.display(), e))?;
 
         if manifest.manifest_version != 2 && manifest.manifest_version != 3 {
@@ -705,54 +718,148 @@ impl ExtensionHostModule {
                 .to_string()
         })?;
 
-        let (download_url, source_label) = match store_kind {
+        let (candidate_urls, source_label): (Vec<String>, &str) = match store_kind {
             RemoteStoreKind::ChromeWebStore => (
-                format!(
-                    "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={}&acceptformat=crx2,crx3&x=id%3D{}%26uc",
-                    CHROMIUM_CRX_PROD_VERSION, ext_id
-                ),
+                vec![
+                    format!(
+                        "https://clients2.google.com/service/update2/crx?response=redirect&os=win&arch=x64&os_arch=x86_64&nacl_arch=x86-64&prod=chromecrx&prodchannel=unknown&prodversion={}&lang=en-US&acceptformat=crx2,crx3&x=id%3D{}%26installsource%3Dondemand%26uc",
+                        CHROMIUM_CRX_PROD_VERSION, ext_id
+                    ),
+                    format!(
+                        "https://clients2.google.com/service/update2/crx?response=redirect&prod=chromiumcrx&prodchannel=unknown&prodversion=130.0.0.0&acceptformat=crx2,crx3&x=id%3D{}%26uc",
+                        ext_id
+                    ),
+                    format!(
+                        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=128.0.0.0&acceptformat=crx2,crx3&x=id%3D{}%26uc",
+                        ext_id
+                    ),
+                ],
                 "Chrome Web Store",
             ),
             RemoteStoreKind::EdgeAddons => (
-                format!(
-                    "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&prod=chromiumcrx&prodchannel=&x=id%3D{}%26installsource%3Dondemand%26uc",
-                    ext_id
-                ),
+                vec![
+                    format!(
+                        "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&prod=chromiumcrx&prodchannel=&prodversion={}&acceptformat=crx2,crx3&x=id%3D{}%26installsource%3Dondemand%26uc",
+                        CHROMIUM_CRX_PROD_VERSION, ext_id
+                    ),
+                    format!(
+                        "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&prod=chromiumcrx&prodchannel=&x=id%3D{}%26installsource%3Dondemand%26uc",
+                        ext_id
+                    ),
+                ],
                 "Edge Add-ons",
             ),
         };
 
         tracing::info!(ext_id = %ext_id, source = %source_label, "Downloading Chromium extension CRX");
 
-        let resp = ureq::get(&download_url)
-            .set(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.0 Safari/537.36",
-            )
-            .timeout(Duration::from_secs(25))
-            .call()
-            .map_err(|e| format!("{} download failed: {}", source_label, e))?;
+        let mut downloaded_bytes: Option<Vec<u8>> = None;
+        let mut last_err = String::new();
+        let agent = ureq::AgentBuilder::new()
+            .redirects(10)
+            .timeout(Duration::from_secs(30))
+            .build();
 
-        let status = resp.status();
-        if status >= 400 {
-            return Err(format!("{} returned HTTP {}", source_label, status));
+        for download_url in &candidate_urls {
+            match agent
+                .get(download_url)
+                .set(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.0 Safari/537.36",
+                )
+                .set("Accept", "application/x-chrome-extension,application/octet-stream,*/*")
+                .call()
+            {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status == 204 || status >= 400 {
+                        last_err = format!("{} returned HTTP {}", source_label, status);
+                        continue;
+                    }
+                    let mut bytes = Vec::with_capacity(64 * 1024);
+                    if let Err(e) = resp
+                        .into_reader()
+                        .take((MAX_CRX_DOWNLOAD_BYTES + 1) as u64)
+                        .read_to_end(&mut bytes)
+                    {
+                        last_err = format!("Failed reading CRX stream: {}", e);
+                        continue;
+                    }
+                    if bytes.len() > MAX_CRX_DOWNLOAD_BYTES {
+                        return Err("Extension package exceeds 64 MB safety limit.".to_string());
+                    }
+                    if bytes.is_empty() {
+                        last_err = format!(
+                            "{} returned an empty response (check extension ID \"{}\").",
+                            source_label, ext_id
+                        );
+                        continue;
+                    }
+                    let trimmed = bytes.iter().position(|b| !b.is_ascii_whitespace()).map(|i| &bytes[i..]).unwrap_or(&bytes);
+                    if trimmed.starts_with(b"<") {
+                        last_err = format!(
+                            "{} returned an XML/HTML response instead of a CRX package for \"{}\".",
+                            source_label, ext_id
+                        );
+                        continue;
+                    }
+                    if let Err(err) = locate_zip_payload(&bytes) {
+                        last_err = err;
+                        continue;
+                    }
+                    downloaded_bytes = Some(bytes);
+                    break;
+                }
+                Err(e) => {
+                    last_err = format!("{} download failed: {}", source_label, e);
+                }
+            }
         }
 
-        let mut bytes = Vec::with_capacity(64 * 1024);
-        resp.into_reader()
-            .take((MAX_CRX_DOWNLOAD_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("Failed reading CRX stream: {}", e))?;
+        let bytes = downloaded_bytes.ok_or_else(|| {
+            if last_err.is_empty() {
+                format!("{} could not download extension \"{}\".", source_label, ext_id)
+            } else {
+                last_err
+            }
+        })?;
 
-        if bytes.len() > MAX_CRX_DOWNLOAD_BYTES {
-            return Err("Extension package exceeds 32 MB safety limit.".to_string());
+        let target_dir = self.extensions_dir.join(&ext_id);
+        extract_crx_or_zip_to_dir(&bytes, &target_dir)?;
+        self.record_source_label(&ext_id, source_label);
+        self.load_unpacked_dir(&target_dir)
+    }
+
+    /// Installs a `.crx` file intercepted directly from Chromium downloads, preserving Store ID & badge if known.
+    pub fn install_from_downloaded_crx(
+        &self,
+        archive_path: &Path,
+        source_url: &str,
+    ) -> Result<LoadedExtension, String> {
+        let meta = fs::metadata(archive_path)
+            .map_err(|e| format!("Cannot inspect {}: {}", archive_path.display(), e))?;
+        if meta.len() > MAX_CRX_DOWNLOAD_BYTES as u64 {
+            return Err("Extension package exceeds 64 MB safety limit.".to_string());
         }
-        if bytes.is_empty() {
-            return Err(format!(
-                "{} returned an empty response (check extension ID \"{}\").",
-                source_label, ext_id
-            ));
-        }
+        let bytes = fs::read(archive_path)
+            .map_err(|e| format!("Failed reading {}: {}", archive_path.display(), e))?;
+
+        let (ext_id, source_label) = if let Some((kind, id)) = parse_chromium_store_target(source_url) {
+            let lbl = match kind {
+                RemoteStoreKind::ChromeWebStore => "Chrome Web Store",
+                RemoteStoreKind::EdgeAddons => "Edge Add-ons",
+            };
+            (id, lbl)
+        } else if let Some(id) = extract_crx_id_from_url(source_url) {
+            let lbl = if source_url.to_ascii_lowercase().contains("microsoft.com") {
+                "Edge Add-ons"
+            } else {
+                "Chrome Web Store"
+            };
+            (id, lbl)
+        } else {
+            return self.install_from_archive_file(archive_path);
+        };
 
         let target_dir = self.extensions_dir.join(&ext_id);
         extract_crx_or_zip_to_dir(&bytes, &target_dir)?;
@@ -765,7 +872,7 @@ impl ExtensionHostModule {
         let meta = fs::metadata(archive_path)
             .map_err(|e| format!("Cannot inspect {}: {}", archive_path.display(), e))?;
         if meta.len() > MAX_CRX_DOWNLOAD_BYTES as u64 {
-            return Err("Archive file exceeds 32 MB safety limit.".to_string());
+            return Err("Archive file exceeds 64 MB safety limit.".to_string());
         }
         let bytes = fs::read(archive_path)
             .map_err(|e| format!("Failed reading {}: {}", archive_path.display(), e))?;
@@ -996,22 +1103,12 @@ impl ExtensionHostModule {
         out
     }
 
-    /// Generates CEF command-line flags required to load unpacked & unpacked-CRX Chromium extensions.
+    /// Kestrel manages extension popups and MV2/MV3 scripts natively inside Alloy viewports.
+    /// Explicitly disable CEF 131's Chrome-bootstrap extension subsystem so it never spawns rogue "Chromium" windows.
     pub fn cef_extension_flags(&self) -> Vec<String> {
-        let paths: Vec<String> = self
-            .list_extensions()
-            .into_iter()
-            .filter(|ext| ext.enabled)
-            .map(|ext| ext.path.to_string_lossy().to_string())
-            .collect();
-
-        if paths.is_empty() {
-            return vec!["--enable-extensions".to_string()];
-        }
-
         vec![
-            "--enable-extensions".to_string(),
-            format!("--load-extension={}", paths.join(",")),
+            "--disable-extensions".to_string(),
+            "--disable-component-extensions-with-background-pages".to_string(),
         ]
     }
 }
@@ -1116,6 +1213,23 @@ pub fn is_chromium_extension_id(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| matches!(b, b'a'..=b'p'))
 }
 
+pub fn extract_crx_id_from_url(url: &str) -> Option<String> {
+    let lowered = url.to_ascii_lowercase();
+    for token in lowered.split(&['?', '&', '=', '%', '/', '#'][..]) {
+        let clean = token.trim();
+        if is_chromium_extension_id(clean) {
+            return Some(clean.to_string());
+        }
+        if let Some(rest) = clean.strip_prefix("id%3d").or_else(|| clean.strip_prefix("3d")) {
+            let candidate = rest.split(&['&', '%'][..]).next().unwrap_or("");
+            if is_chromium_extension_id(candidate) {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Extracts `(RemoteStoreKind, 32-char ID)` from Chrome Web Store URLs, Edge Add-ons URLs, or raw Extension IDs.
 pub fn parse_chromium_store_target(raw: &str) -> Option<(RemoteStoreKind, String)> {
     let trimmed = raw.trim();
@@ -1129,7 +1243,9 @@ pub fn parse_chromium_store_target(raw: &str) -> Option<(RemoteStoreKind, String
     }
 
     let without_query = lowered.split(&['?', '#'][..]).next().unwrap_or(&lowered);
-    let kind = if without_query.contains("microsoftedge.microsoft.com/addons") {
+    let kind = if without_query.contains("microsoftedge.microsoft.com/addons")
+        || without_query.contains("edge.microsoft.com")
+    {
         RemoteStoreKind::EdgeAddons
     } else if without_query.contains("chromewebstore.google.com")
         || without_query.contains("chrome.google.com/webstore")
@@ -1145,6 +1261,9 @@ pub fn parse_chromium_store_target(raw: &str) -> Option<(RemoteStoreKind, String
             return Some((kind, clean.to_string()));
         }
     }
+    if let Some(id) = extract_crx_id_from_url(&lowered) {
+        return Some((kind, id));
+    }
     None
 }
 
@@ -1158,6 +1277,11 @@ pub fn extract_store_id_from_browsing_url(url: &str) -> Option<(RemoteStoreKind,
         return None;
     }
     parse_chromium_store_target(url)
+}
+
+fn parse_manifest_json(raw: &str) -> Result<ExtensionManifest, String> {
+    let clean = raw.trim_start_matches('\u{feff}').trim();
+    serde_json::from_str::<ExtensionManifest>(clean).map_err(|e| e.to_string())
 }
 
 fn locate_zip_payload(bytes: &[u8]) -> Result<&[u8], String> {
@@ -1186,13 +1310,15 @@ fn locate_zip_payload(bytes: &[u8]) -> Result<&[u8], String> {
         if offset < bytes.len() && bytes[offset..].starts_with(b"PK\x03\x04") {
             return Ok(&bytes[offset..]);
         }
-        // Fallback scan inside first 256 KB for local ZIP header signature
-        let search_limit = bytes.len().min(256 * 1024);
-        if let Some(pos) = bytes[12..search_limit]
-            .windows(4)
-            .position(|w| w == b"PK\x03\x04")
-        {
-            return Ok(&bytes[12 + pos..]);
+        // Fallback scan inside first 4 MB for local ZIP header signature
+        let search_limit = bytes.len().min(4 * 1024 * 1024);
+        if search_limit > 16 {
+            if let Some(pos) = bytes[12..search_limit]
+                .windows(4)
+                .position(|w| w == b"PK\x03\x04")
+            {
+                return Ok(&bytes[12 + pos..]);
+            }
         }
         return Err("CRX container does not contain an embedded ZIP payload.".to_string());
     }
@@ -1297,7 +1423,7 @@ fn extract_crx_or_zip_to_dir(bytes: &[u8], dest_dir: &Path) -> Result<(), String
         let _ = fs::remove_dir_all(&staging_dir);
         "Extracted package does not contain a valid root manifest.json.".to_string()
     })?;
-    let manifest: ExtensionManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
+    let manifest = parse_manifest_json(&manifest_raw).map_err(|e| {
         let _ = fs::remove_dir_all(&staging_dir);
         format!("Invalid manifest.json in package: {}", e)
     })?;

@@ -7,7 +7,9 @@ import {
     SpeedDialTile,
     OmniboxInput,
     MenuRowButton,
+    MenuDivider,
     CompactActionButton,
+    PopupCard,
     VectorIcon
 } from "../components/reusable.slint";
 
@@ -24,14 +26,7 @@ export component StartPage inherits Rectangle {
     in property <bool> has-background-image: false;
     in property <image> background-image;
 
-    private property <bool> vivid-dark-bg: (
-        root.background-preset == "aurora" ||
-        root.background-preset == "sunset" ||
-        root.background-preset == "forest" ||
-        root.background-preset == "midnight" ||
-        (root.background-preset == "image" && root.has-background-image)
-    );
-    private property <color> hero-text: root.vivid-dark-bg ? #FFFFFF : (root.background-preset == "paper" ? #0F172A : Theme.text-primary);
+    private property <color> hero-text: Theme.start-hero-text(root.background-preset, root.has-background-image);
 
     callback search-submitted(string, string);
     callback search-query-edited(string);
@@ -41,12 +36,7 @@ export component StartPage inherits Rectangle {
     callback engine-changed(string);
     callback focus-parent-requested();
 
-    background: root.background-preset == "aurora"   ? @linear-gradient(135deg, #0F172A 0%, #1E3A8A 52%, #0284C7 100%) :
-                root.background-preset == "sunset"   ? @linear-gradient(135deg, #3B0764 0%, #BE185D 54%, #F59E0B 100%) :
-                root.background-preset == "forest"   ? @linear-gradient(135deg, #052E16 0%, #065F46 52%, #10B981 100%) :
-                root.background-preset == "midnight" ? @linear-gradient(135deg, #020617 0%, #1E293B 60%, #312E81 100%) :
-                root.background-preset == "paper"    ? @linear-gradient(135deg, #F8FAFC 0%, #E0E7FF 55%, #FCE7F3 100%) :
-                                                       Theme.bg-canvas;
+    background: Theme.start-bg(root.background-preset);
     clip: true;
 
     if root.background-preset == "image" && root.has-background-image : Image {
@@ -59,7 +49,7 @@ export component StartPage inherits Rectangle {
     if root.background-preset == "image" && root.has-background-image : Rectangle {
         width: 100%;
         height: 100%;
-        background: Theme.dark-mode ? #0B0F1778 : #0F172A46;
+        background: Theme.overlay-image;
     }
 
     ScrollView {
@@ -90,22 +80,22 @@ export component StartPage inherits Rectangle {
                             alignment: center;
                             if !root.is-incognito : Image {
                                 source: @image-url("../../assets/kestrel.png");
-                                width: 32px;
-                                height: 32px;
+                                width: Theme.input-height-sm;
+                                height: Theme.input-height-sm;
                                 image-fit: contain;
                             }
                             if root.is-incognito : Rectangle {
-                                width: 32px;
-                                height: 32px;
-                                border-radius: 16px;
+                                width: Theme.input-height-sm;
+                                height: Theme.input-height-sm;
+                                border-radius: Theme.radius-xl;
                                 background: Theme.incognito-accent;
 
                                 VectorIcon {
-                                    x: 7px;
-                                    y: 7px;
+                                    x: 6px;
+                                    y: 6px;
                                     icon-commands: RemixIcons.spy-fill;
-                                    icon-color: #FFFFFF;
-                                    icon-size: 18px;
+                                    icon-color: Theme.text-on-accent;
+                                    icon-size: Theme.icon-lg;
                                 }
                             }
                         }
@@ -113,8 +103,8 @@ export component StartPage inherits Rectangle {
                         Text {
                             text: root.is-incognito ? (Theme.brand-name + " Private") : Theme.brand-name;
                             color: root.hero-text;
-                            font-size: 26px;
-                            font-weight: 700;
+                            font-size: Theme.font-hero;
+                            font-weight: Theme.weight-bold;
                             vertical-alignment: center;
                         }
                     }
@@ -127,9 +117,9 @@ export component StartPage inherits Rectangle {
                             horizontal-stretch: 1;
                             max-width: 640px;
                             height: 50px;
-                            border-radius: 25px;
+                            border-radius: Theme.radius-hero-search;
                             background: Theme.bg-card;
-                            border-width: 1.5px;
+                            border-width: Theme.border-focus;
                             border-color: search-box.has-focus ? Theme.accent-primary : Theme.border-hairline;
                             drop-shadow-blur: 14px;
                             drop-shadow-offset-y: 4px;
@@ -137,9 +127,9 @@ export component StartPage inherits Rectangle {
 
                             HorizontalLayout {
                                 padding-left: 18px;
-                                padding-right: 8px;
-                                padding-top: 6px;
-                                padding-bottom: 6px;
+                                padding-right: Theme.space-md;
+                                padding-top: Theme.space-sm;
+                                padding-bottom: Theme.space-sm;
                                 spacing: 10px;
 
                                 VerticalLayout {
@@ -153,12 +143,12 @@ export component StartPage inherits Rectangle {
 
                                 search-box := OmniboxInput {
                                     horizontal-stretch: 1;
-                                    height: 36px;
+                                    height: Theme.btn-height-xl;
                                     text <=> root.search-query;
                                     placeholder: root.is-incognito
                                         ? "Search privately or enter web address"
                                         : "Search or enter web address";
-                                    font-size: 14px;
+                                    font-size: Theme.font-lg;
                                     focused => { root.focus-parent-requested(); }
                                     edited(val) => { root.search-query-edited(val); }
                                     submitted(val) => {
@@ -178,10 +168,10 @@ export component StartPage inherits Rectangle {
                                 VerticalLayout {
                                     alignment: center;
                                     Rectangle {
-                                        height: 28px;
-                                        border-radius: 14px;
+                                        height: Theme.pill-height;
+                                        border-radius: Theme.radius-pill;
                                         background: eng-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-chrome;
-                                        border-width: 1px;
+                                        border-width: Theme.border-thin;
                                         border-color: Theme.border-hairline;
 
                                         eng-touch := TouchArea {
@@ -208,8 +198,8 @@ export component StartPage inherits Rectangle {
                                                     ? "Google"
                                                     : (root.selected-engine == "github" ? "GitHub" : "DuckDuckGo");
                                                 color: Theme.text-secondary;
-                                                font-size: 11px;
-                                                font-weight: 600;
+                                                font-size: Theme.font-sm;
+                                                font-weight: Theme.weight-semibold;
                                                 vertical-alignment: center;
                                             }
                                         }
@@ -220,9 +210,9 @@ export component StartPage inherits Rectangle {
                                 VerticalLayout {
                                     alignment: center;
                                     Rectangle {
-                                        width: 34px;
-                                        height: 34px;
-                                        border-radius: 17px;
+                                        width: Theme.btn-height-lg;
+                                        height: Theme.btn-height-lg;
+                                        border-radius: Theme.radius-search;
                                         background: go-touch.has-hover ? Theme.accent-hover : Theme.accent-primary;
 
                                         go-touch := TouchArea {
@@ -230,44 +220,37 @@ export component StartPage inherits Rectangle {
                                             height: 100%;
                                             mouse-cursor: pointer;
                                             clicked => {
-                                            if (root.search-query != "") {
-                                                root.search-submitted(root.search-query, root.selected-engine);
-                                                root.search-query = "";
-                                                root.search-query-edited("");
+                                                if (root.search-query != "") {
+                                                    root.search-submitted(root.search-query, root.selected-engine);
+                                                    root.search-query = "";
+                                                    root.search-query-edited("");
+                                                }
                                             }
                                         }
-                                    }
 
-                                    VectorIcon {
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
-                                        icon-commands: RemixIcons.arrow-right-line;
-                                        icon-color: #FFFFFF;
-                                        icon-size: 16px;
+                                        VectorIcon {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            icon-commands: RemixIcons.arrow-right-line;
+                                            icon-color: Theme.text-on-accent;
+                                            icon-size: Theme.icon-md;
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    }
 
                     if root.search-query != "" && root.search-suggestions.length > 0 : HorizontalLayout {
                         alignment: center;
 
-                        Rectangle {
+                        PopupCard {
                             horizontal-stretch: 1;
                             max-width: 640px;
-                            border-radius: Theme.radius-lg;
-                            background: Theme.bg-popover;
-                            border-width: 1px;
-                            border-color: Theme.border-hairline;
-                            drop-shadow-blur: 16px;
-                            drop-shadow-offset-y: 6px;
-                            drop-shadow-color: Theme.shadow-popup;
 
                             VerticalLayout {
-                                padding: 8px;
-                                spacing: 4px;
+                                padding: Theme.space-md;
+                                spacing: Theme.space-xs;
 
                                 for s in root.search-suggestions : MenuRowButton {
                                     title: s.title;
@@ -281,26 +264,23 @@ export component StartPage inherits Rectangle {
                                     }
                                 }
 
-                                Rectangle {
-                                    height: 1px;
-                                    background: Theme.border-hairline;
-                                }
+                                MenuDivider {}
 
                                 HorizontalLayout {
-                                    padding-top: 4px;
-                                    padding-left: 4px;
-                                    padding-right: 4px;
+                                    padding-top: Theme.space-xs;
+                                    padding-left: Theme.space-xs;
+                                    padding-right: Theme.space-xs;
                                     alignment: space-between;
-                                    spacing: 8px;
+                                    spacing: Theme.space-md;
 
                                     CompactActionButton {
-                                        height: 26px;
+                                        height: Theme.btn-height-xs;
                                         label: "History (Ctrl+H)";
                                         clicked => { root.open-history-requested(); }
                                     }
 
                                     CompactActionButton {
-                                        height: 26px;
+                                        height: Theme.btn-height-xs;
                                         label: "Clear History...";
                                         danger: true;
                                         clicked => { root.clear-history-requested(); }

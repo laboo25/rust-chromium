@@ -58,7 +58,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.38";
+    in-out property <string> app-version: "v0.1.0-alpha.41";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -109,7 +109,7 @@ export component AppWindow inherits Window {
     in-out property <string> toast-extension-name: "";
     in-out property <string> toast-extension-message: "";
 
-    in-out property <string> active-page-url: "kestrel://start";
+    in-out property <string> active-page-url: Theme.url-start;
     in-out property <bool> is-internal-page: true;
     in-out property <string> url-input: "";
     in-out property <string> current-title: "New Tab";
@@ -136,7 +136,7 @@ export component AppWindow inherits Window {
     in-out property <string> tracking-prevention: "balanced";
     in-out property <bool> do-not-track: true;
     in-out property <bool> block-third-party-cookies: true;
-    in-out property <string> startup-url: "kestrel://start";
+    in-out property <string> startup-url: Theme.url-start;
     in-out property <bool> restore-tabs-on-startup: true;
     in-out property <string> ext-search-query: "";
     in-out property <string> store-search-query: "";
@@ -383,6 +383,7 @@ export component AppWindow inherits Window {
         root.context-tab-pinned = pinned;
         root.context-tab-anchor-x = anchor-x;
         root.prepare-tab-context-menu(id);
+        root.focus-parent-window-requested();
         root.active-panel = "tab-menu";
         root.panel-changed("tab-menu");
     }
@@ -391,6 +392,7 @@ export component AppWindow inherits Window {
         root.active-group-id = group-id;
         root.group-menu-anchor-x = anchor-x;
         root.prepare-tab-group-menu(group-id);
+        root.focus-parent-window-requested();
         root.active-panel = "tab-group-menu";
         root.panel-changed("tab-group-menu");
     }
@@ -398,6 +400,7 @@ export component AppWindow inherits Window {
     function open-url-context-menu(anchor-x: length) {
         root.url-menu-anchor-x = anchor-x;
         root.prepare-url-context-menu();
+        root.focus-parent-window-requested();
         root.active-panel = "url-menu";
         root.panel-changed("url-menu");
     }
@@ -444,11 +447,11 @@ export component AppWindow inherits Window {
                 return EventResult.accept;
             }
             if (ev.modifiers.control && ev.modifiers.shift && (ev.text == "o" || ev.text == "O")) {
-                root.navigate-requested("kestrel://bookmarks");
+                root.navigate-requested(Theme.url-bookmarks);
                 return EventResult.accept;
             }
             if (ev.modifiers.control && ev.modifiers.shift && (ev.text == "e" || ev.text == "E")) {
-                root.navigate-requested("kestrel://extensions");
+                root.navigate-requested(Theme.url-extensions);
                 return EventResult.accept;
             }
             if (ev.modifiers.control && ev.modifiers.shift && (ev.text == "n" || ev.text == "N")) {
@@ -500,19 +503,19 @@ export component AppWindow inherits Window {
                 return EventResult.accept;
             }
             if (ev.modifiers.control && (ev.text == "h" || ev.text == "H")) {
-                root.navigate-requested("kestrel://history");
+                root.navigate-requested(Theme.url-history);
                 return EventResult.accept;
             }
             if (ev.modifiers.control && (ev.text == "j" || ev.text == "J")) {
-                root.navigate-requested("kestrel://downloads");
+                root.navigate-requested(Theme.url-downloads);
                 return EventResult.accept;
             }
             if (ev.modifiers.control && ev.text == ",") {
-                root.navigate-requested("kestrel://settings");
+                root.navigate-requested(Theme.url-settings);
                 return EventResult.accept;
             }
-            if ((ev.modifiers.control && (ev.text == "l" || ev.text == "L")) || (ev.modifiers.alt && (ev.text == "d" || ev.text == "D"))) {
-                address-bar.focus-input();
+            if ((ev.modifiers.control && (ev.text == "l" || ev.text == "L")) || (ev.modifiers.alt && (ev.text == "d" || ev.text == "D")) || ev.text == Key.F6) {
+                root.focus-address-bar();
                 return EventResult.accept;
             }
             if ((ev.modifiers.control && (ev.text == "r" || ev.text == "R")) || ev.text == Key.F5) {
@@ -603,7 +606,7 @@ export component AppWindow inherits Window {
                         alignment: center;
                         Rectangle {
                             height: 24px;
-                            border-radius: 12px;
+                            border-radius: Theme.radius-lg;
                             background: Theme.incognito-subtle;
                             border-width: 1px;
                             border-color: Theme.incognito-accent;
@@ -625,7 +628,7 @@ export component AppWindow inherits Window {
                                 Text {
                                     text: "Incognito";
                                     color: Theme.incognito-text;
-                                    font-size: 11px;
+                                    font-size: Theme.font-sm;
                                     font-weight: 700;
                                     vertical-alignment: center;
                                 }
@@ -846,7 +849,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         horizontal-stretch: 1;
                         height: 30px;
-                        border-radius: 15px;
+                        border-radius: Theme.radius-island;
                         background: Theme.bg-canvas;
                         border-width: 1px;
                         border-color: address-bar.has-focus ? Theme.accent-primary : Theme.border-hairline;
@@ -862,7 +865,7 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 Rectangle {
                                     height: 20px;
-                                    border-radius: 10px;
+                                    border-radius: Theme.radius-md;
                                     background: Theme.incognito-subtle;
                                     border-width: 1px;
                                     border-color: Theme.incognito-accent;
@@ -884,7 +887,7 @@ export component AppWindow inherits Window {
                                         Text {
                                             text: "Incognito";
                                             color: Theme.incognito-text;
-                                            font-size: 10px;
+                                            font-size: Theme.font-micro;
                                             font-weight: 700;
                                             vertical-alignment: center;
                                         }
@@ -894,14 +897,28 @@ export component AppWindow inherits Window {
 
                             VerticalLayout {
                                 alignment: center;
-                                VectorIcon {
-                                    icon-commands: root.is-internal-page
-                                        ? RemixIcons.search-line
-                                        : (root.is-secure-https ? RemixIcons.lock-2-fill : RemixIcons.lock-unlock-line);
-                                    icon-color: root.is-internal-page
-                                        ? Theme.text-secondary
-                                        : (root.is-secure-https ? Theme.status-success : Theme.status-warning);
-                                    icon-size: 13px;
+                                Rectangle {
+                                    width: Theme.icon-xl;
+                                    height: Theme.icon-xl;
+
+                                    VectorIcon {
+                                        width: 100%;
+                                        height: 100%;
+                                        icon-commands: root.is-internal-page
+                                            ? RemixIcons.search-line
+                                            : (root.is-secure-https ? RemixIcons.lock-2-fill : RemixIcons.lock-unlock-line);
+                                        icon-color: root.is-internal-page
+                                            ? Theme.text-secondary
+                                            : (root.is-secure-https ? Theme.status-success : Theme.status-warning);
+                                        icon-size: 13px;
+                                    }
+
+                                    TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: MouseCursor.text;
+                                        clicked => { address-bar.focus-input(); }
+                                    }
                                 }
                             }
 
@@ -910,7 +927,7 @@ export component AppWindow inherits Window {
                                 height: 28px;
                                 text <=> root.url-input;
                                 placeholder: "Search or enter web address";
-                                font-size: 12.5px;
+                                font-size: Theme.font-body;
                                 focused => { root.focus-parent-window-requested(); }
                                 edited(val) => { root.omnibox-query-edited(val); }
                                 submitted(val) => {
@@ -979,7 +996,7 @@ export component AppWindow inherits Window {
                             }
 
                             // Go / Navigate button while typing or on Start Page
-                            if address-bar.has-focus || root.active-page-url == "kestrel://start" : VerticalLayout {
+                            if address-bar.has-focus || root.active-page-url == Theme.url-start : VerticalLayout {
                                 alignment: center;
                                 SvgIconButton {
                                     width: 24px;
@@ -1008,7 +1025,7 @@ export component AppWindow inherits Window {
                                     primary: !root.active-cws-installed;
                                     clicked => {
                                         if (root.active-cws-installed) {
-                                            root.navigate-requested("kestrel://extensions");
+                                            root.navigate-requested(Theme.url-extensions);
                                         } else if (!root.store-installing) {
                                             root.install-chromium-extension-requested(root.active-cws-extension-id);
                                         }
@@ -1061,7 +1078,7 @@ export component AppWindow inherits Window {
                     // Options Panel (Pinned Extension Icons + Extensions Puzzle + Downloads + Split Tabs)
                     Rectangle {
                         height: 30px;
-                        border-radius: 15px;
+                        border-radius: Theme.radius-island;
                         background: Theme.bg-canvas;
                         border-width: 1px;
                         border-color: Theme.border-hairline;
@@ -1095,7 +1112,7 @@ export component AppWindow inherits Window {
                                 icon-size: 15px;
                                 icon-commands: RemixIcons.puzzle-line;
                                 active-icon-commands: RemixIcons.puzzle-fill;
-                                active: root.active-panel == "extensions" || root.active-panel == "ext-installed" || root.active-page-url == "kestrel://extensions" || root.active-page-url == "kestrel://store";
+                                active: root.active-panel == "extensions" || root.active-panel == "ext-installed" || root.active-page-url == Theme.url-extensions || root.active-page-url == Theme.url-store;
                                 clicked => { root.toggle-panel("extensions"); }
                             }
 
@@ -1111,7 +1128,7 @@ export component AppWindow inherits Window {
                                     icon-size: 15px;
                                     icon-commands: RemixIcons.download-2-line;
                                     active-icon-commands: RemixIcons.download-2-fill;
-                                    active: root.active-panel == "downloads" || root.active-page-url == "kestrel://downloads" || root.active-downloads-count > 0;
+                                    active: root.active-panel == "downloads" || root.active-page-url == Theme.url-downloads || root.active-downloads-count > 0;
                                     clicked => { root.toggle-panel("downloads"); }
                                 }
 
@@ -1120,15 +1137,15 @@ export component AppWindow inherits Window {
                                     y: 1px;
                                     width: 11px;
                                     height: 11px;
-                                    border-radius: 5.5px;
+                                    border-radius: Theme.radius-dot;
                                     background: Theme.accent-primary;
                                     border-width: 1px;
                                     border-color: Theme.bg-canvas;
 
                                     Text {
                                         text: root.active-downloads-count > 9 ? "+" : root.active-downloads-count;
-                                        color: #FFFFFF;
-                                        font-size: 7.5px;
+                                        color: Theme.text-on-accent;
+                                        font-size: Theme.font-badge;
                                         font-weight: 700;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -1246,7 +1263,7 @@ export component AppWindow inherits Window {
                     Text {
                         text: "Find in page:";
                         color: Theme.text-secondary;
-                        font-size: 11.5px;
+                        font-size: Theme.font-ui-sm;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -1254,7 +1271,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         width: 256px;
                         height: 28px;
-                        border-radius: 14px;
+                        border-radius: Theme.radius-pill;
                         background: Theme.bg-input;
                         border-width: 1px;
                         border-color: find-bar-input.has-focus ? Theme.accent-primary : Theme.border-hairline;
@@ -1267,7 +1284,7 @@ export component AppWindow inherits Window {
                                 height: 26px;
                                 text <=> root.find-query;
                                 placeholder: "Search text on page... (Enter = Next)";
-                                font-size: 12px;
+                                font-size: Theme.font-ui;
                                 focused => { root.focus-parent-window-requested(); }
                                 edited(q) => { root.find-query-edited(q); }
                                 submitted(_q) => { root.find-next-requested(); }
@@ -1282,7 +1299,7 @@ export component AppWindow inherits Window {
                     if root.find-match-label != "" : Text {
                         text: root.find-match-label;
                         color: root.find-match-label == "No matches" ? Theme.status-danger : Theme.text-secondary;
-                        font-size: 11.5px;
+                        font-size: Theme.font-ui-sm;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -1492,7 +1509,7 @@ export component AppWindow inherits Window {
                         Text {
                             text: root.current-title;
                             color: Theme.text-primary;
-                            font-size: 20px;
+                            font-size: Theme.font-2xl;
                             font-weight: 700;
                             horizontal-alignment: center;
                         }
@@ -1504,7 +1521,7 @@ export component AppWindow inherits Window {
                                     ? (root.cef-error-message + " · " + root.active-page-url)
                                     : ("CEF Runtime (libcef.dll) missing next to executable · " + root.active-page-url));
                             color: Theme.text-secondary;
-                            font-size: 12px;
+                            font-size: Theme.font-ui;
                             horizontal-alignment: center;
                             wrap: word-wrap;
                         }
@@ -1555,7 +1572,7 @@ export component AppWindow inherits Window {
                                 Text {
                                     text: "SPLIT";
                                     color: Theme.accent-primary;
-                                    font-size: 10px;
+                                    font-size: Theme.font-micro;
                                     font-weight: 700;
                                     vertical-alignment: center;
                                 }
@@ -1563,7 +1580,7 @@ export component AppWindow inherits Window {
                                 Rectangle {
                                     horizontal-stretch: 1;
                                     height: 26px;
-                                    border-radius: 13px;
+                                    border-radius: Theme.radius-tab;
                                     background: Theme.bg-surface;
                                     border-width: 1px;
                                     border-color: split-omnibox.has-focus ? Theme.accent-primary : Theme.border-hairline;
@@ -1573,7 +1590,7 @@ export component AppWindow inherits Window {
                                         height: 26px;
                                         text <=> root.split-url;
                                         placeholder: "Enter URL for split pane...";
-                                        font-size: 12px;
+                                        font-size: Theme.font-ui;
                                         focused => { root.focus-parent-window-requested(); }
                                         submitted(val) => { root.split-navigate-requested(val); }
                                     }
@@ -1625,7 +1642,7 @@ export component AppWindow inherits Window {
                             focus-parent-requested => { root.focus-parent-window-requested(); }
                         }
 
-                        if root.split-url != "" && root.split-url != "kestrel://start" : VerticalLayout {
+                        if root.split-url != "" && root.split-url != Theme.url-start : VerticalLayout {
                             vertical-stretch: 1;
                             alignment: center;
                             padding: 20px;
@@ -1634,7 +1651,7 @@ export component AppWindow inherits Window {
                             Text {
                                 text: "Split Pane View";
                                 color: Theme.text-primary;
-                                font-size: 16px;
+                                font-size: Theme.font-heading;
                                 font-weight: 700;
                                 horizontal-alignment: center;
                             }
@@ -1642,7 +1659,7 @@ export component AppWindow inherits Window {
                             Text {
                                 text: root.split-url;
                                 color: Theme.text-secondary;
-                                font-size: 12px;
+                                font-size: Theme.font-ui;
                                 horizontal-alignment: center;
                             }
 
@@ -1693,7 +1710,7 @@ export component AppWindow inherits Window {
                 y: 5px;
                 width: 3px;
                 height: 3px;
-                border-radius: 1.5px;
+                border-radius: Theme.radius-xs-dot;
                 background: corner-resize-touch.has-hover ? Theme.accent-primary : Theme.text-muted;
             }
 
@@ -1851,7 +1868,7 @@ export component AppWindow inherits Window {
                         Text {
                             text: "Move into existing Island:";
                             color: Theme.text-muted;
-                            font-size: 10.5px;
+                            font-size: Theme.font-xs;
                             font-weight: 600;
                         }
                         HorizontalLayout {
@@ -1859,7 +1876,7 @@ export component AppWindow inherits Window {
                             alignment: start;
                             for grp in root.tab-groups : Rectangle {
                                 height: 22px;
-                                border-radius: 11px;
+                                border-radius: Theme.radius-chip;
                                 background: grp-chip-touch.has-hover ? Theme.island-accent(grp.color) : Theme.island-tint(grp.color);
                                 border-width: 1px;
                                 border-color: Theme.island-accent(grp.color);
@@ -1879,8 +1896,8 @@ export component AppWindow inherits Window {
                                     padding-right: 8px;
                                     Text {
                                         text: grp.title;
-                                        color: grp-chip-touch.has-hover ? #FFFFFF : Theme.text-primary;
-                                        font-size: 10.5px;
+                                        color: grp-chip-touch.has-hover ? Theme.text-on-accent : Theme.text-primary;
+                                        font-size: Theme.font-xs;
                                         font-weight: 600;
                                         vertical-alignment: center;
                                     }
@@ -2061,9 +2078,14 @@ export component AppWindow inherits Window {
                                     height: 28px;
                                     text <=> root.active-group-title;
                                     placeholder: "Island name...";
-                                    font-size: 12px;
+                                    font-size: Theme.font-ui;
+                                    focused => { root.focus-parent-window-requested(); }
                                     submitted(val) => {
                                         root.rename-tab-group-requested(root.active-group-id, val);
+                                    }
+                                    escaped => {
+                                        root.toggle-panel("");
+                                        root-scope.focus();
                                     }
                                 }
                             }
@@ -2087,7 +2109,7 @@ export component AppWindow inherits Window {
                         for cname in ["blue", "purple", "green", "amber", "rose", "teal", "slate"] : Rectangle {
                             width: 24px;
                             height: 24px;
-                            border-radius: 12px;
+                            border-radius: Theme.radius-lg;
                             background: Theme.island-accent(cname);
                             border-width: root.active-group-color == cname ? 2.5px : 0px;
                             border-color: Theme.text-primary;
@@ -2175,7 +2197,7 @@ export component AppWindow inherits Window {
 
                     Rectangle {
                         height: 32px;
-                        border-radius: 16px;
+                        border-radius: Theme.radius-xl;
                         background: Theme.bg-input;
                         border-width: 1px;
                         border-color: Theme.border-hairline;
@@ -2199,8 +2221,13 @@ export component AppWindow inherits Window {
                                 height: 30px;
                                 text <=> root.tab-manager-search;
                                 placeholder: "Search open tabs & islands... (Ctrl+Shift+A)";
-                                font-size: 12px;
+                                font-size: Theme.font-ui;
+                                focused => { root.focus-parent-window-requested(); }
                                 edited(q) => { root.tab-manager-search-edited(q); }
+                                escaped => {
+                                    root.toggle-panel("");
+                                    root-scope.focus();
+                                }
                             }
                         }
                     }
@@ -2248,13 +2275,13 @@ export component AppWindow inherits Window {
                                 Text {
                                     text: "TAB ISLANDS (" + root.tab-groups.length + ")";
                                     color: Theme.text-muted;
-                                    font-size: 10.5px;
+                                    font-size: Theme.font-xs;
                                     font-weight: 700;
                                 }
 
                                 for grp in root.tab-groups : Rectangle {
                                     height: 30px;
-                                    border-radius: 8px;
+                                    border-radius: Theme.radius-btn;
                                     background: Theme.island-tint(grp.color);
                                     border-width: 1px;
                                     border-color: Theme.island-accent(grp.color);
@@ -2269,7 +2296,7 @@ export component AppWindow inherits Window {
                                             Rectangle {
                                                 width: 8px;
                                                 height: 8px;
-                                                border-radius: 4px;
+                                                border-radius: Theme.radius-xs;
                                                 background: Theme.island-accent(grp.color);
                                             }
                                         }
@@ -2278,7 +2305,7 @@ export component AppWindow inherits Window {
                                             horizontal-stretch: 1;
                                             text: grp.title + " (" + grp.count + " tabs)";
                                             color: Theme.text-primary;
-                                            font-size: 11.5px;
+                                            font-size: Theme.font-ui-sm;
                                             font-weight: 700;
                                             vertical-alignment: center;
                                             overflow: elide;
@@ -2320,13 +2347,13 @@ export component AppWindow inherits Window {
                             Text {
                                 text: "OPEN TABS (" + root.manager-tabs.length + ")";
                                 color: Theme.text-muted;
-                                font-size: 10.5px;
+                                font-size: Theme.font-xs;
                                 font-weight: 700;
                             }
 
                             for t in root.manager-tabs : Rectangle {
                                 height: 34px;
-                                border-radius: 8px;
+                                border-radius: Theme.radius-btn;
                                 background: t.active ? Theme.accent-subtle : (mgr-tab-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
                                 border-width: 1px;
                                 border-color: t.active ? Theme.accent-primary : Theme.border-hairline;
@@ -2341,7 +2368,7 @@ export component AppWindow inherits Window {
                                         Rectangle {
                                             width: 4px;
                                             height: 18px;
-                                            border-radius: 2px;
+                                            border-radius: Theme.radius-2xs;
                                             background: Theme.island-accent(t.group_color);
                                         }
                                     }
@@ -2363,7 +2390,7 @@ export component AppWindow inherits Window {
                                                 Text {
                                                     text: t.title;
                                                     color: Theme.text-primary;
-                                                    font-size: 11.5px;
+                                                    font-size: Theme.font-ui-sm;
                                                     font-weight: t.active ? 700 : 500;
                                                     overflow: elide;
                                                 }
@@ -2375,7 +2402,7 @@ export component AppWindow inherits Window {
                                         alignment: center;
                                         Rectangle {
                                             height: 18px;
-                                            border-radius: 9px;
+                                            border-radius: Theme.radius-badge;
                                             background: Theme.island-tint(t.group_color);
                                             HorizontalLayout {
                                                 padding-left: 6px;
@@ -2383,7 +2410,7 @@ export component AppWindow inherits Window {
                                                 Text {
                                                     text: t.group_title;
                                                     color: Theme.island-accent(t.group_color);
-                                                    font-size: 9.5px;
+                                                    font-size: Theme.font-2xs;
                                                     font-weight: 700;
                                                     vertical-alignment: center;
                                                     max-width: 56px;
@@ -2447,7 +2474,7 @@ export component AppWindow inherits Window {
                                     Text {
                                         text: "RECENTLY CLOSED (" + root.closed-tabs.length + ")";
                                         color: Theme.text-muted;
-                                        font-size: 10.5px;
+                                        font-size: Theme.font-xs;
                                         font-weight: 700;
                                         vertical-alignment: center;
                                     }
@@ -2469,7 +2496,7 @@ export component AppWindow inherits Window {
 
                                 for ct in root.closed-tabs : Rectangle {
                                     height: 36px;
-                                    border-radius: 8px;
+                                    border-radius: Theme.radius-btn;
                                     background: ct-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface;
                                     border-width: 1px;
                                     border-color: Theme.border-hairline;
@@ -2504,14 +2531,14 @@ export component AppWindow inherits Window {
                                             Text {
                                                 text: ct.title;
                                                 color: Theme.text-primary;
-                                                font-size: 11.5px;
+                                                font-size: Theme.font-ui-sm;
                                                 font-weight: 600;
                                                 overflow: elide;
                                             }
                                             Text {
                                                 text: ct.group_title != "" ? ("[" + ct.group_title + "] " + ct.url) : ct.url;
                                                 color: Theme.text-muted;
-                                                font-size: 10px;
+                                                font-size: Theme.font-micro;
                                                 overflow: elide;
                                             }
                                         }
@@ -2824,7 +2851,7 @@ export component AppWindow inherits Window {
                     if root.extensions.length == 0 : Text {
                         text: "No extensions installed yet. Open Chrome Web Store or Kestrel Store to add extensions.";
                         color: Theme.text-secondary;
-                        font-size: 12px;
+                        font-size: Theme.font-ui;
                         wrap: word-wrap;
                     }
 
@@ -2855,7 +2882,7 @@ export component AppWindow inherits Window {
                             label: "Manage Extensions";
                             primary: true;
                             clicked => {
-                                root.navigate-requested("kestrel://extensions");
+                                root.navigate-requested(Theme.url-extensions);
                                 root.toggle-panel("");
                             }
                         }
@@ -2873,7 +2900,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             label: "Kestrel Store";
                             clicked => {
-                                root.navigate-requested("kestrel://store");
+                                root.navigate-requested(Theme.url-store);
                                 root.toggle-panel("");
                             }
                         }
@@ -2900,7 +2927,7 @@ export component AppWindow inherits Window {
                                 Rectangle {
                                     width: 24px;
                                     height: 24px;
-                                    border-radius: 6px;
+                                    border-radius: Theme.radius-sm;
                                     background: Theme.accent-subtle;
 
                                     if root.active-ext-popup-has-icon : Image {
@@ -2915,7 +2942,7 @@ export component AppWindow inherits Window {
                                     if !root.active-ext-popup-has-icon : Text {
                                         text: root.active-ext-popup-monogram;
                                         color: Theme.accent-primary;
-                                        font-size: 11px;
+                                        font-size: Theme.font-sm;
                                         font-weight: 700;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -2927,7 +2954,7 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 text: root.active-ext-popup-title;
                                 color: Theme.text-primary;
-                                font-size: 13px;
+                                font-size: Theme.font-md;
                                 font-weight: 700;
                                 vertical-alignment: center;
                                 overflow: elide;
@@ -2992,7 +3019,7 @@ export component AppWindow inherits Window {
                             Text {
                                 text: "Loading extension popup...";
                                 color: Theme.text-secondary;
-                                font-size: 12px;
+                                font-size: Theme.font-ui;
                                 horizontal-alignment: center;
                             }
 
@@ -3017,14 +3044,14 @@ export component AppWindow inherits Window {
                         Text {
                             text: root.active-ext-popup-desc;
                             color: Theme.text-secondary;
-                            font-size: 12px;
+                            font-size: Theme.font-ui;
                             wrap: word-wrap;
                         }
 
                         Text {
                             text: "Permissions: " + root.active-ext-popup-perms;
                             color: Theme.text-muted;
-                            font-size: 11px;
+                            font-size: Theme.font-sm;
                             wrap: word-wrap;
                         }
 
@@ -3047,7 +3074,7 @@ export component AppWindow inherits Window {
                                 height: 30px;
                                 label: "Manage";
                                 clicked => {
-                                    root.navigate-requested("kestrel://extensions");
+                                    root.navigate-requested(Theme.url-extensions);
                                     root.toggle-panel("");
                                 }
                             }
@@ -3078,7 +3105,7 @@ export component AppWindow inherits Window {
                             ? root.toast-extension-message
                             : "Pin this extension to the toolbar and click its icon anytime to open or run it.";
                         color: Theme.text-secondary;
-                        font-size: 12px;
+                        font-size: Theme.font-ui;
                         wrap: word-wrap;
                     }
 
@@ -3088,30 +3115,27 @@ export component AppWindow inherits Window {
                         CompactActionButton {
                             horizontal-stretch: 1;
                             height: 30px;
-                            label: "Pin to Toolbar";
-                            primary: true;
-                            clicked => {
-                                root.toggle-pin-extension-requested(root.toast-extension-id);
-                                root.toggle-panel("");
-                            }
-                        }
-
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 30px;
                             label: "Use Now";
+                            primary: true;
                             clicked => {
                                 root.open-extension-popup-requested(root.toast-extension-id);
                             }
                         }
 
                         CompactActionButton {
+                            horizontal-stretch: 1;
                             height: 30px;
                             label: "Manage";
                             clicked => {
-                                root.navigate-requested("kestrel://extensions");
+                                root.navigate-requested(Theme.url-extensions);
                                 root.toggle-panel("");
                             }
+                        }
+
+                        CompactActionButton {
+                            height: 30px;
+                            label: "Done";
+                            clicked => { root.toggle-panel(""); }
                         }
                     }
                 }
@@ -3135,7 +3159,7 @@ export component AppWindow inherits Window {
                             label: "All Downloads";
                             primary: true;
                             clicked => {
-                                root.navigate-requested("kestrel://downloads");
+                                root.navigate-requested(Theme.url-downloads);
                                 root.toggle-panel("");
                             }
                         }
@@ -3155,7 +3179,7 @@ export component AppWindow inherits Window {
                     if root.downloads.length == 0 : Text {
                         text: "No downloads yet. Files saved from pages appear here with live progress.";
                         color: Theme.text-secondary;
-                        font-size: 12px;
+                        font-size: Theme.font-ui;
                         wrap: word-wrap;
                     }
 
@@ -3184,7 +3208,7 @@ export component AppWindow inherits Window {
                                         Text {
                                             text: item.filename;
                                             color: Theme.text-primary;
-                                            font-size: 12px;
+                                            font-size: Theme.font-ui;
                                             font-weight: 600;
                                             overflow: elide;
                                         }
@@ -3201,7 +3225,7 @@ export component AppWindow inherits Window {
                                             color: item.can_retry
                                                 ? Theme.status-danger
                                                 : (item.is_completed ? Theme.status-success : Theme.text-secondary);
-                                            font-size: 10.5px;
+                                            font-size: Theme.font-xs;
                                             overflow: elide;
                                         }
                                     }
@@ -3292,7 +3316,7 @@ export component AppWindow inherits Window {
 
                     Rectangle {
                         height: 32px;
-                        border-radius: 16px;
+                        border-radius: Theme.radius-xl;
                         background: Theme.bg-input;
                         border-width: 1px;
                         border-color: Theme.border-hairline;
@@ -3305,8 +3329,13 @@ export component AppWindow inherits Window {
                                 height: 30px;
                                 text <=> root.history-search-query;
                                 placeholder: "Filter history...";
-                                font-size: 12px;
+                                font-size: Theme.font-ui;
+                                focused => { root.focus-parent-window-requested(); }
                                 edited(q) => { root.history-search-edited(q); }
+                                escaped => {
+                                    root.toggle-panel("");
+                                    root-scope.focus();
+                                }
                             }
                         }
                     }
@@ -3338,7 +3367,7 @@ export component AppWindow inherits Window {
                     if root.history-items.length == 0 : Text {
                         text: "No matching history entries.";
                         color: Theme.text-secondary;
-                        font-size: 12px;
+                        font-size: Theme.font-ui;
                         horizontal-alignment: center;
                     }
 
@@ -3383,14 +3412,14 @@ export component AppWindow inherits Window {
                                             Text {
                                                 text: item.title;
                                                 color: h-touch.has-hover ? Theme.accent-primary : Theme.text-primary;
-                                                font-size: 11.5px;
+                                                font-size: Theme.font-ui-sm;
                                                 font-weight: 600;
                                                 overflow: elide;
                                             }
                                             Text {
                                                 text: item.domain + " · " + item.visit_count + "x · " + item.time_label;
                                                 color: Theme.text-muted;
-                                                font-size: 10.5px;
+                                                font-size: Theme.font-xs;
                                                 overflow: elide;
                                             }
                                         }
@@ -3461,7 +3490,7 @@ export component AppWindow inherits Window {
                     Text {
                         text: "Time Range";
                         color: Theme.text-secondary;
-                        font-size: 11.5px;
+                        font-size: Theme.font-ui-sm;
                         font-weight: 600;
                     }
 
@@ -3498,13 +3527,13 @@ export component AppWindow inherits Window {
                             Text {
                                 text: "Browsing History";
                                 color: Theme.text-primary;
-                                font-size: 12.5px;
+                                font-size: Theme.font-body;
                                 font-weight: 600;
                             }
                             Text {
                                 text: root.history-total-count + " recorded sites";
                                 color: Theme.text-muted;
-                                font-size: 11px;
+                                font-size: Theme.font-sm;
                             }
                         }
                         ToggleSwitch {
@@ -3520,13 +3549,13 @@ export component AppWindow inherits Window {
                             Text {
                                 text: "Recently Closed Tabs";
                                 color: Theme.text-primary;
-                                font-size: 12.5px;
+                                font-size: Theme.font-body;
                                 font-weight: 600;
                             }
                             Text {
                                 text: root.closed-tabs.length + " closed tabs";
                                 color: Theme.text-muted;
-                                font-size: 11px;
+                                font-size: Theme.font-sm;
                             }
                         }
                         ToggleSwitch {
@@ -3542,13 +3571,13 @@ export component AppWindow inherits Window {
                             Text {
                                 text: "Finished Downloads History";
                                 color: Theme.text-primary;
-                                font-size: 12.5px;
+                                font-size: Theme.font-body;
                                 font-weight: 600;
                             }
                             Text {
                                 text: "Keeps downloaded files on disk";
                                 color: Theme.text-muted;
-                                font-size: 11px;
+                                font-size: Theme.font-sm;
                             }
                         }
                         ToggleSwitch {
@@ -3610,7 +3639,7 @@ export component AppWindow inherits Window {
                                     label: "Open Customize Page";
                                     primary: true;
                                     clicked => {
-                                        root.navigate-requested("kestrel://customize");
+                                        root.navigate-requested(Theme.url-customize);
                                         root.toggle-panel("");
                                     }
                                 }
@@ -3626,7 +3655,7 @@ export component AppWindow inherits Window {
                             Text {
                                 text: "Background Theme";
                                 color: Theme.text-secondary;
-                                font-size: 11.5px;
+                                font-size: Theme.font-ui-sm;
                                 font-weight: 600;
                             }
 
@@ -3701,7 +3730,7 @@ export component AppWindow inherits Window {
                             Text {
                                 text: "Home Search Engine";
                                 color: Theme.text-secondary;
-                                font-size: 11.5px;
+                                font-size: Theme.font-ui-sm;
                                 font-weight: 600;
                             }
 
@@ -3737,7 +3766,7 @@ export component AppWindow inherits Window {
                                 Text {
                                     text: "Link Shortcuts (" + root.speed-dials-count + "/12)";
                                     color: Theme.text-secondary;
-                                    font-size: 11.5px;
+                                    font-size: Theme.font-ui-sm;
                                     font-weight: 600;
                                     vertical-alignment: center;
                                 }
@@ -3769,7 +3798,8 @@ export component AppWindow inherits Window {
                                                 height: 28px;
                                                 text <=> root.customize-shortcut-title;
                                                 placeholder: "Name (e.g. YouTube)";
-                                                font-size: 11.5px;
+                                                font-size: Theme.font-ui-sm;
+                                                focused => { root.focus-parent-window-requested(); }
                                             }
                                         }
                                     }
@@ -3803,7 +3833,8 @@ export component AppWindow inherits Window {
                                             height: 28px;
                                             text <=> root.customize-shortcut-url;
                                             placeholder: "URL (e.g. youtube.com)";
-                                            font-size: 11.5px;
+                                            font-size: Theme.font-ui-sm;
+                                            focused => { root.focus-parent-window-requested(); }
                                             submitted(u) => {
                                                 if (u != "") {
                                                     root.add-newtab-shortcut-requested(root.customize-shortcut-title, u);
@@ -3835,14 +3866,14 @@ export component AppWindow inherits Window {
                                         Text {
                                             text: sc.title;
                                             color: Theme.text-primary;
-                                            font-size: 11.5px;
+                                            font-size: Theme.font-ui-sm;
                                             font-weight: 600;
                                             vertical-alignment: center;
                                         }
                                         Text {
                                             text: sc.domain;
                                             color: Theme.text-muted;
-                                            font-size: 11px;
+                                            font-size: Theme.font-sm;
                                             vertical-alignment: center;
                                             overflow: elide;
                                         }
@@ -3880,14 +3911,14 @@ export component AppWindow inherits Window {
                                         Text {
                                             text: sc.title;
                                             color: Theme.text-primary;
-                                            font-size: 11.5px;
+                                            font-size: Theme.font-ui-sm;
                                             font-weight: 600;
                                             vertical-alignment: center;
                                         }
                                         Text {
                                             text: sc.domain;
                                             color: Theme.text-muted;
-                                            font-size: 11px;
+                                            font-size: Theme.font-sm;
                                             vertical-alignment: center;
                                             overflow: elide;
                                         }
@@ -3925,14 +3956,14 @@ export component AppWindow inherits Window {
                                         Text {
                                             text: sc.title;
                                             color: Theme.text-primary;
-                                            font-size: 11.5px;
+                                            font-size: Theme.font-ui-sm;
                                             font-weight: 600;
                                             vertical-alignment: center;
                                         }
                                         Text {
                                             text: sc.domain;
                                             color: Theme.text-muted;
-                                            font-size: 11px;
+                                            font-size: Theme.font-sm;
                                             vertical-alignment: center;
                                             overflow: elide;
                                         }
@@ -4078,7 +4109,7 @@ export component AppWindow inherits Window {
                                         horizontal-stretch: 1;
                                         text: "Zoom";
                                         color: Theme.text-primary;
-                                        font-size: 12px;
+                                        font-size: Theme.font-ui;
                                         font-weight: 600;
                                         vertical-alignment: center;
                                     }
@@ -4168,7 +4199,7 @@ export component AppWindow inherits Window {
                                             horizontal-stretch: 1;
                                             text: "Window Size";
                                             color: Theme.text-primary;
-                                            font-size: 12px;
+                                            font-size: Theme.font-ui;
                                             font-weight: 600;
                                             vertical-alignment: center;
                                         }
@@ -4284,7 +4315,7 @@ export component AppWindow inherits Window {
                                 title: root.bookmark-dials.length > 0 ? ("Bookmarks (" + root.bookmark-dials.length + ")") : "Bookmarks";
                                 shortcut: "Ctrl+Shift+O";
                                 clicked => {
-                                    root.navigate-requested("kestrel://bookmarks");
+                                    root.navigate-requested(Theme.url-bookmarks);
                                     root.toggle-panel("");
                                 }
                             }
@@ -4293,7 +4324,7 @@ export component AppWindow inherits Window {
                                 title: "History";
                                 shortcut: "Ctrl+H";
                                 clicked => {
-                                    root.navigate-requested("kestrel://history");
+                                    root.navigate-requested(Theme.url-history);
                                     root.toggle-panel("");
                                 }
                             }
@@ -4302,7 +4333,7 @@ export component AppWindow inherits Window {
                                 title: "Downloads";
                                 shortcut: "Ctrl+J";
                                 clicked => {
-                                    root.navigate-requested("kestrel://downloads");
+                                    root.navigate-requested(Theme.url-downloads);
                                     root.toggle-panel("");
                                 }
                             }
@@ -4311,7 +4342,7 @@ export component AppWindow inherits Window {
                                 title: "Extensions Manager";
                                 shortcut: "Ctrl+Shift+E";
                                 clicked => {
-                                    root.navigate-requested("kestrel://extensions");
+                                    root.navigate-requested(Theme.url-extensions);
                                     root.toggle-panel("");
                                 }
                             }
@@ -4319,7 +4350,7 @@ export component AppWindow inherits Window {
                                 compact: true;
                                 title: "Kestrel Extension Store";
                                 clicked => {
-                                    root.navigate-requested("kestrel://store");
+                                    root.navigate-requested(Theme.url-store);
                                     root.toggle-panel("");
                                 }
                             }
@@ -4358,7 +4389,7 @@ export component AppWindow inherits Window {
                                 compact: true;
                                 title: "Customize Home Page...";
                                 clicked => {
-                                    root.navigate-requested("kestrel://customize");
+                                    root.navigate-requested(Theme.url-customize);
                                     root.toggle-panel("");
                                 }
                             }
@@ -4367,7 +4398,7 @@ export component AppWindow inherits Window {
                                 title: "Settings";
                                 shortcut: "Ctrl+,";
                                 clicked => {
-                                    root.navigate-requested("kestrel://settings");
+                                    root.navigate-requested(Theme.url-settings);
                                     root.toggle-panel("");
                                 }
                             }

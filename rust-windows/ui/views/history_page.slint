@@ -3,8 +3,12 @@ import { RemixIcons } from "../styles/remix_icons.slint";
 import {
     HistoryItemData,
     CompactActionButton,
+    EmptyStateCard,
     FilterPillButton,
-    VectorIcon
+    MenuDivider,
+    SectionCard,
+    StatusBanner,
+    SurfaceCard
 } from "../components/reusable.slint";
 
 export component HistoryPage inherits VerticalLayout {
@@ -22,218 +26,160 @@ export component HistoryPage inherits VerticalLayout {
     callback clear-filtered-history();
     callback open-clear-dialog();
 
-    spacing: 12px;
+    spacing: Theme.space-lg;
 
-    if root.history-status-banner != "" : Rectangle {
-        border-radius: Theme.radius-md;
-        background: Theme.accent-subtle;
-        border-width: 1px;
-        border-color: Theme.accent-primary;
+    if root.history-status-banner != "" : StatusBanner {
+        message: root.history-status-banner;
+    }
+
+    SectionCard {
+        card-padding: 14px;
+        card-spacing: 10px;
 
         HorizontalLayout {
-            padding: 12px;
-            Text {
-                text: root.history-status-banner;
-                color: Theme.text-primary;
-                font-size: 12.5px;
-                font-weight: 600;
-            }
-        }
-    }
-
-    Rectangle {
-        border-radius: Theme.radius-lg;
-        background: Theme.bg-card;
-        border-width: 1px;
-        border-color: Theme.border-hairline;
-
-        VerticalLayout {
-            padding: 14px;
-            spacing: 10px;
+            alignment: space-between;
+            spacing: Theme.space-md;
 
             HorizontalLayout {
-                alignment: space-between;
-                spacing: 8px;
-
-                HorizontalLayout {
-                    spacing: 6px;
-                    FilterPillButton {
-                        label: "All";
-                        active: root.history-filter == "all";
-                        clicked => { root.filter-changed("all"); }
-                    }
-                    FilterPillButton {
-                        label: "Today";
-                        active: root.history-filter == "today";
-                        clicked => { root.filter-changed("today"); }
-                    }
-                    FilterPillButton {
-                        label: "Last 24h";
-                        active: root.history-filter == "24h";
-                        clicked => { root.filter-changed("24h"); }
-                    }
-                    FilterPillButton {
-                        label: "Last 7 Days";
-                        active: root.history-filter == "7d";
-                        clicked => { root.filter-changed("7d"); }
-                    }
-                    FilterPillButton {
-                        label: "Most Visited";
-                        active: root.history-filter == "frequent";
-                        clicked => { root.filter-changed("frequent"); }
-                    }
+                spacing: Theme.space-sm;
+                FilterPillButton {
+                    label: "All";
+                    active: root.history-filter == "all";
+                    clicked => { root.filter-changed("all"); }
                 }
-
-                HorizontalLayout {
-                    spacing: 6px;
-                    if (root.history-filter != "all" || root.history-search-query != "") && root.history-items.length > 0 : CompactActionButton {
-                        height: 26px;
-                        label: "Clear Filtered";
-                        danger: true;
-                        clicked => { root.clear-filtered-history(); }
-                    }
-                    CompactActionButton {
-                        height: 26px;
-                        label: "Clear Options...";
-                        danger: true;
-                        clicked => { root.open-clear-dialog(); }
-                    }
+                FilterPillButton {
+                    label: "Today";
+                    active: root.history-filter == "today";
+                    clicked => { root.filter-changed("today"); }
                 }
-            }
-
-            Rectangle {
-                height: 1px;
-                background: Theme.border-hairline;
+                FilterPillButton {
+                    label: "Last 24h";
+                    active: root.history-filter == "24h";
+                    clicked => { root.filter-changed("24h"); }
+                }
+                FilterPillButton {
+                    label: "Last 7 Days";
+                    active: root.history-filter == "7d";
+                    clicked => { root.filter-changed("7d"); }
+                }
+                FilterPillButton {
+                    label: "Most Visited";
+                    active: root.history-filter == "frequent";
+                    clicked => { root.filter-changed("frequent"); }
+                }
             }
 
             HorizontalLayout {
-                alignment: space-between;
-                spacing: 8px;
-
-                Text {
-                    text: "Quick Clear Range:";
-                    color: Theme.text-secondary;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
+                spacing: Theme.space-sm;
+                if (root.history-filter != "all" || root.history-search-query != "") && root.history-items.length > 0 : CompactActionButton {
+                    height: Theme.btn-height-xs;
+                    label: "Clear Filtered";
+                    danger: true;
+                    clicked => { root.clear-filtered-history(); }
                 }
-
-                HorizontalLayout {
-                    spacing: 6px;
-                    CompactActionButton {
-                        height: 26px;
-                        label: "Last Hour";
-                        clicked => { root.clear-history-range("hour"); }
-                    }
-                    CompactActionButton {
-                        height: 26px;
-                        label: "Last 24h";
-                        clicked => { root.clear-history-range("24h"); }
-                    }
-                    CompactActionButton {
-                        height: 26px;
-                        label: "Last 7 Days";
-                        clicked => { root.clear-history-range("7d"); }
-                    }
-                    CompactActionButton {
-                        height: 26px;
-                        label: "Clear All";
-                        danger: true;
-                        clicked => { root.clear-history-range("all"); }
-                    }
+                CompactActionButton {
+                    height: Theme.btn-height-xs;
+                    label: "Clear Options...";
+                    danger: true;
+                    clicked => { root.open-clear-dialog(); }
                 }
             }
         }
-    }
 
-    if root.history-items.length == 0 : Rectangle {
-        border-radius: Theme.radius-lg;
-        background: Theme.bg-card;
-        border-width: 1px;
-        border-color: Theme.border-hairline;
+        MenuDivider {}
 
-        VerticalLayout {
-            padding: 36px;
-            spacing: 8px;
-            alignment: center;
-
-            HorizontalLayout {
-                alignment: center;
-                VectorIcon {
-                    width: 34px;
-                    height: 34px;
-                    icon-size: 30px;
-                    icon-commands: RemixIcons.history-line;
-                    icon-color: Theme.text-muted;
-                }
-            }
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: Theme.space-md;
 
             Text {
-                text: "No browsing history matching this filter.";
-                color: Theme.text-primary;
-                font-size: 14px;
-                font-weight: 600;
-                horizontal-alignment: center;
-            }
-            Text {
-                text: "Visited websites appear here automatically and persist locally.";
+                text: "Quick Clear Range:";
                 color: Theme.text-secondary;
-                font-size: 12px;
-                horizontal-alignment: center;
+                font-size: Theme.font-ui;
+                font-weight: Theme.weight-semibold;
+                vertical-alignment: center;
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                CompactActionButton {
+                    height: Theme.btn-height-xs;
+                    label: "Last Hour";
+                    clicked => { root.clear-history-range("hour"); }
+                }
+                CompactActionButton {
+                    height: Theme.btn-height-xs;
+                    label: "Last 24h";
+                    clicked => { root.clear-history-range("24h"); }
+                }
+                CompactActionButton {
+                    height: Theme.btn-height-xs;
+                    label: "Last 7 Days";
+                    clicked => { root.clear-history-range("7d"); }
+                }
+                CompactActionButton {
+                    height: Theme.btn-height-xs;
+                    label: "Clear All";
+                    danger: true;
+                    clicked => { root.clear-history-range("all"); }
+                }
             }
         }
     }
 
-    for item in root.history-items : Rectangle {
-        border-radius: Theme.radius-md;
-        background: Theme.bg-card;
-        border-width: 1px;
-        border-color: Theme.border-hairline;
+    if root.history-items.length == 0 : EmptyStateCard {
+        icon-commands: RemixIcons.history-line;
+        title: "No browsing history matching this filter.";
+        subtitle: "Visited websites appear here automatically and persist locally.";
+    }
+
+    for item in root.history-items : SurfaceCard {
+        card-radius: Theme.radius-md;
 
         HorizontalLayout {
-            padding: 12px;
-            spacing: 12px;
+            padding: Theme.space-lg;
+            spacing: Theme.space-lg;
             alignment: space-between;
 
             VerticalLayout {
                 horizontal-stretch: 1;
-                spacing: 2px;
+                spacing: Theme.space-2xs;
 
                 Text {
                     text: item.title;
                     color: Theme.text-primary;
-                    font-size: 13.5px;
-                    font-weight: 600;
+                    font-size: Theme.font-subhead;
+                    font-weight: Theme.weight-semibold;
                     overflow: elide;
                 }
                 Text {
                     text: (item.domain != "" ? (item.domain + " · ") : "") + item.url + " · " + item.visit_count + " visits · " + item.time_label;
                     color: Theme.text-secondary;
-                    font-size: 11.5px;
+                    font-size: Theme.font-ui-sm;
                     overflow: elide;
                 }
             }
 
             HorizontalLayout {
-                spacing: 6px;
+                spacing: Theme.space-sm;
                 CompactActionButton {
-                    height: 28px;
+                    height: Theme.btn-height-sm;
                     label: "Open";
                     primary: true;
                     clicked => { root.open-url(item.url); }
                 }
                 CompactActionButton {
-                    height: 28px;
+                    height: Theme.btn-height-sm;
                     label: "New Tab";
                     clicked => { root.open-url-new-tab(item.url); }
                 }
                 CompactActionButton {
-                    height: 28px;
+                    height: Theme.btn-height-sm;
                     label: "Site";
                     clicked => { root.filter-by-domain(item.domain); }
                 }
                 CompactActionButton {
-                    height: 28px;
+                    height: Theme.btn-height-sm;
                     label: "Remove";
                     danger: true;
                     clicked => { root.remove-history-item(item.id); }

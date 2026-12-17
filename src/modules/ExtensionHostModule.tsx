@@ -96,7 +96,7 @@ export function ExtensionHostModule({
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <Puzzle className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <Puzzle className="h-4 w-4 text-accent shrink-0" />
                     <h3 className="text-base font-semibold text-ink">
                       {ext.manifest.name}
                     </h3>
@@ -132,7 +132,7 @@ export function ExtensionHostModule({
           <SurfacePanel className="p-5">
             <form onSubmit={handleLoadUnpacked} className="space-y-4">
               <div className="flex items-center gap-2">
-                <FolderOpen className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                <FolderOpen className="h-4 w-4 text-accent" />
                 <h3 className="text-base font-semibold text-ink">
                   Load Unpacked manifest.json
                 </h3>
@@ -147,11 +147,11 @@ export function ExtensionHostModule({
                 aria-label="Unpacked manifest.json editor"
                 value={manifestText}
                 onChange={(e) => setManifestText(e.target.value)}
-                className="w-full rounded-lg border border-hairline bg-canvas p-3 font-mono text-xs text-ink outline-none focus:border-blue-600"
+                className="w-full rounded-lg border border-hairline bg-canvas p-3 font-mono text-xs text-ink outline-none focus:border-[var(--accent-primary)]"
               />
 
               {parseError && (
-                <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                <p className="text-xs font-medium text-danger">
                   {parseError}
                 </p>
               )}
@@ -163,7 +163,7 @@ export function ExtensionHostModule({
 
               <button
                 type="submit"
-                className="w-full rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors"
+                className="btn-token-primary w-full px-4 py-2 text-xs font-semibold"
               >
                 Load Unpacked Extension
               </button>

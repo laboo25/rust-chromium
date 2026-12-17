@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Clock, ExternalLink, Search, Trash2 } from 'lucide-react';
 import type { HistoryEntry } from '../registry/types';
+import { ActionButton, StatusBadge } from '../components/ReusablePrimitives';
 import { APP_NAME } from '../registry/version';
 
 export type HistoryFilterKey = 'all' | 'today' | '24h' | '7d' | 'frequent';
@@ -96,13 +97,13 @@ export function HistoryViewModule({
   return (
     <div
       className={`min-h-[440px] p-8 transition-colors duration-150 ${
-        pageDarkSurface ? 'bg-[#0e1524] text-slate-100' : 'bg-white text-slate-900'
+        pageDarkSurface ? 'bg-page-dark' : 'bg-white text-slate-900'
       }`}
     >
       <div className="mx-auto max-w-4xl space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-hairline pb-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600/15 text-blue-600 dark:text-blue-400">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl badge-token-accent">
               <Clock className="h-5 w-5" />
             </div>
             <div>
@@ -118,19 +119,15 @@ export function HistoryViewModule({
               <button
                 type="button"
                 onClick={() => onClearHistory('filtered', { query, filter })}
-                className="rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-500/10"
+                className="rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-semibold text-danger hover:bg-red-500/10"
               >
                 Clear Filtered ({filteredEntries.length})
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setClearModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
-            >
+            <ActionButton variant="danger" size="md" onClick={() => setClearModalOpen(true)}>
               <Trash2 className="h-3.5 w-3.5" />
               <span>Clear Browsing Data...</span>
-            </button>
+            </ActionButton>
           </div>
         </div>
 
@@ -141,10 +138,8 @@ export function HistoryViewModule({
                 key={opt.id}
                 type="button"
                 onClick={() => setFilter(opt.id)}
-                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  filter === opt.id
-                    ? 'border-blue-600 bg-blue-600 text-white'
-                    : 'border-hairline bg-chrome text-ink hover:bg-subtle'
+                className={`px-3 py-1.5 text-xs font-semibold ${
+                  filter === opt.id ? 'btn-token-primary' : 'btn-token-surface bg-chrome'
                 }`}
               >
                 {opt.label}
@@ -152,7 +147,7 @@ export function HistoryViewModule({
             ))}
           </div>
 
-          <div className="flex h-9 w-full sm:w-64 items-center gap-2 rounded-lg border border-hairline bg-canvas px-3 focus-within:border-blue-600">
+          <div className="flex h-9 w-full sm:w-64 items-center gap-2 rounded-lg border border-hairline bg-canvas px-3 focus-within:border-[var(--accent-primary)]">
             <Search className="h-3.5 w-3.5 text-ink-muted shrink-0" />
             <input
               type="text"
@@ -165,13 +160,13 @@ export function HistoryViewModule({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-hairline bg-chrome px-3.5 py-2.5">
-          <span className="text-[11px] font-semibold text-ink-secondary">Quick Clear:</span>
+          <span className="text-token-xs font-semibold text-ink-secondary">Quick Clear:</span>
           {(['hour', '24h', '7d', 'all'] as const).map((r) => (
             <button
               key={r}
               type="button"
               onClick={() => onClearHistory(r)}
-              className="rounded-md border border-hairline bg-surface px-2.5 py-1 text-[11px] font-medium text-ink hover:border-red-500/50 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+              className="btn-token-surface px-2.5 py-1 text-token-xs font-medium hover:text-danger"
             >
               {r === 'hour'
                 ? 'Last Hour'
@@ -202,35 +197,29 @@ export function HistoryViewModule({
                       <button
                         type="button"
                         onClick={() => onNavigate(entry.url)}
-                        className="truncate text-left text-xs font-semibold text-ink hover:text-blue-600 dark:hover:text-blue-400"
+                        className="truncate text-left text-xs font-semibold text-ink hover:text-accent"
                       >
                         {entry.title}
                       </button>
-                      <span className="rounded bg-blue-600/15 px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 dark:text-blue-400 shrink-0">
-                        {entry.visitCount}x
-                      </span>
+                      <StatusBadge>{entry.visitCount}x</StatusBadge>
                     </div>
-                    <p className="mt-0.5 truncate font-mono text-[11px] text-ink-muted">
+                    <p className="mt-0.5 truncate font-mono text-token-xs text-ink-muted">
                       {domain} · {entry.url}
                     </p>
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="text-[11px] text-ink-secondary tabular-nums mr-1">
+                    <span className="text-token-xs text-ink-secondary tabular-nums mr-1">
                       {formatRelTime(entry.visitedAt, nowMs)}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setQuery(domain)}
-                      className="rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-ink hover:bg-subtle"
-                    >
+                    <ActionButton size="xs" onClick={() => setQuery(domain)}>
                       Site
-                    </button>
+                    </ActionButton>
                     <button
                       type="button"
                       onClick={() => onNewTab(entry.url, entry.title)}
                       title="Open in New Tab"
-                      className="rounded-md border border-hairline bg-surface p-1 text-ink-secondary hover:text-ink"
+                      className="btn-token-surface p-1 text-ink-secondary hover:text-ink"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                     </button>
@@ -238,7 +227,7 @@ export function HistoryViewModule({
                       type="button"
                       onClick={() => onRemoveEntry(entry.id)}
                       aria-label={`Remove ${entry.title}`}
-                      className="rounded-md border border-hairline bg-surface p-1 text-ink-muted hover:text-red-500"
+                      className="btn-token-surface p-1 text-ink-muted hover:text-danger"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -255,17 +244,15 @@ export function HistoryViewModule({
           <div className="w-full max-w-md rounded-xl border border-hairline bg-surface p-5 shadow-xl space-y-4">
             <h3 className="text-sm font-bold text-ink">Clear Browsing Data</h3>
             <div className="space-y-1.5">
-              <p className="text-[11px] font-semibold text-ink-secondary">Time range</p>
+              <p className="text-token-xs font-semibold text-ink-secondary">Time range</p>
               <div className="grid grid-cols-2 gap-2">
                 {(['hour', '24h', '7d', 'all'] as const).map((r) => (
                   <button
                     key={r}
                     type="button"
                     onClick={() => setClearRange(r)}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${
-                      clearRange === r
-                        ? 'border-blue-600 bg-blue-600 text-white'
-                        : 'border-hairline bg-chrome text-ink'
+                    className={`px-3 py-1.5 text-xs font-semibold ${
+                      clearRange === r ? 'btn-token-primary' : 'btn-token-surface bg-chrome'
                     }`}
                   >
                     {r === 'hour'
@@ -288,23 +275,19 @@ export function HistoryViewModule({
               <span>Also clear closed tabs history in active session</span>
             </label>
             <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setClearModalOpen(false)}
-                className="rounded-lg border border-hairline px-3 py-1.5 text-xs font-medium text-ink hover:bg-subtle"
-              >
+              <ActionButton size="sm" onClick={() => setClearModalOpen(false)}>
                 Cancel
-              </button>
-              <button
-                type="button"
+              </ActionButton>
+              <ActionButton
+                variant="danger"
+                size="sm"
                 onClick={() => {
                   onClearHistory(clearRange, { clearClosedTabs: alsoClearClosedTabs });
                   setClearModalOpen(false);
                 }}
-                className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
               >
                 Clear Data
-              </button>
+              </ActionButton>
             </div>
           </div>
         </div>

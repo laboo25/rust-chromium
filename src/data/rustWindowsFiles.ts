@@ -98,7 +98,7 @@ export const INITIAL_ALPHA_PHASES: AlphaPhaseItem[] = [
     number: '04',
     title: 'Manifest V2/V3 Extension Host',
     summary:
-      'Unpacked manifest.json scanner generating --enable-extensions and --load-extension flags for CEF plus bundled sample MV3 AdBlocker.',
+      'Unpacked & Web Store CRX3/ZIP extension host with Alloy script/popup isolation (--disable-extensions) plus bundled MV3 add-ons.',
     files: [
       'rust-windows/src/modules/extension_host.rs',
       'rust-windows/extensions/sample-adblock-alpha/manifest.json',
@@ -195,10 +195,10 @@ impl ModuleRegistry {
 }
 
 pub fn cef_extension_flags(&self) -> Vec<String> {
-    let paths: Vec<String> = self.list_extensions()
-        .into_iter().filter(|e| e.enabled)
-        .map(|e| e.path.to_string_lossy().to_string()).collect();
-    vec!["--enable-extensions".into(), format!("--load-extension={}", paths.join(","))]
+    vec![
+        "--disable-extensions".into(),
+        "--disable-component-extensions-with-background-pages".into(),
+    ]
 }`,
   },
   {

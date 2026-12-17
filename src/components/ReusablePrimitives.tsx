@@ -26,7 +26,7 @@ export function AppTopBar({
         <button
           type="button"
           onClick={() => onSelectView('simulator')}
-          className="text-left font-['Plus_Jakarta_Sans'] text-lg font-bold tracking-tight text-ink whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+          className="text-left font-['Plus_Jakarta_Sans'] text-lg font-bold tracking-tight text-ink whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
         >
           Kestrel Browser
         </button>
@@ -42,9 +42,9 @@ export function AppTopBar({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectView(item.id)}
-                className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-600 ${
+                className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent-primary)] ${
                   isActive
-                    ? 'border-b-2 border-blue-600 text-ink font-semibold'
+                    ? 'border-b-2 border-[var(--accent-primary)] text-ink font-semibold'
                     : 'text-ink-secondary hover:text-ink'
                 }`}
               >
@@ -55,13 +55,9 @@ export function AppTopBar({
         </nav>
 
         <div className="shrink-0">
-          <button
-            type="button"
-            onClick={onInspectRelease}
-            className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-blue-700 whitespace-nowrap shrink-0 tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-          >
+          <ActionButton variant="primary" size="md" onClick={onInspectRelease}>
             Release v{APP_VERSION}
-          </button>
+          </ActionButton>
         </div>
       </div>
 
@@ -77,7 +73,7 @@ export function AppTopBar({
               type="button"
               onClick={() => onSelectView(item.id)}
               className={`whitespace-nowrap shrink-0 py-1 ${
-                isActive ? 'text-blue-600 font-semibold' : 'text-ink-secondary'
+                isActive ? 'text-accent font-semibold' : 'text-ink-secondary'
               }`}
             >
               {item.label}
@@ -86,6 +82,63 @@ export function AppTopBar({
         })}
       </nav>
     </header>
+  );
+}
+
+interface ActionButtonProps {
+  variant?: 'primary' | 'danger' | 'surface';
+  size?: 'xs' | 'sm' | 'md';
+  onClick: () => void;
+  disabled?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}
+
+export function ActionButton({
+  variant = 'surface',
+  size = 'sm',
+  onClick,
+  disabled = false,
+  className = '',
+  children,
+}: ActionButtonProps) {
+  const variantClass =
+    variant === 'primary'
+      ? 'btn-token-primary'
+      : variant === 'danger'
+        ? 'btn-token-danger'
+        : 'btn-token-surface';
+  const sizeClass =
+    size === 'xs'
+      ? 'px-2 py-1 text-token-xs font-medium'
+      : size === 'md'
+        ? 'px-4 py-2 text-token-sm font-semibold'
+        : 'px-2.5 py-1 text-token-xs font-semibold';
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)] disabled:opacity-45 disabled:cursor-not-allowed ${variantClass} ${sizeClass} ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+interface StatusBadgeProps {
+  children: React.ReactNode;
+  className?: string;
+}
+
+export function StatusBadge({ children, className = '' }: StatusBadgeProps) {
+  return (
+    <span
+      className={`badge-token-accent inline-flex items-center px-1.5 py-0.5 text-token-2xs font-semibold shrink-0 ${className}`}
+    >
+      {children}
+    </span>
   );
 }
 
@@ -111,11 +164,11 @@ export function IconActionButton({
       aria-label={label}
       disabled={disabled}
       onClick={onClick}
-      className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors duration-150 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600 ${
+      className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors duration-150 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-primary)] ${
         disabled
           ? 'cursor-not-allowed text-ink-muted opacity-40'
           : active
-            ? 'bg-blue-600/15 text-blue-600 dark:text-blue-400'
+            ? 'badge-token-accent'
             : 'text-ink-secondary hover:bg-subtle hover:text-ink'
       }`}
     >
@@ -177,10 +230,8 @@ export function ToggleSwitch({ checked, onChange, label }: ToggleSwitchProps) {
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
-        checked
-          ? 'bg-blue-600 text-white hover:bg-blue-700'
-          : 'border border-hairline bg-subtle text-ink-secondary hover:text-ink'
+      className={`inline-flex items-center gap-2 px-3 py-1.5 text-token-sm font-semibold whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)] ${
+        checked ? 'btn-token-primary' : 'btn-token-surface text-ink-secondary'
       }`}
     >
       <span>{checked ? 'Active' : 'Off'}</span>

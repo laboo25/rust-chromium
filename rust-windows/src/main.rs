@@ -78,6 +78,14 @@ impl AppCtx {
             .collect();
         self.eng
             .set_live_scripts(self.eh.collect_live_scripts(&site_access_map));
+        let installed_ids: Vec<String> = self
+            .eh
+            .list_extensions()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        self.eng.set_installed_extension_ids(installed_ids);
+        self.eng.notify_webstore_tabs_installed();
         self.eng
             .attach_extension_flags(self.eh.cef_extension_flags());
     }
@@ -958,15 +966,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let command_bus_arc = Arc::new(CommandBusModule::new());
     let tab_manager_arc = Arc::new(TabManagerModule::new());
     let extensions_dir = {
+        let is_writable = |dir: &std::path::Path| -> bool {
+            if std::fs::create_dir_all(dir).is_err() {
+                return false;
+            }
+            let probe = dir.join(".kestrel_write_probe");
+            if std::fs::write(&probe, b"").is_ok() {
+                let _ = std::fs::remove_file(&probe);
+                true
+            } else {
+                false
+            }
+        };
         let exe_ext = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("extensions")));
         let cwd_ext = PathBuf::from("extensions");
+        let app_ext = app_data_dir.join("extensions");
         match exe_ext {
-            Some(ref p) if p.exists() => p.clone(),
-            _ if cwd_ext.exists() => cwd_ext,
-            Some(p) => p,
-            None => cwd_ext,
+            Some(ref p) if p.exists() && is_writable(p) => p.clone(),
+            _ if cwd_ext.exists() && is_writable(&cwd_ext) => cwd_ext,
+            Some(p) if is_writable(&p) => p,
+            _ => {
+                let _ = std::fs::create_dir_all(&app_ext);
+                app_ext
+            }
         }
     };
     let extension_host_arc = Arc::new(ExtensionHostModule::new(extensions_dir.clone()));
@@ -1024,6 +1048,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|(k, v)| (k.clone(), v.site_access.clone()))
         .collect();
     engine_arc.set_live_scripts(extension_host_arc.collect_live_scripts(&initial_site_access));
+    engine_arc.set_installed_extension_ids(
+        extension_host_arc
+            .list_extensions()
+            .into_iter()
+            .map(|e| e.id)
+            .collect(),
+    );
     engine_arc.attach_extension_flags(extension_host_arc.cef_extension_flags());
     engine_arc.set_download_preferences(
         effective_download_dir(&initial_settings),
@@ -1309,6 +1340,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_focus_parent_window_requested(move || {
+            c.eng.set_ui_holds_focus(true);
             c.eng.focus_parent_window();
         });
     }
@@ -1323,6 +1355,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 resizable_applied.set(true);
             }
             match event {
+                winit::event::WindowEvent::MouseInput {
+                    state: winit::event::ElementState::Pressed,
+                    ..
+                } => {
+                    c.eng.focus_parent_window_if_child_focused();
+                }
                 winit::event::WindowEvent::Resized(new_size) => {
                     if let Some(ui) = c.ui() {
                         let actual_max = win
@@ -3938,17 +3976,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         sync_timer.start(
             slint::TimerMode::Repeated,
-            Duration::from_millis(80),
+            Duration::from_millis(40),
             move || {
                 let Some(ui) = c.ui() else {
                     return;
                 };
+                let cef_got_focus = c.eng.take_cef_got_focus();
                 let child_focused = c.eng.is_child_hwnd_focused();
-                if child_focused && !last_child_focused.get() && ui.get_active_panel() != "ext-popup"
+                let grace_active = c.eng.is_parent_focus_grace_active();
+                if !grace_active
+                    && ui.get_active_panel() != "ext-popup"
+                    && (cef_got_focus || (child_focused && !last_child_focused.get()))
                 {
                     ui.invoke_clear_text_focus();
+                    let cur_panel = ui.get_active_panel();
+                    if cur_panel == "omnibox"
+                        || cur_panel == "url-menu"
+                        || cur_panel == "page-menu"
+                        || cur_panel == "menu"
+                    {
+                        ui.set_active_panel(SharedString::from(""));
+                        ui.invoke_panel_changed(SharedString::from(""));
+                    }
                 }
                 last_child_focused.set(child_focused);
+
+                let ui_holds_focus = ui.get_url_bar_focused()
+                    || ui.get_find_bar_open()
+                    || (!ui.get_active_panel().is_empty() && ui.get_active_panel() != "ext-popup");
+                c.eng.set_ui_holds_focus(ui_holds_focus);
 
                 c.eng.set_intercept_escape_shortcut(
                     !ui.get_active_panel().is_empty()
@@ -3959,14 +4015,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for shortcut in c.eng.drain_shortcut_events() {
                     match shortcut.as_str() {
                         "focus-address" => {
+                            c.eng.set_ui_holds_focus(true);
                             c.eng.focus_parent_window();
                             ui.invoke_focus_address_bar();
                         }
                         "find" => {
+                            c.eng.set_ui_holds_focus(true);
                             c.eng.focus_parent_window();
                             ui.invoke_open_find_bar_requested();
                         }
                         "tab-manager" => {
+                            c.eng.set_ui_holds_focus(true);
                             c.eng.focus_parent_window();
                             let next = if ui.get_active_panel() == "tab-manager" {
                                 ""
@@ -4108,6 +4167,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui_dirty = true;
                 }
 
+                for ws_req in c.eng.drain_webstore_install_requests() {
+                    if ws_req.starts_with("manage:") {
+                        ui.invoke_navigate_requested(SharedString::from("kestrel://extensions"));
+                        ui_dirty = true;
+                    } else if modules::extension_host::parse_chromium_store_target(&ws_req).is_some()
+                        && !ui.get_store_installing()
+                    {
+                        ui.invoke_install_chromium_extension_requested(SharedString::from(ws_req));
+                        ui_dirty = true;
+                    }
+                }
+
+                for (crx_src_url, crx_temp_path) in c.eng.drain_crx_install_paths() {
+                    ui.set_store_installing(true);
+                    ui.set_ext_status_banner(SharedString::from(
+                        "Installing downloaded Chromium extension (.crx)...",
+                    ));
+                    let eh = c.eh.clone();
+                    let queue = c.pending_store_installs.clone();
+                    std::thread::spawn(move || {
+                        let res = eh.install_from_downloaded_crx(&crx_temp_path, &crx_src_url);
+                        let _ = std::fs::remove_file(&crx_temp_path);
+                        if let Ok(mut q) = queue.lock() {
+                            q.push(res);
+                        }
+                    });
+                    ui_dirty = true;
+                }
+
                 let finished_installs: Vec<Result<modules::extension_host::LoadedExtension, String>> =
                     c.pending_store_installs
                         .lock()
@@ -4126,8 +4214,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                 });
                                 c.refresh_live_extensions();
-                                if let Some(active) = c.tm.active_tab() {
-                                    c.eng.apply_extension_now(&active.id, &ext.id, &active.url);
+                                for tab in c.tm.list_tabs() {
+                                    c.eng.apply_extension_now(&tab.id, &ext.id, &tab.url);
                                 }
                                 ui.set_store_import_input(SharedString::from(""));
                                 ui.set_ext_status_banner(SharedString::from(format!(
@@ -4137,15 +4225,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 ui.set_toast_extension_id(SharedString::from(ext.id.as_str()));
                                 ui.set_toast_extension_name(SharedString::from(ext.manifest.name.as_str()));
                                 ui.set_toast_extension_message(SharedString::from(
-                                    "Added from store and pinned to the toolbar! Click its icon anytime to open or use it.",
+                                    "Added to Kestrel and pinned to the toolbar! Click its icon anytime to open or use it.",
                                 ));
                                 ui.set_active_panel(SharedString::from("ext-installed"));
                             }
                             Err(err) => {
+                                c.eng.notify_webstore_tabs_installed();
                                 ui.set_ext_status_banner(SharedString::from(format!(
                                     "Store install failed: {}",
                                     err
                                 )));
+                                ui.set_active_panel(SharedString::from("extensions"));
                             }
                         }
                     }
@@ -4153,6 +4243,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 for popup_url in popups {
+                    let low_pop = popup_url.trim().to_ascii_lowercase();
+                    if low_pop.starts_with("chrome://")
+                        || low_pop.starts_with("chrome-extension://")
+                        || low_pop.starts_with("devtools://")
+                    {
+                        continue;
+                    }
                     let use_incog = c.is_incognito_window
                         || c.tm
                             .active_tab()
@@ -4205,6 +4302,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_ctx_selection_text(SharedString::from(ev.selection_text));
                     ui.set_ctx_page_editable(ev.is_editable);
                     ui.set_ctx_page_is_image(ev.is_image);
+                    c.eng.set_ui_holds_focus(true);
+                    c.eng.focus_parent_window();
                     ui.set_active_panel(SharedString::from("page-menu"));
                     ui.invoke_panel_changed(SharedString::from("page-menu"));
                 }

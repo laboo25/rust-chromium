@@ -1,0 +1,126 @@
+// Shared Slint data structs for Kestrel Browser UI
+
+export struct TabItemData {
+    id: string,
+    title: string,
+    monogram: string,
+    url: string,
+    active: bool,
+    pinned: bool,
+    is_loading: bool,
+    has_favicon: bool,
+    favicon: image,
+    group_id: string,
+    group_title: string,
+    group_color: string,
+    group_collapsed: bool,
+    is_group_start: bool,
+    is_group_end: bool,
+    group_count: int,
+    incognito: bool,
+    muted: bool,
+}
+
+export struct TabGroupData {
+    id: string,
+    title: string,
+    color: string,
+    collapsed: bool,
+    count: int,
+}
+
+export struct ClosedTabData {
+    index: int,
+    title: string,
+    url: string,
+    group_title: string,
+    group_color: string,
+}
+
+export struct OmniboxSuggestionData {
+    title: string,
+    url: string,
+    kind: string,
+    badge: string,
+}
+
+export struct ExtensionItemData {
+    id: string,
+    name: string,
+    version: string,
+    description: string,
+    permissions: string,
+    source_kind: string,
+    enabled: bool,
+    pinned: bool,
+    manifest_version: int,
+    allow_incognito: bool,
+    allow_file_urls: bool,
+    site_access: string,
+    has_popup: bool,
+    has_options: bool,
+    has_icon: bool,
+    icon: image,
+    monogram: string,
+}
+
+export struct StoreExtensionData {
+    id: string,
+    name: string,
+    author: string,
+    version: string,
+    category: string,
+    rating: string,
+    users_label: string,
+    description: string,
+    permissions: string,
+    source_badge: string,
+    is_web_store: bool,
+    accent: color,
+    installed: bool,
+    enabled: bool,
+}
+
+export struct HistoryItemData {
+    id: string,
+    title: string,
+    url: string,
+    domain: string,
+    time_label: string,
+    visit_count: int,
+}
+
+export struct DownloadItemData {
+    id: string,
+    filename: string,
+    url: string,
+    save_path: string,
+    size_label: string,
+    speed_label: string,
+    status: string,
+    status_label: string,
+    percent: int,
+    is_active: bool,
+    is_paused: bool,
+    is_completed: bool,
+    can_retry: bool,
+    file_exists: bool,
+    time_label: string,
+    incognito: bool,
+}
+
+export struct UserProfileData {
+    id: string,
+    name: string,
+    role: string,
+    active: bool,
+}
+
+export struct SpeedDialItemData {
+    id: string,
+    title: string,
+    domain: string,
+    url: string,
+    monogram: string,
+    accent: color,
+}

@@ -748,6 +748,29 @@ pub struct CefKeyboardHandler {
     >,
 }
 
+pub const FOCUS_SOURCE_NAVIGATION: c_int = 0;
+
+#[repr(C)]
+pub struct CefFocusHandler {
+    pub base: CefBaseRefCounted,
+    pub on_take_focus: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefFocusHandler,
+            browser: *mut CefBrowser,
+            next: c_int,
+        ),
+    >,
+    pub on_set_focus: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefFocusHandler,
+            browser: *mut CefBrowser,
+            source: c_int,
+        ) -> c_int,
+    >,
+    pub on_got_focus:
+        Option<unsafe extern "system" fn(self_: *mut CefFocusHandler, browser: *mut CefBrowser)>,
+}
+
 #[repr(C)]
 pub struct CefClient {
     pub base: CefBaseRefCounted,
@@ -763,7 +786,8 @@ pub struct CefClient {
     pub get_drag_handler: *const c_void,
     pub get_find_handler:
         Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefFindHandler>,
-    pub get_focus_handler: *const c_void,
+    pub get_focus_handler:
+        Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefFocusHandler>,
     pub get_frame_handler: *const c_void,
     pub get_permission_handler: *const c_void,
     pub get_jsdialog_handler: *const c_void,

@@ -105,7 +105,7 @@ const DEFAULT_SIM_SHORTCUTS: SimulatorShortcut[] = [
 const BG_PRESET_CLASSES: Record<HomeBgPreset, { light: string; dark: string; label: string }> = {
   default: {
     light: 'bg-white text-slate-900',
-    dark: 'bg-[#0e1524] text-slate-100',
+    dark: 'bg-page-dark',
     label: 'Default',
   },
   aurora: {
@@ -331,7 +331,7 @@ export function BrowserSimulatorModule({
                 <button
                   type="submit"
                   aria-label="Search"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full btn-token-primary"
                 >
                   <ArrowRight className="h-4 w-4" />
                 </button>
@@ -359,9 +359,9 @@ export function BrowserSimulatorModule({
                         >
                           <div className="min-w-0">
                             <p className="truncate text-xs font-semibold text-ink">{s.title}</p>
-                            <p className="truncate font-mono text-[11px] text-ink-muted">{s.url}</p>
+                            <p className="truncate font-mono text-token-xs text-ink-muted">{s.url}</p>
                           </div>
-                          <span className="rounded bg-blue-600/15 px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 dark:text-blue-400 shrink-0">
+                          <span className="rounded badge-token-accent px-1.5 py-0.5 text-token-2xs font-semibold shrink-0">
                             {s.badge}
                           </span>
                         </button>
@@ -376,7 +376,7 @@ export function BrowserSimulatorModule({
                         onNavigate(internalUrl('history'));
                         setHomeSearchFocused(false);
                       }}
-                      className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                      className="text-token-xs font-semibold text-accent hover:underline"
                     >
                       View Full History
                     </button>
@@ -387,7 +387,7 @@ export function BrowserSimulatorModule({
                         onClearHistory('all');
                         setHomeSearchFocused(false);
                       }}
-                      className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline"
+                      className="text-token-xs font-semibold text-danger hover:underline"
                     >
                       Clear History
                     </button>
@@ -412,7 +412,7 @@ export function BrowserSimulatorModule({
                     <span className="text-xs font-semibold truncate">{dest.title}</span>
                     <Globe className="h-3.5 w-3.5 shrink-0 opacity-60 group-hover:text-blue-500 group-hover:opacity-100" />
                   </div>
-                  <p className="mt-1 font-mono text-[11px] opacity-65 truncate">
+                  <p className="mt-1 font-mono text-token-xs opacity-65 truncate">
                     {dest.url}
                   </p>
                 </button>
@@ -427,7 +427,7 @@ export function BrowserSimulatorModule({
       return (
         <div
           className={`min-h-[440px] p-8 transition-colors duration-150 ${
-            pageDarkSurface ? 'bg-[#0e1524] text-slate-100' : 'bg-white text-slate-900'
+            pageDarkSurface ? 'bg-page-dark' : 'bg-white text-slate-900'
           }`}
         >
           <div className="mx-auto max-w-3xl space-y-6">
@@ -473,7 +473,7 @@ export function BrowserSimulatorModule({
                       onClick={() => setBgPreset(preset)}
                       className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
                         bgPreset === preset
-                          ? 'border-blue-600 bg-blue-600 text-white'
+                          ? 'border-[var(--accent-primary)] btn-token-primary'
                           : 'border-hairline bg-surface text-ink hover:bg-subtle'
                       }`}
                     >
@@ -530,7 +530,7 @@ export function BrowserSimulatorModule({
                   >
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-ink truncate">{sc.title}</p>
-                      <p className="text-[11px] font-mono text-ink-muted truncate">{sc.url}</p>
+                      <p className="text-token-xs font-mono text-ink-muted truncate">{sc.url}</p>
                     </div>
                     <button
                       type="button"
@@ -553,7 +553,7 @@ export function BrowserSimulatorModule({
       return (
         <div
           className={`min-h-[440px] p-8 transition-colors duration-150 ${
-            pageDarkSurface ? 'bg-[#0e1524] text-slate-100' : 'bg-white text-slate-900'
+            pageDarkSurface ? 'bg-page-dark' : 'bg-white text-slate-900'
           }`}
         >
           <div className="mx-auto max-w-3xl space-y-6">
@@ -622,12 +622,12 @@ export function BrowserSimulatorModule({
         version: '0.1.0',
         app_target: `v${APP_VERSION}`,
         permissions: ['declarativeNetRequest', 'storage', 'activeTab'],
-        cef_flags: ['--enable-extensions', '--load-extension=extensions/sample-adblock-alpha'],
+        cef_flags: ['--disable-extensions', '--disable-component-extensions-with-background-pages'],
       };
       return (
         <div
           className={`min-h-[440px] p-8 transition-colors duration-150 ${
-            pageDarkSurface ? 'bg-[#0e1524] text-slate-100' : 'bg-white text-slate-900'
+            pageDarkSurface ? 'bg-page-dark' : 'bg-white text-slate-900'
           }`}
         >
           <div className="mx-auto max-w-3xl space-y-4">
@@ -656,7 +656,7 @@ export function BrowserSimulatorModule({
     return (
       <div
         className={`min-h-[440px] p-8 transition-colors duration-150 ${
-          pageDarkSurface ? 'bg-[#0e1524] text-slate-100' : 'bg-white text-slate-900'
+          pageDarkSurface ? 'bg-page-dark' : 'bg-white text-slate-900'
         }`}
       >
         <div className="mx-auto max-w-3xl space-y-5">
@@ -707,7 +707,7 @@ export function BrowserSimulatorModule({
             onClick={() => setDevToolsOpen((prev) => !prev)}
             className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               devToolsOpen
-                ? 'border-blue-600 bg-blue-600 text-white'
+                ? 'border-[var(--accent-primary)] btn-token-primary'
                 : 'border-hairline bg-surface text-ink hover:bg-subtle'
             }`}
           >
@@ -748,7 +748,7 @@ export function BrowserSimulatorModule({
                     onClick={() => onSelectTab(tab.id)}
                     className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                   >
-                    <Globe className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                    <Globe className="h-3.5 w-3.5 shrink-0 text-accent" />
                     {!tab.pinned && <span className="truncate">{tab.title}</span>}
                   </button>
 
@@ -758,7 +758,7 @@ export function BrowserSimulatorModule({
                       title="Unpin tab"
                       aria-label={`Unpin ${tab.title}`}
                       onClick={() => onTogglePinTab(tab.id)}
-                      className="rounded p-0.5 text-blue-600 dark:text-blue-400 hover:bg-subtle transition-colors shrink-0"
+                      className="rounded p-0.5 text-accent hover:bg-subtle transition-colors shrink-0"
                     >
                       <Pin className="h-3 w-3 fill-current" />
                     </button>
@@ -798,7 +798,7 @@ export function BrowserSimulatorModule({
             </IconActionButton>
           </div>
 
-          <span className="hidden sm:inline text-[11px] font-mono text-ink-muted tabular-nums shrink-0 pr-1">
+          <span className="hidden sm:inline text-token-xs font-mono text-ink-muted tabular-nums shrink-0 pr-1">
             Slint Window · v{APP_VERSION}
           </span>
         </div>
@@ -874,9 +874,9 @@ export function BrowserSimulatorModule({
                     >
                       <div className="min-w-0">
                         <p className="truncate text-xs font-semibold text-ink">{s.title}</p>
-                        <p className="truncate font-mono text-[11px] text-ink-muted">{s.url}</p>
+                        <p className="truncate font-mono text-token-xs text-ink-muted">{s.url}</p>
                       </div>
-                      <span className="rounded bg-blue-600/15 px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 dark:text-blue-400 shrink-0">
+                      <span className="rounded badge-token-accent px-1.5 py-0.5 text-token-2xs font-semibold shrink-0">
                         {s.badge}
                       </span>
                     </button>
@@ -890,7 +890,7 @@ export function BrowserSimulatorModule({
                       onNavigate(internalUrl('history'));
                       setOmniboxFocused(false);
                     }}
-                    className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                    className="text-token-xs font-semibold text-accent hover:underline"
                   >
                     Open Full History
                   </button>
@@ -901,7 +901,7 @@ export function BrowserSimulatorModule({
                       onClearHistory('all');
                       setOmniboxFocused(false);
                     }}
-                    className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline"
+                    className="text-token-xs font-semibold text-danger hover:underline"
                   >
                     Clear History
                   </button>
@@ -1007,7 +1007,7 @@ export function BrowserSimulatorModule({
                     onNavigate(internalUrl('history'));
                     setHistoryOpen(false);
                   }}
-                  className="text-[11px] font-semibold text-blue-600 hover:underline"
+                  className="text-token-xs font-semibold text-accent hover:underline"
                 >
                   Manage All
                 </button>
@@ -1030,7 +1030,7 @@ export function BrowserSimulatorModule({
                         className="min-w-0 flex-1 text-left"
                       >
                         <p className="truncate text-xs font-medium text-ink">{entry.title}</p>
-                        <p className="truncate font-mono text-[10px] text-ink-muted">{entry.url}</p>
+                        <p className="truncate font-mono text-token-2xs text-ink-muted">{entry.url}</p>
                       </button>
                       <button
                         type="button"
@@ -1051,7 +1051,7 @@ export function BrowserSimulatorModule({
                     onClearHistory('24h');
                     setHistoryOpen(false);
                   }}
-                  className="rounded-md border border-hairline px-2 py-1 text-[11px] font-medium text-ink hover:bg-subtle"
+                  className="rounded-md border border-hairline px-2 py-1 text-token-xs font-medium text-ink hover:bg-subtle"
                 >
                   Clear 24h
                 </button>
@@ -1061,7 +1061,7 @@ export function BrowserSimulatorModule({
                     onNavigate(internalUrl('history'));
                     setHistoryOpen(false);
                   }}
-                  className="rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+                  className="rounded-md btn-token-danger px-2.5 py-1 text-token-xs font-semibold"
                 >
                   Clear Data...
                 </button>
@@ -1083,7 +1083,7 @@ export function BrowserSimulatorModule({
                     onNavigate('kestrel://customize');
                     setCustomizeOpen(false);
                   }}
-                  className="text-[11px] font-semibold text-blue-600 hover:underline"
+                  className="text-token-xs font-semibold text-accent hover:underline"
                 >
                   Open Page
                 </button>
@@ -1094,7 +1094,7 @@ export function BrowserSimulatorModule({
                 <button
                   type="button"
                   onClick={onToggleDarkMode}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-subtle"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-surface px-2.5 py-1 text-token-xs font-semibold text-ink hover:bg-subtle"
                 >
                   {darkMode ? <Sun className="h-3 w-3" /> : <Moon className="h-3 w-3" />}
                   <span>{darkMode ? 'Dark' : 'Light'}</span>
@@ -1102,7 +1102,7 @@ export function BrowserSimulatorModule({
               </div>
 
               <div className="space-y-1.5">
-                <p className="text-[11px] font-semibold text-ink-secondary">
+                <p className="text-token-xs font-semibold text-ink-secondary">
                   Background Preset
                 </p>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -1111,9 +1111,9 @@ export function BrowserSimulatorModule({
                       key={preset}
                       type="button"
                       onClick={() => setBgPreset(preset)}
-                      className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                      className={`rounded-md border px-2 py-1 text-token-xs font-medium transition-colors ${
                         bgPreset === preset
-                          ? 'border-blue-600 bg-blue-600 text-white'
+                          ? 'border-[var(--accent-primary)] btn-token-primary'
                           : 'border-hairline bg-chrome text-ink hover:bg-subtle'
                       }`}
                     >
@@ -1125,13 +1125,13 @@ export function BrowserSimulatorModule({
 
               <div className="border-t border-hairline pt-2.5 space-y-2">
                 <div className="flex items-center justify-between">
-                  <p className="text-[11px] font-semibold text-ink-secondary">
+                  <p className="text-token-xs font-semibold text-ink-secondary">
                     Link Shortcuts ({shortcuts.length}/12)
                   </p>
                   <button
                     type="button"
                     onClick={() => setShortcuts(DEFAULT_SIM_SHORTCUTS)}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline"
+                    className="inline-flex items-center gap-1 text-token-xs font-medium text-accent hover:underline"
                   >
                     <RotateCcw className="h-3 w-3" />
                     <span>Restore</span>
@@ -1169,7 +1169,7 @@ export function BrowserSimulatorModule({
                       key={`${sc.url}-${idx}`}
                       className="flex items-center justify-between gap-2 rounded-md border border-hairline bg-chrome px-2 py-1"
                     >
-                      <span className="truncate text-[11px] font-medium text-ink">
+                      <span className="truncate text-token-xs font-medium text-ink">
                         {sc.title}
                       </span>
                       <button
@@ -1199,7 +1199,7 @@ export function BrowserSimulatorModule({
                 className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
               >
                 <span>New Tab</span>
-                <span className="text-[11px] text-ink-muted">Ctrl+T</span>
+                <span className="text-token-xs text-ink-muted">Ctrl+T</span>
               </button>
               <button
                 type="button"
@@ -1213,11 +1213,11 @@ export function BrowserSimulatorModule({
                 <Bookmark className="h-3.5 w-3.5" fill={isBookmarked ? 'currentColor' : 'none'} />
               </button>
               <div className="border-t border-hairline pt-2 space-y-1">
-                <p className="px-2.5 text-[11px] font-semibold text-ink-secondary">
+                <p className="px-2.5 text-token-xs font-semibold text-ink-secondary">
                   Bookmarks ({bookmarks.length})
                 </p>
                 {bookmarks.length === 0 ? (
-                  <p className="px-2.5 py-1 text-[11px] text-ink-muted">
+                  <p className="px-2.5 py-1 text-token-xs text-ink-muted">
                     No bookmarks saved yet.
                   </p>
                 ) : (
@@ -1253,7 +1253,7 @@ export function BrowserSimulatorModule({
               </div>
               <div className="border-t border-hairline pt-2 space-y-1">
                 <div className="flex items-center justify-between rounded-lg bg-chrome px-2.5 py-1.5">
-                  <span className="text-[11px] font-semibold text-ink-secondary">Window</span>
+                  <span className="text-token-xs font-semibold text-ink-secondary">Window</span>
                   <div className="flex items-center gap-1">
                     {(['compact', 'default', 'max'] as const).map((preset) => (
                       <button
@@ -1263,7 +1263,7 @@ export function BrowserSimulatorModule({
                           setWindowPreset(preset);
                           setMenuOpen(false);
                         }}
-                        className={`rounded px-2 py-0.5 text-[11px] font-medium capitalize transition-colors ${
+                        className={`rounded px-2 py-0.5 text-token-xs font-medium capitalize transition-colors ${
                           windowPreset === preset
                             ? 'bg-blue-600 text-white'
                             : 'border border-hairline bg-surface text-ink hover:bg-subtle'
@@ -1305,7 +1305,7 @@ export function BrowserSimulatorModule({
                   className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
                 >
                   <span>Extensions</span>
-                  <span className="text-[11px] text-ink-muted">{extensions.length}</span>
+                  <span className="text-token-xs text-ink-muted">{extensions.length}</span>
                 </button>
               </div>
             </div>
@@ -1319,7 +1319,7 @@ export function BrowserSimulatorModule({
                   <h3 className="text-sm font-semibold text-ink">
                     {activePopupExt.manifest.name}
                   </h3>
-                  <p className="text-[11px] font-mono text-ink-muted">
+                  <p className="text-token-xs font-mono text-ink-muted">
                     v{activePopupExt.manifest.version} · MV
                     {activePopupExt.manifest.manifest_version}
                   </p>
@@ -1342,7 +1342,7 @@ export function BrowserSimulatorModule({
                 <button
                   type="button"
                   onClick={() => setOpenPopupExtId(null)}
-                  className="text-xs font-medium text-blue-600 hover:underline"
+                  className="text-xs font-medium text-accent hover:underline"
                 >
                   Close Popup
                 </button>
@@ -1363,25 +1363,25 @@ export function BrowserSimulatorModule({
                 <h3 className="text-xs font-semibold text-ink">
                   CEF Runtime & Extension Flags
                 </h3>
-                <span className="text-[11px] font-mono text-ink-muted">
+                <span className="text-token-xs font-mono text-ink-muted">
                   Port 9222
                 </span>
               </div>
 
               <div className="space-y-1.5">
-                <p className="text-[11px] font-medium text-ink-secondary">
+                <p className="text-token-xs font-medium text-ink-secondary">
                   Generated Chromium Flags
                 </p>
-                <pre className="overflow-x-auto rounded-lg border border-hairline bg-surface p-2.5 font-mono text-[11px] text-ink">
-                  {`--enable-extensions\n--load-extension=${extensions
+                <pre className="overflow-x-auto rounded-lg border border-hairline bg-surface p-2.5 font-mono text-token-xs text-ink">
+                  {`--disable-extensions\n--disable-component-extensions-with-background-pages\n# Alloy ExtensionHost active: ${extensions
                     .filter((e) => e.enabled)
                     .map((e) => e.sourcePath)
-                    .join(',') || '(none)'}`}
+                    .join(', ') || '(none)'}`}
                 </pre>
               </div>
 
               <div className="space-y-1.5">
-                <p className="text-[11px] font-medium text-ink-secondary">
+                <p className="text-token-xs font-medium text-ink-secondary">
                   Active Tab State
                 </p>
                 <dl className="space-y-1 text-xs">

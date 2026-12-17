@@ -1,0 +1,500 @@
+import { Theme } from "../styles/theme.slint";
+import { RemixIcons } from "../styles/remix_icons.slint";
+
+export component DownloadProgressBar inherits Rectangle {
+    in property <int> percent: 0;
+    in property <string> status: "in_progress";
+
+    height: 5px;
+    border-radius: 2.5px;
+    background: Theme.progress-track-bg;
+    clip: true;
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        height: parent.height;
+        border-radius: 2.5px;
+        width: root.percent < 0
+            ? parent.width * 0.35
+            : parent.width * max(0, min(100, root.percent)) / 100;
+        background: root.status == "completed"
+            ? Theme.status-success
+            : (root.status == "paused"
+                ? Theme.status-warning
+                : ((root.status == "interrupted" || root.status == "canceled")
+                    ? Theme.status-danger
+                    : Theme.accent-primary));
+        animate width { duration: Theme.anim-smooth; }
+    }
+}
+
+export component SvgIconButton inherits Rectangle {
+    in property <string> icon-commands;
+    in property <string> active-icon-commands: "";
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    in property <length> icon-size: Theme.icon-md;
+    in property <length> corner-radius: Theme.radius-btn;
+    callback clicked();
+
+    width: Theme.btn-height-sm;
+    height: Theme.btn-height-sm;
+    border-radius: root.corner-radius;
+    background: active ? Theme.accent-subtle : (touch.has-hover && enabled ? Theme.bg-surface-hover : transparent);
+    animate background { duration: Theme.anim-fast; }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    Path {
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: (root.active && root.active-icon-commands != "") ? root.active-icon-commands : root.icon-commands;
+        fill: root.enabled ? (root.active ? Theme.accent-primary : Theme.text-primary) : Theme.text-muted;
+        stroke: transparent;
+    }
+}
+
+export component VectorIcon inherits Rectangle {
+    in property <string> icon-commands;
+    in property <color> icon-color: Theme.text-secondary;
+    in property <length> icon-size: Theme.icon-sm;
+
+    width: Theme.icon-xl;
+    height: Theme.icon-xl;
+    background: transparent;
+
+    Path {
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon-commands;
+        fill: root.icon-color;
+        stroke: transparent;
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: checked ? Theme.accent-primary : Theme.control-track-off;
+    opacity: enabled ? 1.0 : 0.5;
+    animate background { duration: Theme.anim-normal; }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(!root.checked); }
+    }
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        y: 3px;
+        x: root.checked ? 21px : 3px;
+        background: Theme.text-on-accent;
+        animate x { duration: Theme.anim-normal; }
+    }
+}
+
+export component OmniboxInput inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder: "Search or enter web address";
+    in property <length> font-size: Theme.font-md;
+    in property <bool> has-border: false;
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback submitted(string);
+    callback escaped();
+    callback focused();
+    callback context-menu-requested(length, length);
+
+    public function focus-input() {
+        root.focused();
+        input.focus();
+        input.select-all();
+    }
+
+    public function select-all-input() {
+        root.focused();
+        input.focus();
+        input.select-all();
+    }
+
+    min-width: 60px;
+    height: Theme.btn-height-sm;
+    clip: true;
+    border-radius: Theme.radius-sm;
+    background: transparent;
+    border-width: has-border ? Theme.border-thin : 0px;
+    border-color: input.has-focus ? Theme.accent-primary : Theme.border-hairline;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                root.context-menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    if root.text == "" : Text {
+        x: Theme.space-xs;
+        width: parent.width - Theme.space-md;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.text-muted;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: Theme.space-xs;
+        width: parent.width - Theme.space-md;
+        height: parent.height;
+        text <=> root.text;
+        single-line: true;
+        font-size: root.font-size;
+        color: Theme.text-primary;
+        selection-background-color: Theme.accent-subtle;
+        selection-foreground-color: Theme.text-primary;
+        vertical-alignment: center;
+        edited => { root.edited(self.text); }
+        accepted => { root.submitted(self.text); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                root.escaped();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    if !input.has-focus : TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: MouseCursor.text;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                if (ev.button == PointerEventButton.left) {
+                    root.focused();
+                    input.focus();
+                    input.select-all();
+                } else if (ev.button == PointerEventButton.right) {
+                    root.focused();
+                    input.focus();
+                    input.select-all();
+                    root.context-menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+}
+
+export component SearchPillInput inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder: "Search...";
+    in property <bool> show-icon: false;
+    in property <length> pill-radius: Theme.radius-search;
+    in property <length> font-size: Theme.font-body;
+    out property <bool> has-focus: field.has-focus;
+    callback edited(string);
+    callback submitted(string);
+    callback focused();
+    callback escaped();
+
+    height: Theme.input-height-md;
+    border-radius: root.pill-radius;
+    background: Theme.bg-input;
+    border-width: Theme.border-thin;
+    border-color: field.has-focus ? Theme.accent-primary : Theme.border-hairline;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: Theme.space-sm;
+
+        if root.show-icon : VerticalLayout {
+            alignment: center;
+            VectorIcon {
+                icon-commands: RemixIcons.search-line;
+                icon-color: field.has-focus ? Theme.accent-primary : Theme.text-secondary;
+                icon-size: Theme.icon-sm;
+            }
+        }
+
+        field := OmniboxInput {
+            horizontal-stretch: 1;
+            height: parent.height - 2px;
+            text <=> root.text;
+            placeholder: root.placeholder;
+            font-size: root.font-size;
+            focused => { root.focused(); }
+            edited(val) => { root.edited(val); }
+            submitted(val) => { root.submitted(val); }
+            escaped => { root.escaped(); }
+        }
+    }
+}
+
+export component CompactActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    min-width: 44px;
+    height: Theme.btn-height-md;
+    border-radius: Theme.radius-sm;
+    background: danger
+        ? (touch.has-hover ? Theme.status-danger-hover : Theme.status-danger)
+        : ((primary || active)
+            ? (touch.has-hover ? Theme.accent-hover : Theme.accent-primary)
+            : (touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface));
+    border-width: (primary || active || danger) ? 0px : Theme.border-thin;
+    border-color: Theme.border-hairline;
+    animate background { duration: Theme.anim-fast; }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-lg;
+        padding-right: Theme.space-lg;
+
+        Text {
+            text: label;
+            color: (primary || active || danger) ? Theme.text-on-accent : Theme.text-primary;
+            font-size: Theme.font-ui;
+            font-weight: Theme.weight-semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component FilterPillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: Theme.pill-height;
+    border-radius: Theme.radius-pill;
+    background: active ? Theme.accent-primary : (touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
+    border-width: active ? 0px : Theme.border-thin;
+    border-color: Theme.border-hairline;
+    animate background { duration: Theme.anim-fast; }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-lg;
+        padding-right: Theme.space-lg;
+
+        Text {
+            text: label;
+            color: active ? Theme.text-on-accent : Theme.text-secondary;
+            font-size: Theme.font-ui-sm;
+            font-weight: Theme.weight-semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component BadgeChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> accent: false;
+    in property <bool> incognito: false;
+
+    height: 20px;
+    border-radius: Theme.radius-md;
+    background: incognito
+        ? Theme.incognito-subtle
+        : (accent ? Theme.accent-subtle : Theme.bg-chrome);
+    border-width: incognito ? Theme.border-thin : 0px;
+    border-color: Theme.incognito-accent;
+
+    HorizontalLayout {
+        padding-left: Theme.space-md;
+        padding-right: Theme.space-md;
+
+        Text {
+            text: root.label;
+            color: incognito
+                ? Theme.incognito-text
+                : (accent ? Theme.accent-primary : Theme.text-secondary);
+            font-size: Theme.font-xs;
+            font-weight: Theme.weight-semibold;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component WindowControlButton inherits Rectangle {
+    in property <string> icon-commands;
+    in property <bool> is-close: false;
+    callback clicked();
+
+    width: 36px;
+    height: 30px;
+    border-radius: Theme.radius-btn;
+    background: touch.has-hover ? (is-close ? Theme.window-close-hover : Theme.bg-surface-hover) : transparent;
+    animate background { duration: Theme.anim-fast; }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Path {
+        width: Theme.icon-xs;
+        height: Theme.icon-xs;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon-commands;
+        fill: (touch.has-hover && is-close) ? Theme.text-on-accent : Theme.text-primary;
+        stroke: transparent;
+    }
+}
+
+export component MenuRowButton inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <string> shortcut: "";
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> compact: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: subtitle == "" ? (compact ? 29px : Theme.input-height-md) : 46px;
+    border-radius: Theme.radius-sm;
+    background: active ? Theme.accent-subtle : (touch.has-hover && enabled ? Theme.bg-surface-hover : transparent);
+    opacity: enabled ? 1.0 : 0.45;
+    animate background { duration: Theme.anim-fast; }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: Theme.space-lg;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+
+            Text {
+                text: title;
+                color: danger ? Theme.status-danger : (active ? Theme.accent-primary : Theme.text-primary);
+                font-size: compact ? Theme.font-ui-sm : Theme.font-ui;
+                font-weight: Theme.weight-semibold;
+                overflow: elide;
+            }
+
+            if subtitle != "" : Text {
+                text: subtitle;
+                color: Theme.text-secondary;
+                font-size: Theme.font-sm;
+                overflow: elide;
+            }
+        }
+
+        if shortcut != "" : Text {
+            text: shortcut;
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component MenuDivider inherits Rectangle {
+    height: Theme.border-thin;
+    background: Theme.border-hairline;
+}
+
+export component SearchEngineButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: Theme.btn-height-sm;
+    border-radius: Theme.radius-sm;
+    background: active ? Theme.accent-primary : (touch.has-hover ? Theme.bg-surface-hover : transparent);
+    animate background { duration: Theme.anim-fast; }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+
+        Text {
+            text: label;
+            color: active ? Theme.text-on-accent : Theme.text-secondary;
+            font-size: Theme.font-sm;
+            font-weight: Theme.weight-semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

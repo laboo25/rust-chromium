@@ -1,0 +1,501 @@
+import { Theme } from "../styles/theme.slint";
+import { RemixIcons } from "../styles/remix_icons.slint";
+import { TabItemData, ExtensionItemData } from "./types.slint";
+import { SvgIconButton, ToggleSwitch } from "./inputs.slint";
+
+export component BrowserTabItem inherits HorizontalLayout {
+    in property <TabItemData> tab;
+    callback select-tab(string);
+    callback close-tab(string);
+    callback middle-clicked(string);
+    callback context-menu-requested(string, length);
+    callback toggle-group-collapsed(string);
+    callback group-context-menu-requested(string, length);
+    callback drag-move-requested(string, int);
+
+    private property <bool> in-group: tab.group_id != "";
+    private property <bool> show-island-chip: root.in-group && tab.is_group_start;
+    private property <bool> show-tab-body: !root.in-group || !tab.group_collapsed || tab.active;
+    private property <color> island-color: Theme.island-accent(tab.group_color);
+    private property <color> island-bg: Theme.island-tint(tab.group_color);
+
+    spacing: (root.show-island-chip && root.show-tab-body) ? Theme.space-2xs : 0px;
+    height: Theme.tab-height;
+    padding-top: 0px;
+    padding-bottom: 0px;
+    padding-left: 0px;
+    padding-right: (root.show-island-chip || root.show-tab-body) ? Theme.space-2xs : 0px;
+    visible: root.show-island-chip || root.show-tab-body;
+
+    if root.show-island-chip : Rectangle {
+        height: Theme.tab-height;
+        border-radius: Theme.radius-tab;
+        background: chip-touch.has-hover ? root.island-color : root.island-bg;
+        border-width: Theme.border-thin;
+        border-color: root.island-color;
+        animate background { duration: Theme.anim-fast; }
+
+        chip-touch := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    if (ev.button == PointerEventButton.left) {
+                        root.toggle-group-collapsed(tab.group_id);
+                    } else if (ev.button == PointerEventButton.right) {
+                        root.group-context-menu-requested(tab.group_id, self.absolute-position.x + self.mouse-x);
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: Theme.space-md;
+            padding-right: Theme.space-md;
+            spacing: Theme.space-xs;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 3.5px;
+                    background: chip-touch.has-hover ? Theme.text-on-accent : root.island-color;
+                }
+            }
+
+            Text {
+                text: tab.group_collapsed
+                    ? (tab.group_title + " (" + tab.group_count + ")")
+                    : tab.group_title;
+                color: chip-touch.has-hover ? Theme.text-on-accent : Theme.text-primary;
+                font-size: Theme.font-sm;
+                font-weight: Theme.weight-bold;
+                vertical-alignment: center;
+                max-width: 92px;
+                overflow: elide;
+            }
+        }
+    }
+
+    if root.show-tab-body : Rectangle {
+        private property <bool> drag-armed: false;
+        private property <bool> is-dragging: false;
+        private property <length> drag-start-x: 0px;
+
+        min-width: tab.pinned ? 44px : 114px;
+        preferred-width: tab.pinned ? 46px : 154px;
+        max-width: tab.pinned ? 50px : 196px;
+        height: Theme.tab-height;
+        border-radius: Theme.radius-tab;
+        background: tab.active
+            ? (tab.incognito ? Theme.incognito-subtle : Theme.bg-surface)
+            : (touch.has-hover ? Theme.bg-surface-hover : (root.in-group ? root.island-bg : (tab.incognito ? Theme.incognito-subtle : transparent)));
+        border-width: is-dragging ? Theme.border-focus : (tab.active || root.in-group || tab.incognito ? Theme.border-thin : 0px);
+        border-color: is-dragging
+            ? Theme.accent-primary
+            : (tab.incognito ? Theme.incognito-accent : (root.in-group ? root.island-color : (tab.active ? Theme.border-hairline : transparent)));
+        drop-shadow-blur: tab.active ? 5px : 0px;
+        drop-shadow-offset-y: tab.active ? 1px : 0px;
+        drop-shadow-color: tab.active ? Theme.shadow-tab : transparent;
+        animate background { duration: Theme.anim-fast; }
+
+        touch := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: is-dragging ? grabbing : pointer;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    if (ev.button == PointerEventButton.left) {
+                        drag-armed = true;
+                        is-dragging = false;
+                        drag-start-x = self.mouse-x;
+                    } else if (ev.button == PointerEventButton.middle) {
+                        root.middle-clicked(tab.id);
+                    } else if (ev.button == PointerEventButton.right) {
+                        root.context-menu-requested(tab.id, self.absolute-position.x + self.mouse-x);
+                    }
+                } else if (ev.kind == PointerEventKind.move) {
+                    if (drag-armed && abs(self.mouse-x - drag-start-x) > 12px) {
+                        is-dragging = true;
+                    }
+                } else if (ev.kind == PointerEventKind.up) {
+                    if (ev.button == PointerEventButton.left && drag-armed) {
+                        if (is-dragging) {
+                            let dx = self.mouse-x - drag-start-x;
+                            if (abs(dx) >= 48px) {
+                                let raw-slots = round(dx / 120px);
+                                let slots = dx > 0px ? max(1, raw-slots) : min(-1, raw-slots);
+                                root.drag-move-requested(tab.id, slots);
+                            }
+                        } else {
+                            root.select-tab(tab.id);
+                        }
+                        drag-armed = false;
+                        is-dragging = false;
+                    }
+                } else if (ev.kind == PointerEventKind.cancel) {
+                    drag-armed = false;
+                    is-dragging = false;
+                }
+            }
+        }
+
+        if root.in-group : Rectangle {
+            x: 10px;
+            y: parent.height - 2.5px;
+            width: parent.width - 20px;
+            height: 2px;
+            border-radius: 1px;
+            background: root.island-color;
+        }
+
+        if tab.pinned : HorizontalLayout {
+            padding-left: 7px;
+            padding-right: 7px;
+            spacing: Theme.space-xs;
+            alignment: center;
+
+            VerticalLayout {
+                alignment: center;
+                Path {
+                    width: 9px;
+                    height: 9px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: RemixIcons.pushpin-2-fill;
+                    fill: tab.active ? Theme.accent-primary : Theme.text-secondary;
+                    stroke: transparent;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Theme.icon-sm;
+                    height: Theme.icon-sm;
+                    background: transparent;
+
+                    if tab.has_favicon : Image {
+                        width: Theme.icon-sm;
+                        height: Theme.icon-sm;
+                        source: tab.favicon;
+                        image-fit: contain;
+                    }
+
+                    if !tab.has_favicon : Path {
+                        width: 13px;
+                        height: 13px;
+                        x: 0.5px;
+                        y: 0.5px;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: tab.incognito ? RemixIcons.spy-line : RemixIcons.global-line;
+                        fill: tab.incognito ? Theme.incognito-accent : Theme.text-muted;
+                        stroke: transparent;
+                    }
+
+                    if tab.is_loading : Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        x: 9px;
+                        y: 9px;
+                        border-radius: 2.5px;
+                        background: Theme.accent-primary;
+                    }
+                }
+            }
+        }
+
+        if !tab.pinned : HorizontalLayout {
+            padding-left: 9px;
+            padding-right: Theme.space-sm;
+            spacing: Theme.space-sm;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Theme.icon-sm;
+                    height: Theme.icon-sm;
+                    background: transparent;
+
+                    if tab.has_favicon : Image {
+                        width: Theme.icon-sm;
+                        height: Theme.icon-sm;
+                        source: tab.favicon;
+                        image-fit: contain;
+                    }
+
+                    if !tab.has_favicon : Path {
+                        width: 13.5px;
+                        height: 13.5px;
+                        x: 0.25px;
+                        y: 0.25px;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: tab.incognito ? RemixIcons.spy-line : RemixIcons.global-line;
+                        fill: tab.incognito ? Theme.incognito-accent : Theme.text-muted;
+                        stroke: transparent;
+                    }
+
+                    if tab.is_loading : Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        x: 9.5px;
+                        y: 9.5px;
+                        border-radius: 2.5px;
+                        background: Theme.accent-primary;
+                    }
+                }
+            }
+
+            if tab.incognito && tab.has_favicon : VerticalLayout {
+                alignment: center;
+                Path {
+                    width: Theme.icon-xs;
+                    height: Theme.icon-xs;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: RemixIcons.spy-fill;
+                    fill: Theme.incognito-accent;
+                    stroke: transparent;
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: tab.title;
+                color: tab.incognito ? Theme.incognito-text : (tab.active ? Theme.text-primary : Theme.text-secondary);
+                font-size: Theme.font-ui-sm;
+                font-weight: tab.active ? Theme.weight-semibold : Theme.weight-medium;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if tab.muted : VerticalLayout {
+                alignment: center;
+                Path {
+                    width: 11px;
+                    height: 11px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: RemixIcons.volume-mute-line;
+                    fill: Theme.text-muted;
+                    stroke: transparent;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Theme.icon-md;
+                    height: Theme.icon-md;
+                    border-radius: Theme.radius-btn;
+                    background: close-touch.has-hover ? Theme.bg-hover-subtle : transparent;
+
+                    close-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.close-tab(tab.id); }
+                    }
+
+                    Path {
+                        width: 10px;
+                        height: 10px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: RemixIcons.close-line;
+                        fill: close-touch.has-hover ? Theme.status-danger : Theme.text-secondary;
+                        stroke: transparent;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ToolbarExtensionButton inherits Rectangle {
+    in property <ExtensionItemData> ext;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: Theme.tab-height;
+    height: Theme.tab-height;
+    border-radius: Theme.radius-tab;
+    background: active ? Theme.accent-subtle : (touch.has-hover ? Theme.bg-surface-hover : transparent);
+    animate background { duration: Theme.anim-fast; }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    if ext.has_icon : Image {
+        source: ext.icon;
+        width: Theme.icon-md;
+        height: Theme.icon-md;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        image-fit: contain;
+    }
+
+    if !ext.has_icon : Rectangle {
+        width: 17px;
+        height: 17px;
+        border-radius: 5px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: active ? Theme.accent-primary : Theme.accent-subtle;
+
+        Text {
+            text: ext.monogram;
+            color: active ? Theme.text-on-accent : Theme.accent-primary;
+            font-size: Theme.font-2xs;
+            font-weight: Theme.weight-bold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ExtensionRow inherits Rectangle {
+    in property <ExtensionItemData> ext;
+    callback open-clicked(string);
+    callback pin-toggled(string);
+    callback toggled(string, bool);
+    callback remove-clicked(string);
+
+    height: 54px;
+    border-radius: Theme.radius-md;
+    background: row-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface;
+    border-width: Theme.border-thin;
+    border-color: Theme.border-hairline;
+    animate background { duration: Theme.anim-fast; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: Theme.space-md;
+        spacing: Theme.space-sm;
+        alignment: space-between;
+
+        Rectangle {
+            horizontal-stretch: 1;
+            background: transparent;
+
+            row-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                clicked => { root.open-clicked(ext.id); }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-md;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: Theme.btn-height-xs;
+                        height: Theme.btn-height-xs;
+                        border-radius: 7px;
+                        background: ext.enabled ? Theme.accent-subtle : Theme.bg-chrome;
+
+                        if ext.has_icon : Image {
+                            source: ext.icon;
+                            width: Theme.icon-lg;
+                            height: Theme.icon-lg;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            image-fit: contain;
+                        }
+
+                        if !ext.has_icon : Text {
+                            text: ext.monogram;
+                            color: ext.enabled ? Theme.accent-primary : Theme.text-muted;
+                            font-size: Theme.font-sm;
+                            font-weight: Theme.weight-bold;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: Theme.space-2xs;
+
+                    Text {
+                        text: ext.name;
+                        color: Theme.text-primary;
+                        font-size: Theme.font-body;
+                        font-weight: Theme.weight-semibold;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: ext.enabled
+                            ? (ext.has_popup ? "Click to open · v" + ext.version : "Active · v" + ext.version)
+                            : ("Disabled · v" + ext.version);
+                        color: ext.enabled ? Theme.text-secondary : Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: Theme.space-xs;
+
+                SvgIconButton {
+                    width: Theme.btn-height-xs;
+                    height: Theme.btn-height-xs;
+                    corner-radius: Theme.radius-sm;
+                    icon-size: 13px;
+                    icon-commands: RemixIcons.pushpin-2-fill;
+                    active: ext.pinned;
+                    clicked => { root.pin-toggled(ext.id); }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    ToggleSwitch {
+                        checked: ext.enabled;
+                        toggled(val) => { root.toggled(ext.id, val); }
+                    }
+                }
+
+                SvgIconButton {
+                    width: Theme.btn-height-xs;
+                    height: Theme.btn-height-xs;
+                    corner-radius: Theme.radius-sm;
+                    icon-size: 13px;
+                    icon-commands: RemixIcons.delete-bin-line;
+                    clicked => { root.remove-clicked(ext.id); }
+                }
+            }
+        }
+    }
+}

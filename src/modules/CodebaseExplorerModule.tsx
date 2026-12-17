@@ -40,7 +40,7 @@ export function CodebaseExplorerModule() {
                 onClick={() => setSelectedPath(file.path)}
                 className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs transition-colors ${
                   active
-                    ? 'bg-blue-600 text-white font-semibold'
+                    ? 'btn-token-primary font-semibold'
                     : 'text-ink-secondary hover:bg-subtle hover:text-ink'
                 }`}
               >
@@ -64,7 +64,7 @@ export function CodebaseExplorerModule() {
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors shrink-0"
+              className="btn-token-surface inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium shrink-0"
             >
               {copied ? (
                 <>

@@ -1,0 +1,374 @@
+import { Theme } from "../styles/theme.slint";
+import { RemixIcons } from "../styles/remix_icons.slint";
+import { SpeedDialItemData } from "./types.slint";
+import { SvgIconButton, ToggleSwitch, VectorIcon } from "./inputs.slint";
+
+export component SurfaceCard inherits Rectangle {
+    in property <length> card-radius: Theme.radius-lg;
+    in property <color> card-bg: Theme.bg-card;
+    in property <color> card-border: Theme.border-hairline;
+
+    border-radius: root.card-radius;
+    background: root.card-bg;
+    border-width: Theme.border-thin;
+    border-color: root.card-border;
+
+    @children
+}
+
+export component SectionCard inherits Rectangle {
+    in property <string> title: "";
+    in property <length> card-padding: 18px;
+    in property <length> card-spacing: 14px;
+    in property <color> card-border: Theme.border-hairline;
+
+    border-radius: Theme.radius-lg;
+    background: Theme.bg-card;
+    border-width: Theme.border-thin;
+    border-color: root.card-border;
+
+    VerticalLayout {
+        padding: root.card-padding;
+        spacing: root.card-spacing;
+
+        if root.title != "" : Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: Theme.font-title;
+            font-weight: Theme.weight-bold;
+        }
+
+        @children
+    }
+}
+
+export component StatusBanner inherits Rectangle {
+    in property <string> message;
+    in property <string> icon-commands: "";
+
+    border-radius: Theme.radius-md;
+    background: Theme.accent-subtle;
+    border-width: Theme.border-thin;
+    border-color: Theme.accent-primary;
+
+    HorizontalLayout {
+        padding: Theme.space-lg;
+        spacing: 10px;
+
+        if root.icon-commands != "" : VectorIcon {
+            icon-commands: root.icon-commands;
+            icon-color: Theme.accent-primary;
+            icon-size: Theme.icon-md;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.message;
+            color: Theme.text-primary;
+            font-size: Theme.font-body;
+            font-weight: Theme.weight-semibold;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component EmptyStateCard inherits Rectangle {
+    in property <string> icon-commands: "";
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <length> card-padding: Theme.space-empty;
+
+    border-radius: Theme.radius-lg;
+    background: Theme.bg-card;
+    border-width: Theme.border-thin;
+    border-color: Theme.border-hairline;
+
+    VerticalLayout {
+        padding: root.card-padding;
+        spacing: Theme.space-md;
+        alignment: center;
+
+        if root.icon-commands != "" : HorizontalLayout {
+            alignment: center;
+            VectorIcon {
+                width: 36px;
+                height: 36px;
+                icon-size: Theme.icon-empty;
+                icon-commands: root.icon-commands;
+                icon-color: Theme.text-muted;
+            }
+        }
+
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: Theme.font-lg;
+            font-weight: Theme.weight-bold;
+            horizontal-alignment: center;
+        }
+
+        if root.subtitle != "" : Text {
+            text: root.subtitle;
+            color: Theme.text-secondary;
+            font-size: Theme.font-ui;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        @children
+    }
+}
+
+export component SettingToggleRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <bool> checked: false;
+    callback toggled(bool);
+
+    alignment: space-between;
+    spacing: Theme.space-md;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: Theme.space-2xs;
+        alignment: center;
+
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: Theme.font-md;
+            font-weight: Theme.weight-semibold;
+            wrap: word-wrap;
+        }
+
+        if root.subtitle != "" : Text {
+            text: root.subtitle;
+            color: Theme.text-secondary;
+            font-size: Theme.font-ui-sm;
+            wrap: word-wrap;
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        ToggleSwitch {
+            checked: root.checked;
+            toggled(val) => { root.toggled(val); }
+        }
+    }
+}
+
+export component DrawerHeader inherits HorizontalLayout {
+    in property <string> title;
+    callback close-requested();
+
+    alignment: space-between;
+    spacing: Theme.space-md;
+
+    Text {
+        horizontal-stretch: 1;
+        text: title;
+        color: Theme.text-primary;
+        font-size: Theme.font-lg;
+        font-weight: Theme.weight-bold;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    SvgIconButton {
+        width: Theme.btn-height-sm;
+        height: Theme.btn-height-sm;
+        icon-size: 15px;
+        icon-commands: RemixIcons.close-line;
+        clicked => { root.close-requested(); }
+    }
+}
+
+export component PopupCard inherits Rectangle {
+    border-radius: Theme.radius-lg;
+    background: Theme.bg-popover;
+    border-width: Theme.border-thin;
+    border-color: Theme.border-hairline;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: Theme.shadow-card;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+    }
+
+    @children
+}
+
+export component SpeedDialTile inherits Rectangle {
+    in property <SpeedDialItemData> item;
+    in property <bool> removable: false;
+    callback open-url(string);
+    callback remove-url(string);
+    callback remove-id(string);
+
+    height: 74px;
+    border-radius: Theme.radius-lg;
+    background: touch.has-hover ? Theme.bg-surface-hover : Theme.bg-card;
+    border-width: Theme.border-thin;
+    border-color: touch.has-hover ? Theme.accent-primary : Theme.border-hairline;
+    animate background { duration: Theme.anim-fast; }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.open-url(item.url); }
+    }
+
+    HorizontalLayout {
+        padding: Theme.space-lg;
+        spacing: Theme.space-lg;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: Theme.radius-md;
+                background: item.accent;
+
+                Text {
+                    text: item.monogram;
+                    color: Theme.text-on-accent;
+                    font-size: Theme.font-title;
+                    font-weight: Theme.weight-bold;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: Theme.space-2xs;
+
+            Text {
+                text: item.title;
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                font-weight: Theme.weight-semibold;
+                overflow: elide;
+            }
+
+            Text {
+                text: item.domain;
+                color: Theme.text-secondary;
+                font-size: Theme.font-sm;
+                overflow: elide;
+            }
+        }
+
+        if removable : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 5px;
+                background: rm-touch.has-hover ? Theme.border-hairline : transparent;
+
+                rm-touch := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.remove-url(item.url);
+                        root.remove-id(item.id);
+                    }
+                }
+
+                Path {
+                    width: Theme.icon-xs;
+                    height: Theme.icon-xs;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: RemixIcons.close-line;
+                    fill: Theme.text-secondary;
+                    stroke: transparent;
+                }
+            }
+        }
+    }
+}
+
+export component ShortcutRowItem inherits Rectangle {
+    in property <SpeedDialItemData> item;
+    callback remove-clicked(string);
+
+    height: 44px;
+    border-radius: Theme.radius-sm;
+    background: Theme.bg-surface;
+    border-width: Theme.border-thin;
+    border-color: Theme.border-hairline;
+
+    HorizontalLayout {
+        padding-left: Theme.space-lg;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 10px;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Theme.btn-height-xs;
+                    height: Theme.btn-height-xs;
+                    border-radius: Theme.radius-sm;
+                    background: item.accent;
+
+                    Text {
+                        text: item.monogram;
+                        color: Theme.text-on-accent;
+                        font-size: Theme.font-sm;
+                        font-weight: Theme.weight-bold;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Text {
+                text: item.title;
+                color: Theme.text-primary;
+                font-size: Theme.font-body;
+                font-weight: Theme.weight-semibold;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: item.url;
+                color: Theme.text-muted;
+                font-size: Theme.font-ui-sm;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            SvgIconButton {
+                width: Theme.btn-height-xs;
+                height: Theme.btn-height-xs;
+                icon-size: Theme.icon-sm;
+                icon-commands: RemixIcons.delete-bin-line;
+                clicked => { root.remove-clicked(item.id); }
+            }
+        }
+    }
+}

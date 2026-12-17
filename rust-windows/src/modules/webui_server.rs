@@ -16,6 +16,7 @@ use crate::registry::{
 };
 
 const HISTORY_HTML_TEMPLATE: &str = include_str!("../../assets/webui/history.html");
+const GLOBAL_WEBUI_CSS: &str = include_str!("../../assets/webui/theme.css");
 
 #[derive(Debug, Clone)]
 pub enum WebUiAction {
@@ -254,6 +255,9 @@ fn handle_connection(
     let (path, query_str) = target.split_once('?').unwrap_or((target, ""));
 
     match (method, path) {
+        ("GET", "/styles/theme.css") => {
+            write_response(&mut stream, "200 OK", "text/css; charset=utf-8", GLOBAL_WEBUI_CSS.as_bytes());
+        }
         ("GET", "/" | "/history") => {
             let rendered = HISTORY_HTML_TEMPLATE
                 .replace("{{BRAND_NAME}}", APP_NAME)
