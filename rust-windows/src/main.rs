@@ -1266,8 +1266,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         initial_settings.block_third_party_cookies,
     );
 
-    // CEF initialization is deferred until right after the window is shown so
-    // cold DLL loading does not block first paint on startup.
+    // Initialize Chromium/CEF BEFORE Slint/winit creates the host window or starts
+    // its Win32 event loop (required with multi_threaded_message_loop = 1 on Windows
+    // to prevent Not Responding hangs and cross-thread initialization crashes).
+    let _ = engine_arc.launch_cef();
 
     slint::BackendSelector::new()
         .backend_name("winit".into())
@@ -5270,17 +5272,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             },
         );
-    }
-
-    {
-        let c = ctx.clone();
-        slint::Timer::single_shot(Duration::from_millis(16), move || {
-            let _ = c.eng.launch_cef();
-            if let Some(ui) = c.ui() {
-                c.sync(&ui, false);
-                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
-            }
-        });
     }
 
     app.run()?;
