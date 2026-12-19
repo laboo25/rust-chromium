@@ -19,13 +19,18 @@ import {
     VectorIcon,
     ToggleSwitch,
     OmniboxInput,
+    SearchPillInput,
     CompactActionButton,
     FilterPillButton,
+    BadgeChip,
     DownloadProgressBar,
     WindowControlButton,
     BrowserTabItem,
     DrawerHeader,
     PopupCard,
+    StatusBanner,
+    SurfaceCard,
+    SettingToggleRow,
     ExtensionRow,
     ToolbarExtensionButton,
     MenuRowButton,
@@ -58,7 +63,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.41";
+    in-out property <string> app-version: "v0.1.0-alpha.54";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -68,6 +73,7 @@ export component AppWindow inherits Window {
     in-out property <bool> find-bar-open: false;
     in-out property <string> find-query: "";
     in-out property <bool> find-match-case: false;
+    in-out property <bool> find-target-split: false;
     in-out property <string> find-match-label: "";
     in-out property <[TabItemData]> tabs: [];
     in-out property <[TabItemData]> manager-tabs: [];
@@ -117,6 +123,12 @@ export component AppWindow inherits Window {
     in-out property <bool> can-go-back: false;
     in-out property <bool> can-go-forward: false;
     in-out property <bool> is-page-loading: false;
+    in-out property <float> page-load-progress: 0.0;
+    in-out property <string> link-hover-url: "";
+    in-out property <bool> link-hover-in-split: false;
+    in-out property <string> html-tooltip-text: "";
+    in-out property <float> html-tooltip-x: 0.0;
+    in-out property <float> html-tooltip-y: 0.0;
     in-out property <bool> is-secure-https: false;
     in-out property <bool> url-copied: false;
     in-out property <bool> is-bookmarked: false;
@@ -127,6 +139,9 @@ export component AppWindow inherits Window {
     in-out property <string> cef-error-message: "";
     in-out property <bool> split-tabs-enabled: false;
     in-out property <string> split-url: "";
+    in-out property <bool> split-can-go-back: false;
+    in-out property <bool> split-can-go-forward: false;
+    in-out property <bool> split-is-loading: false;
     out property <bool> url-bar-focused: address-bar.has-focus;
 
     // Persisted Settings & Page Search/Filter State
@@ -148,6 +163,8 @@ export component AppWindow inherits Window {
     in-out property <bool> clear-opt-history: true;
     in-out property <bool> clear-opt-closed-tabs: true;
     in-out property <bool> clear-opt-downloads: false;
+    in-out property <bool> clear-opt-cookies: false;
+    in-out property <bool> clear-opt-cache: true;
     in-out property <string> bookmarks-search-query: "";
     in-out property <string> ext-status-banner: "";
     in-out property <bool> store-installing: false;
@@ -163,8 +180,37 @@ export component AppWindow inherits Window {
     private property <string> customize-shortcut-title: "";
     private property <string> customize-shortcut-url: "";
 
-    // Active relative popup: "", "omnibox", "history", "clear-history", "extensions", "ext-popup", "ext-installed", "downloads", "customize", "users", "menu", "tab-menu", "tab-group-menu", "tab-manager", "url-menu", "page-menu"
+    // Active relative popup: "", "omnibox", "history", "clear-history", "extensions", "ext-popup", "ext-installed", "downloads", "customize", "users", "menu", "tab-menu", "tab-group-menu", "tab-manager", "url-menu", "page-menu", "cert-warning", "js-dialog", "site-permission"
     in-out property <string> active-panel: "";
+    in-out property <string> ssl-warning-prompt-id: "";
+    in-out property <string> ssl-warning-host: "";
+    in-out property <string> ssl-warning-url: "";
+    in-out property <string> ssl-warning-error: "";
+    in-out property <string> js-dialog-id: "";
+    in-out property <string> js-dialog-kind: "alert";
+    in-out property <string> js-dialog-title: "";
+    in-out property <string> js-dialog-origin: "";
+    in-out property <string> js-dialog-message: "";
+    in-out property <string> js-dialog-input: "";
+    in-out property <bool> js-dialog-can-suppress: false;
+    in-out property <bool> js-dialog-suppress-checked: false;
+    in-out property <string> perm-prompt-id: "";
+    in-out property <string> perm-prompt-origin: "";
+    in-out property <string> perm-prompt-summary: "";
+    in-out property <string> perm-prompt-detail: "";
+    in-out property <string> perm-prompt-category: "permission";
+    in-out property <bool> perm-prompt-is-incognito: false;
+    in-out property <bool> perm-prompt-remember: true;
+    in-out property <int> site-permissions-count: 0;
+    in-out property <string> ext-proto-prompt-id: "";
+    in-out property <string> ext-proto-scheme: "";
+    in-out property <string> ext-proto-app-label: "";
+    in-out property <string> ext-proto-origin: "";
+    in-out property <string> ext-proto-url: "";
+    in-out property <bool> ext-proto-is-incognito: false;
+    in-out property <bool> ext-proto-can-remember: false;
+    in-out property <bool> ext-proto-remember: false;
+    in-out property <int> external-protocols-count: 0;
     in-out property <string> context-tab-id: "";
     in-out property <string> context-tab-title: "";
     in-out property <bool> context-tab-pinned: false;
@@ -206,6 +252,17 @@ export component AppWindow inherits Window {
     out property <float> ext-popup-view-y: root.has-ext-popup-view ? (popup-card.y / 1px + 44.0) : 0.0;
     out property <float> ext-popup-view-w: root.has-ext-popup-view ? (popup-card.width / 1px - 2.0) : 0.0;
     out property <float> ext-popup-view-h: root.has-ext-popup-view ? (popup-card.height / 1px - 45.0) : 0.0;
+    out property <bool> has-visible-status: root.link-hover-url != "" && (!root.is-internal-page || root.split-tabs-enabled);
+    out property <float> status-rect-x: root.has-visible-status ? link-preview-bar.x / 1px : 0.0;
+    out property <float> status-rect-y: root.has-visible-status ? link-preview-bar.y / 1px : 0.0;
+    out property <float> status-rect-w: root.has-visible-status ? link-preview-bar.width / 1px : 0.0;
+    out property <float> status-rect-h: root.has-visible-status ? link-preview-bar.height / 1px : 0.0;
+    out property <bool> has-visible-tooltip: root.html-tooltip-text != "" && !root.has-visible-popup && (!root.is-internal-page || root.split-tabs-enabled);
+    out property <bool> active-tab-uses-cef: !root.is-internal-page || (root.active-page-url == Theme.url-history && root.cef-runtime-ready);
+    out property <float> tooltip-rect-x: root.has-visible-tooltip ? html-tooltip-bubble.x / 1px : 0.0;
+    out property <float> tooltip-rect-y: root.has-visible-tooltip ? html-tooltip-bubble.y / 1px : 0.0;
+    out property <float> tooltip-rect-w: root.has-visible-tooltip ? html-tooltip-bubble.width / 1px : 0.0;
+    out property <float> tooltip-rect-h: root.has-visible-tooltip ? html-tooltip-bubble.height / 1px : 0.0;
 
     callback navigate-requested(string);
     callback open-url-new-tab-requested(string);
@@ -237,6 +294,7 @@ export component AppWindow inherits Window {
     callback find-next-requested();
     callback find-prev-requested();
     callback toggle-find-match-case-requested();
+    callback toggle-find-target-requested();
     callback close-find-bar-requested();
     callback zoom-in-requested();
     callback zoom-out-requested();
@@ -285,6 +343,7 @@ export component AppWindow inherits Window {
     callback url-menu-paste-requested();
     callback url-menu-paste-and-go-requested();
     callback page-menu-edit-cmd-requested(string);
+    callback inspect-element-requested();
 
     callback toggle-bookmark-requested();
     callback add-bookmark-manual-requested(string, string);
@@ -295,7 +354,7 @@ export component AppWindow inherits Window {
     callback clear-history-requested();
     callback clear-history-range-requested(string);
     callback clear-filtered-history-requested();
-    callback clear-browsing-data-custom-requested(string, bool, bool, bool);
+    callback clear-browsing-data-custom-requested(string, bool, bool, bool, bool, bool);
     callback bookmarks-search-edited(string);
 
     callback toggle-extension-requested(string, bool);
@@ -353,9 +412,21 @@ export component AppWindow inherits Window {
     callback toggle-ask-where-to-save-requested(bool);
     callback toggle-split-tabs-requested();
     callback split-navigate-requested(string);
+    callback split-go-back-requested();
+    callback split-go-forward-requested();
+    callback split-reload-requested();
+    callback split-stop-load-requested();
     callback open-split-in-main-requested();
     callback select-profile-requested(string);
     callback panel-changed(string);
+    callback allow-cert-error-requested(string);
+    callback cancel-cert-error-requested(string);
+    callback accept-js-dialog-requested(string, string, bool);
+    callback cancel-js-dialog-requested(string, bool);
+    callback respond-site-permission-requested(string, string, bool);
+    callback reset-site-permissions-requested();
+    callback respond-external-protocol-requested(string, bool, bool);
+    callback reset-external-protocols-requested();
 
     callback start-window-drag();
     callback start-window-resize(string);
@@ -366,6 +437,22 @@ export component AppWindow inherits Window {
     callback focus-parent-window-requested();
 
     function toggle-panel(name: string) {
+        if (root.active-panel == "cert-warning" && name != "cert-warning" && root.ssl-warning-prompt-id != "") {
+            root.cancel-cert-error-requested(root.ssl-warning-prompt-id);
+            return;
+        }
+        if (root.active-panel == "js-dialog" && name != "js-dialog" && root.js-dialog-id != "") {
+            root.cancel-js-dialog-requested(root.js-dialog-id, root.js-dialog-suppress-checked);
+            return;
+        }
+        if (root.active-panel == "site-permission" && name != "site-permission" && root.perm-prompt-id != "") {
+            root.respond-site-permission-requested(root.perm-prompt-id, "dismiss", false);
+            return;
+        }
+        if (root.active-panel == "external-protocol" && name != "external-protocol" && root.ext-proto-prompt-id != "") {
+            root.respond-external-protocol-requested(root.ext-proto-prompt-id, false, false);
+            return;
+        }
         if (root.active-panel == name) {
             root.active-panel = "";
         } else {
@@ -561,7 +648,9 @@ export component AppWindow inherits Window {
 
                 // 1. TOP BAR: App Icon + Scrollable Rounded Tab Island + Draggable Space + Window Control Bar
             Rectangle {
-                height: Theme.top-bar-height;
+                visible: !root.is-fullscreen;
+                height: root.is-fullscreen ? 0px : Theme.top-bar-height;
+                clip: true;
                 background: Theme.bg-chrome;
 
                 HorizontalLayout {
@@ -779,9 +868,11 @@ export component AppWindow inherits Window {
 
             // 2. IMMEDIATE BELOW BAR: Compact Navigation + Rounded URL Bar + Options Capsule + User + 3-Dot
             Rectangle {
-                height: Theme.nav-bar-height;
+                visible: !root.is-fullscreen;
+                height: root.is-fullscreen ? 0px : Theme.nav-bar-height;
+                clip: true;
                 background: Theme.bg-surface;
-                border-width: 1px;
+                border-width: root.is-fullscreen ? 0px : 1px;
                 border-color: Theme.border-hairline;
 
                 HorizontalLayout {
@@ -1048,7 +1139,7 @@ export component AppWindow inherits Window {
                             }
 
                             // Non-100% Zoom Reset Pill
-                            if root.zoom-percent != 100 && !root.is-internal-page : VerticalLayout {
+                            if root.zoom-percent != 100 && root.active-tab-uses-cef : VerticalLayout {
                                 alignment: center;
                                 CompactActionButton {
                                     height: 22px;
@@ -1212,31 +1303,32 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Bottom 2px page load progress bar along Nav Bar edge
+                // Bottom 2px real page load progress bar along Nav Bar edge (Step 6)
                 if root.is-page-loading : Rectangle {
                     x: 0px;
                     y: parent.height - 2px;
                     width: parent.width;
                     height: 2px;
-                    background: Theme.accent-subtle;
+                    background: root.active-tab-incognito ? Theme.incognito-subtle : Theme.accent-subtle;
 
                     Rectangle {
                         x: 0px;
                         y: 0px;
-                        width: parent.width * 0.42;
+                        width: parent.width * clamp(root.page-load-progress, 0.05, 1.0);
                         height: 2px;
-                        background: Theme.accent-primary;
+                        background: root.active-tab-incognito ? Theme.incognito-accent : Theme.accent-primary;
+                        animate width { duration: Theme.anim-fast; easing: ease-out; }
                     }
                 }
             }
 
             // 2b. DOCKED FIND IN PAGE BAR (38px height, cleanly shifts Chromium viewport down)
             Rectangle {
-                visible: root.find-bar-open;
-                height: root.find-bar-open ? 38px : 0px;
+                visible: root.find-bar-open && !root.is-fullscreen;
+                height: (root.find-bar-open && !root.is-fullscreen) ? 38px : 0px;
                 clip: true;
                 background: Theme.bg-surface;
-                border-width: root.find-bar-open ? 1px : 0px;
+                border-width: (root.find-bar-open && !root.is-fullscreen) ? 1px : 0px;
                 border-color: Theme.border-hairline;
 
                 HorizontalLayout {
@@ -1283,16 +1375,28 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 height: 26px;
                                 text <=> root.find-query;
-                                placeholder: "Search text on page... (Enter = Next)";
+                                placeholder: "Search text on page... (Enter / Shift+Enter)";
                                 font-size: Theme.font-ui;
                                 focused => { root.focus-parent-window-requested(); }
                                 edited(q) => { root.find-query-edited(q); }
                                 submitted(_q) => { root.find-next-requested(); }
+                                shift-submitted => { root.find-prev-requested(); }
                                 escaped => {
                                     root.close-find-bar-requested();
                                     root-scope.focus();
                                 }
                             }
+                        }
+                    }
+
+                    if root.split-tabs-enabled && root.split-url != "" && root.split-url != Theme.url-start : VerticalLayout {
+                        alignment: center;
+                        CompactActionButton {
+                            min-width: 48px;
+                            height: 26px;
+                            label: root.find-target-split ? "Split" : "Main";
+                            active: root.find-target-split;
+                            clicked => { root.toggle-find-target-requested(); }
                         }
                     }
 
@@ -1438,6 +1542,8 @@ export component AppWindow inherits Window {
                         settings-status-banner: root.settings-status-banner;
                         download-dir: root.download-dir;
                         ask-where-to-save: root.ask-where-to-save;
+                        site-permissions-count: root.site-permissions-count;
+                        external-protocols-count: root.external-protocols-count;
                         history-search-query <=> root.history-search-query;
                         history-filter: root.history-filter;
                         history-status-banner: root.history-status-banner;
@@ -1468,6 +1574,8 @@ export component AppWindow inherits Window {
                         toggle-restore-tabs(val) => { root.toggle-restore-tabs-requested(val); }
                         clear-browsing-data => { root.clear-browsing-data-requested(); }
                         open-clear-browsing-dialog => { root.toggle-panel("clear-history"); }
+                        reset-site-permissions => { root.reset-site-permissions-requested(); }
+                        reset-external-protocols => { root.reset-external-protocols-requested(); }
                         history-search-edited(q) => { root.history-search-edited(q); }
                         history-filter-changed(f) => { root.history-filter-changed(f); }
                         remove-history-item(id) => { root.remove-history-item-requested(id); }
@@ -1567,7 +1675,43 @@ export component AppWindow inherits Window {
                                 padding-right: 8px;
                                 padding-top: 5px;
                                 padding-bottom: 5px;
-                                spacing: 6px;
+                                spacing: 4px;
+
+                                SvgIconButton {
+                                    width: 26px;
+                                    height: 26px;
+                                    corner-radius: 13px;
+                                    icon-size: 15px;
+                                    icon-commands: RemixIcons.arrow-left-s-line;
+                                    enabled: root.split-can-go-back;
+                                    clicked => { root.split-go-back-requested(); }
+                                }
+
+                                SvgIconButton {
+                                    width: 26px;
+                                    height: 26px;
+                                    corner-radius: 13px;
+                                    icon-size: 15px;
+                                    icon-commands: RemixIcons.arrow-right-s-line;
+                                    enabled: root.split-can-go-forward;
+                                    clicked => { root.split-go-forward-requested(); }
+                                }
+
+                                SvgIconButton {
+                                    width: 26px;
+                                    height: 26px;
+                                    corner-radius: 13px;
+                                    icon-size: 14px;
+                                    icon-commands: root.split-is-loading ? RemixIcons.close-line : RemixIcons.refresh-line;
+                                    enabled: root.split-url != "" && root.split-url != Theme.url-start;
+                                    clicked => {
+                                        if (root.split-is-loading) {
+                                            root.split-stop-load-requested();
+                                        } else {
+                                            root.split-reload-requested();
+                                        }
+                                    }
+                                }
 
                                 Text {
                                     text: "SPLIT";
@@ -1697,6 +1841,90 @@ export component AppWindow inherits Window {
             }
         }
 
+        // Bottom-left Link Hover Preview bar (Step 6)
+        link-preview-bar := Rectangle {
+            visible: root.has-visible-status;
+            x: root.link-hover-in-split && root.split-tabs-enabled
+                ? ((root.width - root.window-border-size * 2) / 2 + root.window-border-size + 10px)
+                : (root.window-border-size + 8px);
+            y: root.height - root.window-border-size - self.height - 6px;
+            height: 24px;
+            width: root.has-visible-status
+                ? min(
+                    root.split-tabs-enabled ? max(180px, (root.width / 2) - 48px) : min(540px, root.width - 48px),
+                    max(120px, link-preview-label.preferred-width + 20px)
+                  )
+                : 0px;
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-popover;
+            border-width: 1px;
+            border-color: Theme.border-hairline;
+            drop-shadow-color: Theme.shadow-popup;
+            drop-shadow-blur: 10px;
+            drop-shadow-offset-y: 2px;
+            clip: true;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+
+                link-preview-label := Text {
+                    text: root.link-hover-url;
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-xs;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // Theme-matched HTML element tooltip bubble from CefDisplayHandler::on_tooltip (Step 6)
+        html-tooltip-bubble := Rectangle {
+            visible: root.has-visible-tooltip;
+            width: root.has-visible-tooltip
+                ? min(360px, max(48px, html-tooltip-label.preferred-width + 18px))
+                : 0px;
+            height: root.has-visible-tooltip
+                ? min(140px, max(24px, html-tooltip-label.preferred-height + 12px))
+                : 0px;
+            x: max(
+                root.window-border-size + 6px,
+                min(
+                    root.width - self.width - root.window-border-size - 6px,
+                    root.html-tooltip-x * 1px + 12px
+                )
+            );
+            y: (root.html-tooltip-y * 1px + 20px + self.height > root.height - root.window-border-size - 34px)
+                ? max(
+                    (root.is-fullscreen ? 0px : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px))) + 6px,
+                    root.html-tooltip-y * 1px - self.height - 10px
+                  )
+                : (root.html-tooltip-y * 1px + 20px);
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-popover;
+            border-width: 1px;
+            border-color: Theme.border-hairline;
+            drop-shadow-color: Theme.shadow-popup;
+            drop-shadow-blur: 10px;
+            drop-shadow-offset-y: 2px;
+            clip: true;
+
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+
+                html-tooltip-label := Text {
+                    text: root.html-tooltip-text;
+                    color: Theme.text-primary;
+                    font-size: Theme.font-ui-sm;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+            }
+        }
+
         // Bottom-right corner resize grip (accessible even when webpages are active)
         if !root.is-maximized && !root.is-fullscreen : Rectangle {
             x: parent.width - 10px;
@@ -1729,9 +1957,11 @@ export component AppWindow inherits Window {
         // Click-outside scrim closes any open relative popup
         if root.has-visible-popup : TouchArea {
             x: 0px;
-            y: (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager")
-                ? Theme.top-bar-height
-                : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px));
+            y: root.is-fullscreen ? 0px : (
+                (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager")
+                    ? Theme.top-bar-height
+                    : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px))
+            );
             width: 100%;
             height: parent.height - self.y;
             clicked => { root.toggle-panel(""); }
@@ -1751,36 +1981,45 @@ export component AppWindow inherits Window {
                    root.active-panel == "history" ? 368px :
                    root.active-panel == "clear-history" ? 368px :
                    root.active-panel == "customize" ? 372px :
+                   root.active-panel == "cert-warning" ? 430px :
+                   root.active-panel == "js-dialog" ? 420px :
+                   root.active-panel == "site-permission" ? 420px :
+                   root.active-panel == "external-protocol" ? 430px :
                    root.active-panel == "menu" ? 330px :
                                                    320px;
             height: min(
                 max(160px, root.height - 96px),
                 root.active-panel == "ext-popup" && root.active-ext-popup-has-html ? 430px : popup-body.preferred-height
             );
-            y: (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager") ? (Theme.top-bar-height + 4px) :
-               root.active-panel == "url-menu"  ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
-               root.active-panel == "omnibox"   ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
-               root.active-panel == "page-menu" ? max(Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 4px, min(root.height - self.height - 8px, root.ctx-page-y * 1px)) :
-                                                  (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 6px);
+            y: root.active-panel == "page-menu"
+                ? max((root.is-fullscreen ? 0px : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px))) + 4px, min(root.height - self.height - 8px, root.ctx-page-y * 1px))
+                : (root.is-fullscreen
+                    ? 12px
+                    : ((root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager") ? (Theme.top-bar-height + 4px) :
+                       root.active-panel == "url-menu"  ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
+                       root.active-panel == "omnibox"   ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
+                                                          (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 6px)));
             x: root.active-panel == "tab-menu"
                 ? max(8px, min(root.width - 268px - 8px, root.context-tab-anchor-x - 16px))
                 : (root.active-panel == "tab-group-menu"
                     ? max(8px, min(root.width - 290px - 8px, root.group-menu-anchor-x - 16px))
                     : (root.active-panel == "tab-manager"
                         ? max(8px, min(root.width - 390px - 8px, root.width - 520px))
-                        : (root.active-panel == "url-menu"
-                            ? max(8px, min(root.width - 268px - 8px, root.url-menu-anchor-x - 16px))
-                            : (root.active-panel == "page-menu"
-                                ? max(8px, min(root.width - 268px - 8px, root.ctx-page-x * 1px))
-                                : (root.active-panel == "omnibox"
-                                    ? 132px
-                                    : max(12px, min(root.width - self.width - 8px,
-                                        (root.active-panel == "extensions" || root.active-panel == "ext-popup" || root.active-panel == "ext-installed") ? root.width - self.width - 160px :
-                                        root.active-panel == "downloads"  ? root.width - self.width - 132px :
-                                        (root.active-panel == "history" || root.active-panel == "clear-history") ? root.width - self.width - 104px :
-                                        root.active-panel == "customize"  ? root.width - self.width - 76px :
-                                        root.active-panel == "users"      ? root.width - self.width - 40px :
-                                                                            root.width - self.width - 8px)))))));
+                        : ((root.active-panel == "cert-warning" || root.active-panel == "js-dialog" || root.active-panel == "site-permission" || root.active-panel == "external-protocol")
+                            ? max(8px, (root.width - self.width) / 2)
+                            : (root.active-panel == "url-menu"
+                                ? max(8px, min(root.width - 268px - 8px, root.url-menu-anchor-x - 16px))
+                                : (root.active-panel == "page-menu"
+                                    ? max(8px, min(root.width - 268px - 8px, root.ctx-page-x * 1px))
+                                    : (root.active-panel == "omnibox"
+                                        ? 132px
+                                        : max(12px, min(root.width - self.width - 8px,
+                                            (root.active-panel == "extensions" || root.active-panel == "ext-popup" || root.active-panel == "ext-installed") ? root.width - self.width - 160px :
+                                            root.active-panel == "downloads"  ? root.width - self.width - 132px :
+                                            (root.active-panel == "history" || root.active-panel == "clear-history") ? root.width - self.width - 104px :
+                                            root.active-panel == "customize"  ? root.width - self.width - 76px :
+                                            root.active-panel == "users"      ? root.width - self.width - 40px :
+                                                                                root.width - self.width - 8px))))))));
 
             popup-body := VerticalLayout {
                 padding: root.active-panel == "ext-popup" ? 0px :
@@ -2837,6 +3076,16 @@ export component AppWindow inherits Window {
                             root.toggle-panel("");
                         }
                     }
+                    MenuDivider {}
+                    MenuRowButton {
+                        compact: true;
+                        title: "Inspect Element";
+                        shortcut: "F12";
+                        clicked => {
+                            root.inspect-element-requested();
+                            root.toggle-panel("");
+                        }
+                    }
                 }
 
                 // CHROME-STYLE EXTENSIONS POPOVER
@@ -3586,6 +3835,50 @@ export component AppWindow inherits Window {
                         }
                     }
 
+                    HorizontalLayout {
+                        alignment: space-between;
+                        VerticalLayout {
+                            spacing: 1px;
+                            Text {
+                                text: "Cookies & Site Data";
+                                color: Theme.text-primary;
+                                font-size: Theme.font-body;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Signs you out of most websites (all time)";
+                                color: Theme.text-muted;
+                                font-size: Theme.font-sm;
+                            }
+                        }
+                        ToggleSwitch {
+                            checked: root.clear-opt-cookies;
+                            toggled(v) => { root.clear-opt-cookies = v; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        VerticalLayout {
+                            spacing: 1px;
+                            Text {
+                                text: "Cache & Site Storage";
+                                color: Theme.text-primary;
+                                font-size: Theme.font-body;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Clears HTTP cache, localStorage & IndexedDB";
+                                color: Theme.text-muted;
+                                font-size: Theme.font-sm;
+                            }
+                        }
+                        ToggleSwitch {
+                            checked: root.clear-opt-cache;
+                            toggled(v) => { root.clear-opt-cache = v; }
+                        }
+                    }
+
                     MenuDivider {}
 
                     HorizontalLayout {
@@ -3606,7 +3899,9 @@ export component AppWindow inherits Window {
                                     root.clear-history-range,
                                     root.clear-opt-history,
                                     root.clear-opt-closed-tabs,
-                                    root.clear-opt-downloads
+                                    root.clear-opt-downloads,
+                                    root.clear-opt-cookies,
+                                    root.clear-opt-cache
                                 );
                                 root.toggle-panel("");
                             }
@@ -4122,7 +4417,7 @@ export component AppWindow inherits Window {
                                             corner-radius: 6px;
                                             icon-size: 14px;
                                             icon-commands: RemixIcons.zoom-out-line;
-                                            enabled: !root.is-internal-page;
+                                            enabled: root.active-tab-uses-cef && root.zoom-percent > 25;
                                             clicked => { root.zoom-out-requested(); }
                                         }
                                     }
@@ -4133,6 +4428,7 @@ export component AppWindow inherits Window {
                                             min-width: 46px;
                                             height: 24px;
                                             label: root.zoom-percent + "%";
+                                            primary: root.active-tab-uses-cef && root.zoom-percent != 100;
                                             clicked => { root.zoom-reset-requested(); }
                                         }
                                     }
@@ -4145,7 +4441,7 @@ export component AppWindow inherits Window {
                                             corner-radius: 6px;
                                             icon-size: 14px;
                                             icon-commands: RemixIcons.zoom-in-line;
-                                            enabled: !root.is-internal-page;
+                                            enabled: root.active-tab-uses-cef && root.zoom-percent < 500;
                                             clicked => { root.zoom-in-requested(); }
                                         }
                                     }
@@ -4430,6 +4726,394 @@ export component AppWindow inherits Window {
                                     root.toggle-panel("");
                                     root.exit-browser-requested();
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // HTTPS CERTIFICATE SECURITY WARNING PROMPT
+                if root.active-panel == "cert-warning" : VerticalLayout {
+                    spacing: Theme.space-md;
+
+                    DrawerHeader {
+                        title: "Your connection is not private";
+                        close-requested => { root.cancel-cert-error-requested(root.ssl-warning-prompt-id); }
+                    }
+
+                    StatusBanner {
+                        icon-commands: RemixIcons.error-warning-line;
+                        message: root.ssl-warning-error != ""
+                            ? root.ssl-warning-error
+                            : "The site's TLS/SSL security certificate could not be verified.";
+                    }
+
+                    SurfaceCard {
+                        card-radius: Theme.radius-md;
+                        card-bg: Theme.bg-surface;
+                        card-border: Theme.border-hairline;
+
+                        VerticalLayout {
+                            padding: Theme.space-lg;
+                            spacing: Theme.space-xs;
+
+                            if root.ssl-warning-host != "" : Text {
+                                text: root.ssl-warning-host;
+                                color: Theme.text-primary;
+                                font-size: Theme.font-md;
+                                font-weight: Theme.weight-bold;
+                                overflow: elide;
+                            }
+
+                            if root.ssl-warning-url != "" : Text {
+                                text: root.ssl-warning-url;
+                                color: Theme.text-secondary;
+                                font-size: Theme.font-sm;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "Attackers might try to steal passwords, messages, or card details from this site. Kestrel recommends returning to safety unless you trust this network or self-signed server.";
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-ui;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-md;
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: "Back to Safety";
+                            primary: true;
+                            clicked => { root.cancel-cert-error-requested(root.ssl-warning-prompt-id); }
+                        }
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: "Proceed (Unsafe)";
+                            danger: true;
+                            clicked => { root.allow-cert-error-requested(root.ssl-warning-prompt-id); }
+                        }
+                    }
+                }
+
+                // JAVASCRIPT DIALOG PROMPT (alert / confirm / prompt / beforeunload)
+                if root.active-panel == "js-dialog" : VerticalLayout {
+                    spacing: Theme.space-md;
+
+                    DrawerHeader {
+                        title: root.js-dialog-title != "" ? root.js-dialog-title : "This page says";
+                        close-requested => {
+                            root.cancel-js-dialog-requested(root.js-dialog-id, root.js-dialog-suppress-checked);
+                        }
+                    }
+
+                    if root.js-dialog-origin != "" : Text {
+                        text: root.js-dialog-origin;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-sm;
+                        overflow: elide;
+                    }
+
+                    SurfaceCard {
+                        card-radius: Theme.radius-md;
+                        card-bg: Theme.bg-surface;
+                        card-border: Theme.border-hairline;
+
+                        ScrollView {
+                            height: min(180px, max(44px, js-msg-wrap.preferred-height));
+
+                            js-msg-wrap := VerticalLayout {
+                                padding: Theme.space-lg;
+                                alignment: start;
+
+                                Text {
+                                    text: root.js-dialog-message;
+                                    color: Theme.text-primary;
+                                    font-size: Theme.font-ui;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.js-dialog-kind == "prompt" : SearchPillInput {
+                        text <=> root.js-dialog-input;
+                        placeholder: "Enter value...";
+                        pill-radius: Theme.radius-sm;
+                        font-size: Theme.font-ui;
+                        submitted(val) => {
+                            root.accept-js-dialog-requested(root.js-dialog-id, val, root.js-dialog-suppress-checked);
+                        }
+                        escaped => {
+                            root.cancel-js-dialog-requested(root.js-dialog-id, root.js-dialog-suppress-checked);
+                        }
+                    }
+
+                    if root.js-dialog-can-suppress : SettingToggleRow {
+                        title: "Prevent this page from creating additional dialogs";
+                        checked: root.js-dialog-suppress-checked;
+                        toggled(val) => { root.js-dialog-suppress-checked = val; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-md;
+
+                        if root.js-dialog-kind != "alert" : CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: root.js-dialog-kind == "beforeunload" ? "Stay" : "Cancel";
+                            clicked => {
+                                root.cancel-js-dialog-requested(root.js-dialog-id, root.js-dialog-suppress-checked);
+                            }
+                        }
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: root.js-dialog-kind == "beforeunload"
+                                ? (root.js-dialog-title == "Reload site?" ? "Reload" : "Leave")
+                                : "OK";
+                            primary: root.js-dialog-kind != "beforeunload";
+                            danger: root.js-dialog-kind == "beforeunload";
+                            clicked => {
+                                root.accept-js-dialog-requested(root.js-dialog-id, root.js-dialog-input, root.js-dialog-suppress-checked);
+                            }
+                        }
+                    }
+                }
+
+                // SITE PERMISSIONS PROMPT (Camera, Mic, Screen Share, Location, Notifications, Clipboard)
+                if root.active-panel == "site-permission" : VerticalLayout {
+                    spacing: Theme.space-md;
+
+                    DrawerHeader {
+                        title: root.perm-prompt-origin != "" ? root.perm-prompt-origin : "Site Permission";
+                        close-requested => {
+                            root.respond-site-permission-requested(root.perm-prompt-id, "dismiss", false);
+                        }
+                    }
+
+                    SurfaceCard {
+                        card-radius: Theme.radius-md;
+                        card-bg: Theme.bg-surface;
+                        card-border: Theme.border-hairline;
+
+                        HorizontalLayout {
+                            padding: Theme.space-lg;
+                            spacing: Theme.space-md;
+                            alignment: start;
+
+                            Rectangle {
+                                width: 34px;
+                                height: 34px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.accent-subtle;
+
+                                VectorIcon {
+                                    width: 34px;
+                                    height: 34px;
+                                    icon-size: Theme.icon-md;
+                                    icon-commands: root.perm-prompt-category == "media"
+                                        ? RemixIcons.volume-up-line
+                                        : (root.perm-prompt-category == "screen"
+                                            ? RemixIcons.window-line
+                                            : (root.perm-prompt-category == "location"
+                                                ? RemixIcons.global-line
+                                                : (root.perm-prompt-category == "notifications"
+                                                    ? RemixIcons.error-warning-line
+                                                    : (root.perm-prompt-category == "clipboard"
+                                                        ? RemixIcons.file-copy-line
+                                                        : (root.perm-prompt-category == "downloads"
+                                                            ? RemixIcons.download-2-line
+                                                            : RemixIcons.shield-check-line)))));
+                                    icon-color: Theme.accent-primary;
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: Theme.space-2xs;
+                                alignment: center;
+
+                                HorizontalLayout {
+                                    spacing: Theme.space-sm;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.perm-prompt-summary;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-md;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if root.perm-prompt-is-incognito : BadgeChip {
+                                        label: "Incognito";
+                                        incognito: true;
+                                    }
+                                }
+
+                                Text {
+                                    text: root.perm-prompt-detail;
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.font-body;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    if !root.perm-prompt-is-incognito : SettingToggleRow {
+                        title: "Remember this decision for this site";
+                        checked: root.perm-prompt-remember;
+                        toggled(val) => { root.perm-prompt-remember = val; }
+                    }
+
+                    if root.perm-prompt-is-incognito : StatusBanner {
+                        message: "Private session: your decision will not be saved to disk.";
+                        icon-commands: RemixIcons.spy-line;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-md;
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: "Block";
+                            danger: true;
+                            clicked => {
+                                root.respond-site-permission-requested(root.perm-prompt-id, "block", root.perm-prompt-remember);
+                            }
+                        }
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: "Allow";
+                            primary: true;
+                            clicked => {
+                                root.respond-site-permission-requested(root.perm-prompt-id, "allow", root.perm-prompt-remember);
+                            }
+                        }
+                    }
+                }
+
+                // EXTERNAL PROTOCOL LAUNCH PROMPT (mailto:, tel:, magnet:, vscode://, etc.)
+                if root.active-panel == "external-protocol" : VerticalLayout {
+                    spacing: Theme.space-md;
+
+                    DrawerHeader {
+                        title: "Open " + (root.ext-proto-app-label != "" ? root.ext-proto-app-label : "External App") + "?";
+                        close-requested => {
+                            root.respond-external-protocol-requested(root.ext-proto-prompt-id, false, false);
+                        }
+                    }
+
+                    SurfaceCard {
+                        card-radius: Theme.radius-md;
+                        card-bg: Theme.bg-surface;
+                        card-border: Theme.border-hairline;
+
+                        VerticalLayout {
+                            padding: Theme.space-lg;
+                            spacing: Theme.space-sm;
+
+                            HorizontalLayout {
+                                spacing: Theme.space-md;
+                                alignment: start;
+
+                                Rectangle {
+                                    width: 34px;
+                                    height: 34px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.accent-subtle;
+
+                                    VectorIcon {
+                                        width: 34px;
+                                        height: 34px;
+                                        icon-size: Theme.icon-md;
+                                        icon-commands: RemixIcons.external-link-line;
+                                        icon-color: Theme.accent-primary;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: Theme.space-2xs;
+                                    alignment: center;
+
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: (root.ext-proto-origin != "" ? root.ext-proto-origin : "This page") + " wants to open an external application.";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.font-md;
+                                            font-weight: 700;
+                                            wrap: word-wrap;
+                                        }
+
+                                        if root.ext-proto-is-incognito : BadgeChip {
+                                            label: "Incognito";
+                                            incognito: true;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: "Protocol scheme: " + root.ext-proto-scheme + ":";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-sm;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            ScrollView {
+                                height: min(76px, max(24px, ext-proto-url-wrap.preferred-height));
+
+                                ext-proto-url-wrap := VerticalLayout {
+                                    alignment: start;
+
+                                    Text {
+                                        text: root.ext-proto-url;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-sm;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.ext-proto-can-remember : SettingToggleRow {
+                        title: "Always allow " + root.ext-proto-origin + " to open " + root.ext-proto-scheme + ": links";
+                        checked: root.ext-proto-remember;
+                        toggled(val) => { root.ext-proto-remember = val; }
+                    }
+
+                    if root.ext-proto-is-incognito : StatusBanner {
+                        message: "Private session: external app permissions will not be saved to disk.";
+                        icon-commands: RemixIcons.spy-line;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-md;
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: "Cancel";
+                            clicked => {
+                                root.respond-external-protocol-requested(root.ext-proto-prompt-id, false, false);
+                            }
+                        }
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: "Open " + (root.ext-proto-app-label != "" ? root.ext-proto-app-label : "App");
+                            primary: true;
+                            clicked => {
+                                root.respond-external-protocol-requested(root.ext-proto-prompt-id, true, root.ext-proto-remember);
                             }
                         }
                     }

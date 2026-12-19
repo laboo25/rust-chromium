@@ -50,6 +50,10 @@ pub struct TabSessionSnapshot {
     pub closed_tabs: Vec<ClosedTabEntry>,
 }
 
+fn default_zoom_percent() -> i32 {
+    100
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserTab {
     pub id: String,
@@ -57,6 +61,8 @@ pub struct BrowserTab {
     pub url: String,
     pub favicon_url: Option<String>,
     pub is_loading: bool,
+    #[serde(default)]
+    pub loading_progress: f32,
     pub is_pinned: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -70,6 +76,12 @@ pub struct BrowserTab {
     pub is_incognito: bool,
     #[serde(default)]
     pub is_muted: bool,
+    #[serde(default = "default_zoom_percent")]
+    pub zoom_percent: i32,
+    #[serde(skip)]
+    pub cef_history_anchor: Option<usize>,
+    #[serde(skip)]
+    pub cef_history_len: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -176,6 +188,7 @@ impl TabManagerModule {
             url: "kestrel://start".to_string(),
             favicon_url: None,
             is_loading: false,
+            loading_progress: 0.0,
             is_pinned: false,
             can_go_back: false,
             can_go_forward: false,
@@ -185,6 +198,9 @@ impl TabManagerModule {
             group_id: None,
             is_incognito: false,
             is_muted: false,
+            zoom_percent: 100,
+            cef_history_anchor: None,
+            cef_history_len: 0,
         };
         Self {
             tabs: RwLock::new(vec![initial_tab]),
@@ -282,8 +298,15 @@ impl TabManagerModule {
             if tab.history.is_empty() {
                 tab.history.push(tab.url.clone());
                 tab.history_index = 0;
+            } else if tab.history_index >= tab.history.len() {
+                tab.history_index = tab.history.len() - 1;
             }
+            tab.can_go_back = tab.history_index > 0;
+            tab.can_go_forward = tab.history_index + 1 < tab.history.len();
+            tab.cef_history_anchor = None;
+            tab.cef_history_len = 0;
             tab.is_loading = !tab.url.starts_with("kestrel://");
+            tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         }
         normalize_island_layout(&mut snap.tabs, &mut snap.groups);
 
@@ -352,12 +375,14 @@ impl TabManagerModule {
                     derive_tab_title(&normalized)
                 }
             });
+        let is_web = !normalized.starts_with("kestrel://");
         let tab = BrowserTab {
             id: id.clone(),
             title: derived_title,
             url: normalized.clone(),
             favicon_url: None,
-            is_loading: !normalized.starts_with("kestrel://"),
+            is_loading: is_web,
+            loading_progress: if is_web { 0.08 } else { 0.0 },
             is_pinned: false,
             can_go_back: false,
             can_go_forward: false,
@@ -367,6 +392,9 @@ impl TabManagerModule {
             group_id: group_id.clone(),
             is_incognito: eff_incognito,
             is_muted: false,
+            zoom_percent: 100,
+            cef_history_anchor: if is_web { Some(0) } else { None },
+            cef_history_len: if is_web { 1 } else { 0 },
         };
         if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
             if let Some(gid) = group_id.as_deref() {
@@ -404,6 +432,17 @@ impl TabManagerModule {
         title: Option<&str>,
         force_incognito: bool,
     ) -> BrowserTab {
+        self.open_tab_after_with_options(anchor_id, url, title, force_incognito, true)
+    }
+
+    pub fn open_tab_after_with_options(
+        &self,
+        anchor_id: &str,
+        url: &str,
+        title: Option<&str>,
+        force_incognito: bool,
+        activate: bool,
+    ) -> BrowserTab {
         let id = Uuid::new_v4().to_string();
         let engine = self.get_default_search_engine();
         let normalized = normalize_omnibox_input_with_engine(url, &engine);
@@ -415,12 +454,14 @@ impl TabManagerModule {
         let anchor_incognito = anchor_meta.as_ref().map(|t| t.is_incognito).unwrap_or(false)
             || force_incognito
             || self.is_incognito_window.read().map(|v| *v).unwrap_or(false);
+        let is_web = !normalized.starts_with("kestrel://");
         let tab = BrowserTab {
             id: id.clone(),
             title: derived_title,
             url: normalized.clone(),
             favicon_url: None,
-            is_loading: !normalized.starts_with("kestrel://"),
+            is_loading: is_web,
+            loading_progress: if is_web { 0.08 } else { 0.0 },
             is_pinned: false,
             can_go_back: false,
             can_go_forward: false,
@@ -430,6 +471,9 @@ impl TabManagerModule {
             group_id: anchor_group,
             is_incognito: anchor_incognito,
             is_muted: false,
+            zoom_percent: 100,
+            cef_history_anchor: if is_web { Some(0) } else { None },
+            cef_history_len: if is_web { 1 } else { 0 },
         };
         if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
             let first_unpinned = list.iter().position(|t| !t.is_pinned).unwrap_or(list.len());
@@ -442,8 +486,10 @@ impl TabManagerModule {
             list.insert(insert_idx, tab.clone());
             normalize_island_layout(&mut list, &mut groups);
         }
-        if let Ok(mut active) = self.active_tab_id.write() {
-            *active = Some(id);
+        if activate {
+            if let Ok(mut active) = self.active_tab_id.write() {
+                *active = Some(id);
+            }
         }
         tab
     }
@@ -610,14 +656,18 @@ impl TabManagerModule {
                         only.url = "kestrel://start".to_string();
                         only.favicon_url = None;
                         only.is_loading = false;
+                        only.loading_progress = 0.0;
                         only.is_pinned = false;
                         only.can_go_back = false;
                         only.can_go_forward = false;
                         only.history = vec!["kestrel://start".to_string()];
                         only.history_index = 0;
+                        only.cef_history_anchor = None;
+                        only.cef_history_len = 0;
                         only.group_id = None;
                         only.is_incognito = is_incog_win;
                         only.is_muted = false;
+                        only.zoom_percent = 100;
                         groups.clear();
                         if let Ok(mut active) = self.active_tab_id.write() {
                             *active = Some(fresh_id);
@@ -999,6 +1049,7 @@ impl TabManagerModule {
                     url: "kestrel://start".to_string(),
                     favicon_url: None,
                     is_loading: false,
+                    loading_progress: 0.0,
                     is_pinned: false,
                     can_go_back: false,
                     can_go_forward: false,
@@ -1008,6 +1059,9 @@ impl TabManagerModule {
                     group_id: None,
                     is_incognito: is_incog_win,
                     is_muted: false,
+                    zoom_percent: 100,
+                    cef_history_anchor: None,
+                    cef_history_len: 0,
                 });
                 if let Ok(mut active) = self.active_tab_id.write() {
                     *active = Some(fresh_id);
@@ -1365,12 +1419,24 @@ impl TabManagerModule {
         let active_id = self.active_tab_id.read().ok()?.clone()?;
         let mut list = self.tabs.write().ok()?;
         let tab = list.iter_mut().find(|t| t.id == active_id)?;
-        let prev_host = derive_tab_title(&tab.url);
+        let prev_url = tab.url.clone();
+        let prev_host = derive_tab_title(&prev_url);
         let next_host = derive_tab_title(&target);
         if tab.url != target {
             tab.history.truncate(tab.history_index + 1);
             tab.history.push(target.clone());
             tab.history_index = tab.history.len() - 1;
+        }
+        if target.starts_with("kestrel://") {
+            tab.cef_history_anchor = None;
+            tab.cef_history_len = 0;
+        } else if prev_url.starts_with("kestrel://") || tab.cef_history_anchor.is_none() {
+            tab.cef_history_anchor = Some(tab.history_index);
+            tab.cef_history_len = 1;
+        } else {
+            let anchor = tab.cef_history_anchor.unwrap_or(tab.history_index).min(tab.history_index);
+            tab.cef_history_anchor = Some(anchor);
+            tab.cef_history_len = tab.history_index.saturating_sub(anchor) + 1;
         }
         if target == "kestrel://start" || prev_host != next_host {
             tab.favicon_url = None;
@@ -1378,6 +1444,7 @@ impl TabManagerModule {
         tab.url = target.clone();
         tab.title = derive_tab_title(&target);
         tab.is_loading = !target.starts_with("kestrel://");
+        tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         tab.can_go_back = tab.history_index > 0;
         tab.can_go_forward = tab.history_index + 1 < tab.history.len();
         Some(tab.clone())
@@ -1430,6 +1497,7 @@ impl TabManagerModule {
         tab.url = url.clone();
         tab.title = derive_tab_title(&url);
         tab.is_loading = !url.starts_with("kestrel://");
+        tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         tab.can_go_back = tab.history_index > 0;
         tab.can_go_forward = tab.history_index + 1 < tab.history.len();
         Some(tab.clone())
@@ -1451,6 +1519,7 @@ impl TabManagerModule {
         tab.url = url.clone();
         tab.title = derive_tab_title(&url);
         tab.is_loading = !url.starts_with("kestrel://");
+        tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         tab.can_go_back = tab.history_index > 0;
         tab.can_go_forward = tab.history_index + 1 < tab.history.len();
         Some(tab.clone())
@@ -1469,6 +1538,37 @@ impl TabManagerModule {
         if let Ok(mut list) = self.tabs.write() {
             if let Some(tab) = list.iter_mut().find(|t| t.id == tab_id) {
                 tab.is_loading = loading;
+                tab.loading_progress = if loading { 0.08 } else { 0.0 };
+            }
+        }
+    }
+
+    pub fn set_tab_zoom_percent(&self, tab_id: &str, zoom_percent: i32) -> bool {
+        let clamped = zoom_percent.clamp(25, 500);
+        let Ok(mut list) = self.tabs.write() else {
+            return false;
+        };
+        let Some(tab) = list.iter_mut().find(|t| t.id == tab_id) else {
+            return false;
+        };
+        if tab.zoom_percent != clamped {
+            tab.zoom_percent = clamped;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn reset_cef_anchor(&self, tab_id: &str) {
+        if let Ok(mut list) = self.tabs.write() {
+            if let Some(tab) = list.iter_mut().find(|t| t.id == tab_id) {
+                if tab.url.starts_with("kestrel://") {
+                    tab.cef_history_anchor = None;
+                    tab.cef_history_len = 0;
+                } else {
+                    tab.cef_history_anchor = Some(tab.history_index);
+                    tab.cef_history_len = 1;
+                }
             }
         }
     }
@@ -1480,8 +1580,10 @@ impl TabManagerModule {
         url: Option<String>,
         favicon_url: Option<String>,
         is_loading: Option<bool>,
+        loading_progress: Option<f32>,
         cef_can_go_back: bool,
         cef_can_go_forward: bool,
+        nav_history: Option<(Vec<String>, usize)>,
     ) -> bool {
         let Ok(mut list) = self.tabs.write() else {
             return false;
@@ -1500,7 +1602,46 @@ impl TabManagerModule {
                 changed = true;
             }
         }
-        if let Some(new_url) = url {
+        if let Some((entries, cur_idx)) = nav_history {
+            if !entries.is_empty() && cur_idx < entries.len() {
+                let anchor = tab
+                    .cef_history_anchor
+                    .unwrap_or(tab.history_index)
+                    .min(tab.history_index);
+                let old_len = tab.cef_history_len.max(1);
+                let old_end = (anchor + old_len).min(tab.history.len());
+                let same_len = old_end.saturating_sub(anchor) == entries.len();
+                let same_slice = same_len && tab.history[anchor..old_end] == entries[..];
+                if !same_slice {
+                    if same_len && entries.len() == 1 && tab.history_index == anchor {
+                        tab.history[anchor] = entries[0].clone();
+                    } else if entries.len() > old_len {
+                        tab.history.truncate(anchor);
+                        tab.history.extend(entries.iter().cloned());
+                    } else {
+                        tab.history.splice(anchor..old_end, entries.iter().cloned());
+                    }
+                    changed = true;
+                }
+                tab.cef_history_anchor = Some(anchor);
+                tab.cef_history_len = entries.len();
+                let next_idx = (anchor + cur_idx).min(tab.history.len().saturating_sub(1));
+                if tab.history_index != next_idx {
+                    tab.history_index = next_idx;
+                    changed = true;
+                }
+                if let Some(cur_u) = tab.history.get(tab.history_index).cloned() {
+                    let trimmed = cur_u.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with("about:") && tab.url != trimmed {
+                        if derive_tab_title(&tab.url) != derive_tab_title(trimmed) {
+                            tab.favicon_url = None;
+                        }
+                        tab.url = trimmed.to_string();
+                        changed = true;
+                    }
+                }
+            }
+        } else if let Some(new_url) = url {
             let trimmed = new_url.trim();
             if !trimmed.is_empty() && !trimmed.starts_with("about:") && tab.url != trimmed {
                 if derive_tab_title(&tab.url) != derive_tab_title(trimmed) {
@@ -1523,6 +1664,18 @@ impl TabManagerModule {
         if let Some(loading) = is_loading {
             if tab.is_loading != loading {
                 tab.is_loading = loading;
+                if loading && tab.loading_progress < 0.05 {
+                    tab.loading_progress = 0.08;
+                } else if !loading {
+                    tab.loading_progress = 1.0;
+                }
+                changed = true;
+            }
+        }
+        if let Some(prog) = loading_progress {
+            let clamped = prog.clamp(0.0, 1.0);
+            if (tab.loading_progress - clamped).abs() > 0.015 {
+                tab.loading_progress = clamped;
                 changed = true;
             }
         }

@@ -217,6 +217,37 @@ pub struct CefBaseRefCounted {
         Option<unsafe extern "system" fn(self_: *mut CefBaseRefCounted) -> c_int>,
 }
 
+pub const TID_UI: c_int = 0;
+
+#[repr(C)]
+pub struct CefTask {
+    pub base: CefBaseRefCounted,
+    pub execute: Option<unsafe extern "system" fn(self_: *mut CefTask)>,
+}
+
+#[repr(C)]
+pub struct CefNavigationEntry {
+    pub base: CefBaseRefCounted,
+    pub is_valid: Option<unsafe extern "system" fn(self_: *mut CefNavigationEntry) -> c_int>,
+    pub get_url: Option<
+        unsafe extern "system" fn(self_: *mut CefNavigationEntry) -> *mut CefStringUtf16,
+    >,
+}
+
+#[repr(C)]
+pub struct CefNavigationEntryVisitor {
+    pub base: CefBaseRefCounted,
+    pub visit: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefNavigationEntryVisitor,
+            entry: *mut CefNavigationEntry,
+            current: c_int,
+            index: c_int,
+            total: c_int,
+        ) -> c_int,
+    >,
+}
+
 #[repr(C)]
 pub struct CefCommandLine {
     pub base: CefBaseRefCounted,
@@ -355,10 +386,22 @@ pub struct CefBrowserHost {
     >,
     pub close_dev_tools: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost)>,
     pub has_dev_tools: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost) -> c_int>,
-    pub send_dev_tools_message: *const c_void,
+    pub send_dev_tools_message: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefBrowserHost,
+            message: *const c_void,
+            message_size: usize,
+        ) -> c_int,
+    >,
     pub execute_dev_tools_method: *const c_void,
     pub add_dev_tools_message_observer: *const c_void,
-    pub get_navigation_entries: *const c_void,
+    pub get_navigation_entries: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefBrowserHost,
+            visitor: *mut CefNavigationEntryVisitor,
+            current_only: c_int,
+        ),
+    >,
     pub replace_misspelling: *const c_void,
     pub add_word_to_dictionary: *const c_void,
     pub is_window_rendering_disabled: *const c_void,
@@ -420,6 +463,31 @@ pub struct CefBrowser {
     pub has_document: *const c_void,
     pub get_main_frame:
         Option<unsafe extern "system" fn(self_: *mut CefBrowser) -> *mut CefFrame>,
+    pub get_focused_frame:
+        Option<unsafe extern "system" fn(self_: *mut CefBrowser) -> *mut CefFrame>,
+}
+
+pub const CEF_WOD_UNKNOWN: c_int = 0;
+pub const CEF_WOD_CURRENT_TAB: c_int = 1;
+pub const CEF_WOD_SINGLETON_TAB: c_int = 2;
+pub const CEF_WOD_NEW_FOREGROUND_TAB: c_int = 3;
+pub const CEF_WOD_NEW_BACKGROUND_TAB: c_int = 4;
+pub const CEF_WOD_NEW_POPUP: c_int = 5;
+pub const CEF_WOD_NEW_WINDOW: c_int = 6;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CefPopupFeatures {
+    pub size: usize,
+    pub x: c_int,
+    pub x_set: c_int,
+    pub y: c_int,
+    pub y_set: c_int,
+    pub width: c_int,
+    pub width_set: c_int,
+    pub height: c_int,
+    pub height_set: c_int,
+    pub is_popup: c_int,
 }
 
 #[repr(C)]
@@ -435,7 +503,7 @@ pub struct CefLifeSpanHandler {
             target_frame_name: *const CefStringUtf16,
             target_disposition: c_int,
             user_gesture: c_int,
-            popup_features: *const c_void,
+            popup_features: *const CefPopupFeatures,
             window_info: *mut CefWindowInfo,
             client: *mut *mut CefClient,
             settings: *mut CefBrowserSettings,
@@ -482,7 +550,260 @@ pub struct CefLoadHandler {
             http_status_code: c_int,
         ),
     >,
-    pub on_load_error: *const c_void,
+    pub on_load_error: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefLoadHandler,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            error_code: c_int,
+            error_text: *const CefStringUtf16,
+            failed_url: *const CefStringUtf16,
+        ),
+    >,
+}
+
+#[repr(C)]
+pub struct CefCallback {
+    pub base: CefBaseRefCounted,
+    pub cont: Option<unsafe extern "system" fn(self_: *mut CefCallback)>,
+    pub cancel: Option<unsafe extern "system" fn(self_: *mut CefCallback)>,
+}
+
+pub const RV_CANCEL: c_int = 0;
+pub const RV_CONTINUE: c_int = 1;
+
+pub const RT_MAIN_FRAME: c_int = 0;
+pub const RT_SUB_FRAME: c_int = 1;
+
+/// Exact `_cef_request_t` layout for CEF 131 (branch 6778).
+#[repr(C)]
+pub struct CefRequest {
+    pub base: CefBaseRefCounted,
+    pub is_read_only: Option<unsafe extern "system" fn(self_: *mut CefRequest) -> c_int>,
+    pub get_url:
+        Option<unsafe extern "system" fn(self_: *mut CefRequest) -> *mut CefStringUtf16>,
+    pub set_url:
+        Option<unsafe extern "system" fn(self_: *mut CefRequest, url: *const CefStringUtf16)>,
+    pub get_method:
+        Option<unsafe extern "system" fn(self_: *mut CefRequest) -> *mut CefStringUtf16>,
+    pub set_method:
+        Option<unsafe extern "system" fn(self_: *mut CefRequest, method: *const CefStringUtf16)>,
+    pub set_referrer: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefRequest,
+            referrer_url: *const CefStringUtf16,
+            policy: c_int,
+        ),
+    >,
+    pub get_referrer_url:
+        Option<unsafe extern "system" fn(self_: *mut CefRequest) -> *mut CefStringUtf16>,
+    pub get_referrer_policy: Option<unsafe extern "system" fn(self_: *mut CefRequest) -> c_int>,
+    pub get_post_data: *const c_void,
+    pub set_post_data: *const c_void,
+    pub get_header_map: *const c_void,
+    pub set_header_map: *const c_void,
+    pub get_header_by_name: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefRequest,
+            name: *const CefStringUtf16,
+        ) -> *mut CefStringUtf16,
+    >,
+    pub set_header_by_name: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefRequest,
+            name: *const CefStringUtf16,
+            value: *const CefStringUtf16,
+            overwrite: c_int,
+        ),
+    >,
+    pub set: *const c_void,
+    pub get_flags: Option<unsafe extern "system" fn(self_: *mut CefRequest) -> c_int>,
+    pub set_flags: Option<unsafe extern "system" fn(self_: *mut CefRequest, flags: c_int)>,
+    pub get_first_party_for_cookies:
+        Option<unsafe extern "system" fn(self_: *mut CefRequest) -> *mut CefStringUtf16>,
+    pub set_first_party_for_cookies:
+        Option<unsafe extern "system" fn(self_: *mut CefRequest, url: *const CefStringUtf16)>,
+    pub get_resource_type: Option<unsafe extern "system" fn(self_: *mut CefRequest) -> c_int>,
+    pub get_transition_type: Option<unsafe extern "system" fn(self_: *mut CefRequest) -> c_int>,
+    pub get_identifier: Option<unsafe extern "system" fn(self_: *mut CefRequest) -> u64>,
+}
+
+/// Exact `_cef_cookie_access_filter_t` layout for CEF 131 (branch 6778).
+#[repr(C)]
+pub struct CefCookieAccessFilter {
+    pub base: CefBaseRefCounted,
+    pub can_send_cookie: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefCookieAccessFilter,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            request: *mut CefRequest,
+            cookie: *const c_void,
+        ) -> c_int,
+    >,
+    pub can_save_cookie: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefCookieAccessFilter,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            request: *mut CefRequest,
+            response: *mut c_void,
+            cookie: *const c_void,
+        ) -> c_int,
+    >,
+}
+
+/// Exact `_cef_resource_request_handler_t` layout for CEF 131 (branch 6778).
+#[repr(C)]
+pub struct CefResourceRequestHandler {
+    pub base: CefBaseRefCounted,
+    pub get_cookie_access_filter: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefResourceRequestHandler,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            request: *mut CefRequest,
+        ) -> *mut CefCookieAccessFilter,
+    >,
+    pub on_before_resource_load: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefResourceRequestHandler,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            request: *mut CefRequest,
+            callback: *mut CefCallback,
+        ) -> c_int,
+    >,
+    pub get_resource_handler: *const c_void,
+    pub on_resource_redirect: *const c_void,
+    pub on_resource_response: *const c_void,
+    pub get_resource_response_filter: *const c_void,
+    pub on_resource_load_complete: *const c_void,
+    pub on_protocol_execution: *const c_void,
+}
+
+/// Exact `_cef_delete_cookies_callback_t` layout for CEF 131 (branch 6778).
+#[repr(C)]
+pub struct CefDeleteCookiesCallback {
+    pub base: CefBaseRefCounted,
+    pub on_complete:
+        Option<unsafe extern "system" fn(self_: *mut CefDeleteCookiesCallback, num_deleted: c_int)>,
+}
+
+/// Exact `_cef_cookie_manager_t` layout for CEF 131 (branch 6778; NetworkService era).
+#[repr(C)]
+pub struct CefCookieManager {
+    pub base: CefBaseRefCounted,
+    pub visit_all_cookies: *const c_void,
+    pub visit_url_cookies: *const c_void,
+    pub set_cookie: *const c_void,
+    pub delete_cookies: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefCookieManager,
+            url: *const CefStringUtf16,
+            cookie_name: *const CefStringUtf16,
+            callback: *mut CefDeleteCookiesCallback,
+        ) -> c_int,
+    >,
+    pub flush_store: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefCookieManager,
+            callback: *mut c_void,
+        ) -> c_int,
+    >,
+}
+
+/// Exact `_cef_request_handler_t` layout for CEF 131 (branch 6778).
+#[repr(C)]
+pub struct CefRequestHandler {
+    pub base: CefBaseRefCounted,
+    pub on_before_browse: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefRequestHandler,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            request: *mut CefRequest,
+            user_gesture: c_int,
+            is_redirect: c_int,
+        ) -> c_int,
+    >,
+    pub on_open_urlfrom_tab: *const c_void,
+    pub get_resource_request_handler: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefRequestHandler,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            request: *mut CefRequest,
+            is_navigation: c_int,
+            is_download: c_int,
+            request_initiator: *const CefStringUtf16,
+            disable_default_handling: *mut c_int,
+        ) -> *mut CefResourceRequestHandler,
+    >,
+    pub get_auth_credentials: *const c_void,
+    pub on_certificate_error: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefRequestHandler,
+            browser: *mut CefBrowser,
+            cert_error: c_int,
+            request_url: *const CefStringUtf16,
+            ssl_info: *mut c_void,
+            callback: *mut CefCallback,
+        ) -> c_int,
+    >,
+    pub on_select_client_certificate: *const c_void,
+    pub on_render_view_ready: *const c_void,
+    pub on_render_process_unresponsive: *const c_void,
+    pub on_render_process_responsive: *const c_void,
+    pub on_render_process_terminated: *const c_void,
+    pub on_document_available_in_main_frame: *const c_void,
+}
+
+pub const JSDIALOGTYPE_ALERT: c_int = 0;
+pub const JSDIALOGTYPE_CONFIRM: c_int = 1;
+pub const JSDIALOGTYPE_PROMPT: c_int = 2;
+
+#[repr(C)]
+pub struct CefJSDialogCallback {
+    pub base: CefBaseRefCounted,
+    pub cont: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefJSDialogCallback,
+            success: c_int,
+            user_input: *const CefStringUtf16,
+        ),
+    >,
+}
+
+/// Exact `_cef_jsdialog_handler_t` layout for CEF 131 (branch 6778).
+#[repr(C)]
+pub struct CefJSDialogHandler {
+    pub base: CefBaseRefCounted,
+    pub on_jsdialog: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefJSDialogHandler,
+            browser: *mut CefBrowser,
+            origin_url: *const CefStringUtf16,
+            dialog_type: c_int,
+            message_text: *const CefStringUtf16,
+            default_prompt_text: *const CefStringUtf16,
+            callback: *mut CefJSDialogCallback,
+            suppress_message: *mut c_int,
+        ) -> c_int,
+    >,
+    pub on_before_unload_dialog: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefJSDialogHandler,
+            browser: *mut CefBrowser,
+            message_text: *const CefStringUtf16,
+            is_reload: c_int,
+            callback: *mut CefJSDialogCallback,
+        ) -> c_int,
+    >,
+    pub on_reset_dialog_state:
+        Option<unsafe extern "system" fn(self_: *mut CefJSDialogHandler, browser: *mut CefBrowser)>,
+    pub on_dialog_closed:
+        Option<unsafe extern "system" fn(self_: *mut CefJSDialogHandler, browser: *mut CefBrowser)>,
 }
 
 #[repr(C)]
@@ -510,12 +831,36 @@ pub struct CefDisplayHandler {
             icon_urls: *mut c_void,
         ),
     >,
-    pub on_fullscreen_mode_change: *const c_void,
-    pub on_tooltip: *const c_void,
-    pub on_status_message: *const c_void,
+    pub on_fullscreen_mode_change: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDisplayHandler,
+            browser: *mut CefBrowser,
+            fullscreen: c_int,
+        ),
+    >,
+    pub on_tooltip: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDisplayHandler,
+            browser: *mut CefBrowser,
+            text: *mut CefStringUtf16,
+        ) -> c_int,
+    >,
+    pub on_status_message: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDisplayHandler,
+            browser: *mut CefBrowser,
+            value: *const CefStringUtf16,
+        ),
+    >,
     pub on_console_message: *const c_void,
     pub on_auto_resize: *const c_void,
-    pub on_loading_progress_change: *const c_void,
+    pub on_loading_progress_change: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDisplayHandler,
+            browser: *mut CefBrowser,
+            progress: f64,
+        ),
+    >,
     pub on_cursor_change: *const c_void,
     pub on_media_access_change: *const c_void,
 }
@@ -771,6 +1116,89 @@ pub struct CefFocusHandler {
         Option<unsafe extern "system" fn(self_: *mut CefFocusHandler, browser: *mut CefBrowser)>,
 }
 
+pub const CEF_PERMISSION_RESULT_ACCEPT: c_int = 0;
+pub const CEF_PERMISSION_RESULT_DENY: c_int = 1;
+pub const CEF_PERMISSION_RESULT_DISMISS: c_int = 2;
+#[allow(dead_code)]
+pub const CEF_PERMISSION_RESULT_IGNORE: c_int = 3;
+
+pub const CEF_MEDIA_PERMISSION_NONE: u32 = 0;
+pub const CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE: u32 = 1 << 0;
+pub const CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE: u32 = 1 << 1;
+pub const CEF_MEDIA_PERMISSION_DESKTOP_AUDIO_CAPTURE: u32 = 1 << 2;
+pub const CEF_MEDIA_PERMISSION_DESKTOP_VIDEO_CAPTURE: u32 = 1 << 3;
+
+#[allow(dead_code)]
+pub const CEF_PERMISSION_TYPE_NONE: u32 = 0;
+pub const CEF_PERMISSION_TYPE_AR_SESSION: u32 = 1 << 0;
+pub const CEF_PERMISSION_TYPE_CAMERA_PAN_TILT_ZOOM: u32 = 1 << 1;
+pub const CEF_PERMISSION_TYPE_CAMERA_STREAM: u32 = 1 << 2;
+pub const CEF_PERMISSION_TYPE_CAPTURED_SURFACE_CONTROL: u32 = 1 << 3;
+pub const CEF_PERMISSION_TYPE_CLIPBOARD: u32 = 1 << 4;
+pub const CEF_PERMISSION_TYPE_TOP_LEVEL_STORAGE_ACCESS: u32 = 1 << 5;
+pub const CEF_PERMISSION_TYPE_DISK_QUOTA: u32 = 1 << 6;
+pub const CEF_PERMISSION_TYPE_LOCAL_FONTS: u32 = 1 << 7;
+pub const CEF_PERMISSION_TYPE_GEOLOCATION: u32 = 1 << 8;
+pub const CEF_PERMISSION_TYPE_HAND_TRACKING: u32 = 1 << 9;
+pub const CEF_PERMISSION_TYPE_IDENTITY_PROVIDER: u32 = 1 << 10;
+pub const CEF_PERMISSION_TYPE_IDLE_DETECTION: u32 = 1 << 11;
+pub const CEF_PERMISSION_TYPE_MIC_STREAM: u32 = 1 << 12;
+pub const CEF_PERMISSION_TYPE_MIDI_SYSEX: u32 = 1 << 13;
+pub const CEF_PERMISSION_TYPE_MULTIPLE_DOWNLOADS: u32 = 1 << 14;
+pub const CEF_PERMISSION_TYPE_NOTIFICATIONS: u32 = 1 << 15;
+pub const CEF_PERMISSION_TYPE_STORAGE_ACCESS: u32 = 1 << 18;
+pub const CEF_PERMISSION_TYPE_VR_SESSION: u32 = 1 << 19;
+pub const CEF_PERMISSION_TYPE_WINDOW_MANAGEMENT: u32 = 1 << 20;
+
+#[repr(C)]
+pub struct CefMediaAccessCallback {
+    pub base: CefBaseRefCounted,
+    pub cont: Option<
+        unsafe extern "system" fn(self_: *mut CefMediaAccessCallback, allowed_permissions: u32),
+    >,
+    pub cancel: Option<unsafe extern "system" fn(self_: *mut CefMediaAccessCallback)>,
+}
+
+#[repr(C)]
+pub struct CefPermissionPromptCallback {
+    pub base: CefBaseRefCounted,
+    pub cont:
+        Option<unsafe extern "system" fn(self_: *mut CefPermissionPromptCallback, result: c_int)>,
+}
+
+#[repr(C)]
+pub struct CefPermissionHandler {
+    pub base: CefBaseRefCounted,
+    pub on_request_media_access_permission: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefPermissionHandler,
+            browser: *mut CefBrowser,
+            frame: *mut CefFrame,
+            requesting_origin: *const CefStringUtf16,
+            requested_permissions: u32,
+            callback: *mut CefMediaAccessCallback,
+        ) -> c_int,
+    >,
+    pub on_show_permission_prompt: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefPermissionHandler,
+            browser: *mut CefBrowser,
+            prompt_id: u64,
+            requesting_origin: *const CefStringUtf16,
+            requested_permissions: u32,
+            callback: *mut CefPermissionPromptCallback,
+        ) -> c_int,
+    >,
+    pub on_dismiss_permission_prompt: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefPermissionHandler,
+            browser: *mut CefBrowser,
+            prompt_id: u64,
+            result: c_int,
+        ),
+    >,
+}
+
 #[repr(C)]
 pub struct CefClient {
     pub base: CefBaseRefCounted,
@@ -789,8 +1217,10 @@ pub struct CefClient {
     pub get_focus_handler:
         Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefFocusHandler>,
     pub get_frame_handler: *const c_void,
-    pub get_permission_handler: *const c_void,
-    pub get_jsdialog_handler: *const c_void,
+    pub get_permission_handler:
+        Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefPermissionHandler>,
+    pub get_jsdialog_handler:
+        Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefJSDialogHandler>,
     pub get_keyboard_handler:
         Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefKeyboardHandler>,
     pub get_life_span_handler:
@@ -799,7 +1229,8 @@ pub struct CefClient {
         Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefLoadHandler>,
     pub get_print_handler: *const c_void,
     pub get_render_handler: *const c_void,
-    pub get_request_handler: *const c_void,
+    pub get_request_handler:
+        Option<unsafe extern "system" fn(self_: *mut CefClient) -> *mut CefRequestHandler>,
     pub on_process_message_received: *const c_void,
 }
 
@@ -831,8 +1262,17 @@ pub type FnCefShutdown = unsafe extern "C" fn();
 pub type FnCefStringListSize = unsafe extern "C" fn(list: *mut c_void) -> usize;
 pub type FnCefStringListValue =
     unsafe extern "C" fn(list: *mut c_void, index: usize, value: *mut CefStringUtf16) -> c_int;
+pub type FnCefStringUtf16Set = unsafe extern "C" fn(
+    src: *const u16,
+    src_len: usize,
+    output: *mut CefStringUtf16,
+    copy: c_int,
+) -> c_int;
 pub type FnCefStringUtf16Clear = unsafe extern "C" fn(str_ptr: *mut CefStringUtf16);
 pub type FnCefStringUserfreeUtf16Free = unsafe extern "C" fn(str_ptr: *mut CefStringUtf16);
+pub type FnCefPostTask = unsafe extern "C" fn(thread_id: c_int, task: *mut CefTask) -> c_int;
+pub type FnCefCookieManagerGetGlobalManager =
+    unsafe extern "C" fn(callback: *mut c_void) -> *mut CefCookieManager;
 
 #[derive(Clone, Copy)]
 struct CefStringListFns {
@@ -843,6 +1283,38 @@ struct CefStringListFns {
 
 static CEF_STRING_LIST_FNS: OnceLock<CefStringListFns> = OnceLock::new();
 static CEF_USERFREE_FREE_FN: OnceLock<FnCefStringUserfreeUtf16Free> = OnceLock::new();
+static CEF_STRING_UTF16_SET_FN: OnceLock<FnCefStringUtf16Set> = OnceLock::new();
+static CEF_POST_TASK_FN: OnceLock<FnCefPostTask> = OnceLock::new();
+static CEF_GLOBAL_COOKIE_MANAGER_FN: OnceLock<FnCefCookieManagerGetGlobalManager> = OnceLock::new();
+
+pub fn get_global_cookie_manager() -> *mut CefCookieManager {
+    if let Some(f) = CEF_GLOBAL_COOKIE_MANAGER_FN.get() {
+        unsafe { f(std::ptr::null_mut()) }
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
+pub fn post_cef_ui_task(task: *mut CefTask) -> bool {
+    if task.is_null() {
+        return false;
+    }
+    if let Some(f) = CEF_POST_TASK_FN.get() {
+        unsafe { f(TID_UI, task) != 0 }
+    } else {
+        false
+    }
+}
+
+pub unsafe fn assign_cef_string_utf16(dest: *mut CefStringUtf16, value: &str) {
+    if dest.is_null() {
+        return;
+    }
+    if let Some(set_fn) = CEF_STRING_UTF16_SET_FN.get() {
+        let utf16: Vec<u16> = value.encode_utf16().collect();
+        set_fn(utf16.as_ptr(), utf16.len(), dest, 1);
+    }
+}
 
 pub unsafe fn consume_cef_userfree_string(ptr: *mut CefStringUtf16) -> String {
     if ptr.is_null() {
@@ -1008,6 +1480,21 @@ impl LoadedCefApi {
                 .map(|p| std::mem::transmute::<*const c_void, FnCefStringUserfreeUtf16Free>(p))
             {
                 let _ = CEF_USERFREE_FREE_FN.set(free_uf);
+            }
+            if let Some(set_fn) = resolve(b"cef_string_utf16_set\0")
+                .map(|p| std::mem::transmute::<*const c_void, FnCefStringUtf16Set>(p))
+            {
+                let _ = CEF_STRING_UTF16_SET_FN.set(set_fn);
+            }
+            if let Some(post_fn) = resolve(b"cef_post_task\0")
+                .map(|p| std::mem::transmute::<*const c_void, FnCefPostTask>(p))
+            {
+                let _ = CEF_POST_TASK_FN.set(post_fn);
+            }
+            if let Some(cm_fn) = resolve(b"cef_cookie_manager_get_global_manager\0")
+                .map(|p| std::mem::transmute::<*const c_void, FnCefCookieManagerGetGlobalManager>(p))
+            {
+                let _ = CEF_GLOBAL_COOKIE_MANAGER_FN.set(cm_fn);
             }
 
             Some(Self {

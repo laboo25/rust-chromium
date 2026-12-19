@@ -27,7 +27,7 @@ import { HistoryPage } from "./history_page.slint";
 
 export component BrowserSystemPages inherits Rectangle {
     in property <string> active-page: Theme.url-settings;
-    in property <string> app-version: "v0.1.0-alpha.41";
+    in property <string> app-version: "v0.1.0-alpha.54";
     in property <bool> show-home-button: true;
     in property <bool> developer-mode: false;
     in property <string> default-search-engine: "duckduckgo";
@@ -39,6 +39,8 @@ export component BrowserSystemPages inherits Rectangle {
     in property <string> settings-status-banner: "";
     in property <string> download-dir: "";
     in property <bool> ask-where-to-save: false;
+    in property <int> site-permissions-count: 0;
+    in property <int> external-protocols-count: 0;
     in-out property <string> history-search-query: "";
     in property <string> history-filter: "all";
     in property <string> history-status-banner: "";
@@ -76,6 +78,8 @@ export component BrowserSystemPages inherits Rectangle {
     callback toggle-restore-tabs(bool);
     callback clear-browsing-data();
     callback open-clear-browsing-dialog();
+    callback reset-site-permissions();
+    callback reset-external-protocols();
     callback history-search-edited(string);
     callback history-filter-changed(string);
     callback remove-history-item(string);
@@ -453,6 +457,52 @@ export component BrowserSystemPages inherits Rectangle {
                                 title: "Block third-party cookies";
                                 checked: root.block-third-party-cookies;
                                 toggled(v) => { root.toggle-block-cookies(v); }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                VerticalLayout {
+                                    spacing: Theme.space-2xs;
+                                    Text {
+                                        text: "Site permissions";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-md;
+                                    }
+                                    Text {
+                                        text: root.site-permissions-count > 0
+                                            ? (root.site-permissions-count + " saved origin(s) for camera, mic, location, notifications & clipboard")
+                                            : "No saved site permission overrides yet";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-body;
+                                    }
+                                }
+                                if root.site-permissions-count > 0 : CompactActionButton {
+                                    label: "Reset Permissions";
+                                    clicked => { root.reset-site-permissions(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                VerticalLayout {
+                                    spacing: Theme.space-2xs;
+                                    Text {
+                                        text: "External app links";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-md;
+                                    }
+                                    Text {
+                                        text: root.external-protocols-count > 0
+                                            ? (root.external-protocols-count + " remembered site rule(s) to open external apps")
+                                            : "Always ask before opening external apps (mailto, tel, magnet, etc.)";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-body;
+                                    }
+                                }
+                                if root.external-protocols-count > 0 : CompactActionButton {
+                                    label: "Reset External Apps";
+                                    clicked => { root.reset-external-protocols(); }
+                                }
                             }
 
                             HorizontalLayout {

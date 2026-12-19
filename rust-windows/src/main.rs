@@ -15,7 +15,10 @@ use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ModelRc, SharedString, VecModel};
 
 use modules::bookmark_store::BookmarkStoreModule;
-use modules::browser_engine::{BrowserEngineModule, ChromiumConfig, ViewportLayout};
+use modules::browser_engine::{
+    is_omnibox_external_protocol_input, is_safe_external_protocol_uri, step_zoom_percent,
+    BrowserEngineModule, ChromiumConfig, ViewportLayout,
+};
 use modules::command_bus::{BrowserCommand, CommandBusModule};
 use modules::download_store::{
     filename_from_url, format_bytes, format_eta, format_speed, now_unix, sanitize_filename,
@@ -62,6 +65,8 @@ struct AppCtx {
     cached_ext_icons: Rc<RefCell<HashMap<String, Option<slint::Image>>>>,
     pending_store_installs: Arc<Mutex<Vec<Result<modules::extension_host::LoadedExtension, String>>>>,
     suppress_window_close_until: Rc<RefCell<Option<Instant>>>,
+    dom_fs_tab_id: Rc<RefCell<Option<String>>>,
+    was_win_fs_before_dom: Rc<Cell<bool>>,
 }
 
 impl AppCtx {
@@ -230,7 +235,11 @@ fn compute_viewport_layout_rects_for_size(
     win_h: i32,
 ) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
     let scale = ui.window().scale_factor().max(1.0);
-    let header_logical = 76.0 + if ui.get_find_bar_open() { 38.0 } else { 0.0 };
+    let header_logical = if ui.get_is_fullscreen() {
+        0.0
+    } else {
+        76.0 + if ui.get_find_bar_open() { 38.0 } else { 0.0 }
+    };
     let top_offset = (header_logical * scale).round() as i32;
     let border_logical = if ui.get_is_maximized() || ui.get_is_fullscreen() {
         0.0
@@ -283,6 +292,40 @@ fn compute_popup_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
     Some((px, py, pw, ph))
 }
 
+fn compute_status_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
+    if !ui.get_has_visible_status() {
+        return None;
+    }
+    let rw = ui.get_status_rect_w();
+    let rh = ui.get_status_rect_h();
+    if rw <= 1.0 || rh <= 1.0 {
+        return None;
+    }
+    let scale = ui.window().scale_factor().max(1.0);
+    let sx = (ui.get_status_rect_x() * scale).round() as i32;
+    let sy = (ui.get_status_rect_y() * scale).round() as i32;
+    let sw = (rw * scale).round() as i32;
+    let sh = (rh * scale).round() as i32;
+    Some((sx, sy, sw, sh))
+}
+
+fn compute_tooltip_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
+    if !ui.get_has_visible_tooltip() {
+        return None;
+    }
+    let rw = ui.get_tooltip_rect_w();
+    let rh = ui.get_tooltip_rect_h();
+    if rw <= 1.0 || rh <= 1.0 {
+        return None;
+    }
+    let scale = ui.window().scale_factor().max(1.0);
+    let tx = (ui.get_tooltip_rect_x() * scale).round() as i32;
+    let ty = (ui.get_tooltip_rect_y() * scale).round() as i32;
+    let tw = (rw * scale).round() as i32;
+    let th = (rh * scale).round() as i32;
+    Some((tx, ty, tw, th))
+}
+
 fn compute_ext_popup_rect(ui: &AppWindow) -> (bool, (i32, i32, i32, i32)) {
     if !ui.get_has_ext_popup_view() {
         return (false, (0, 0, 200, 160));
@@ -332,7 +375,7 @@ fn sync_cef_viewport_for_active_tab_with_size(
             let split_url = ui.get_split_url().to_string();
             let split_visible = ui.get_split_tabs_enabled()
                 && !split_url.trim().is_empty()
-                && !is_internal_url(&split_url);
+                && tab_uses_cef(&split_url, eng);
             let (main_rect, split_rect) = match override_size {
                 Some((w, h)) => compute_viewport_layout_rects_for_size(ui, w, h),
                 None => compute_viewport_layout_rects(ui),
@@ -344,6 +387,7 @@ fn sync_cef_viewport_for_active_tab_with_size(
                 } else {
                     active.url.clone()
                 };
+                eng.set_pending_zoom_percent(&active.id, active.zoom_percent);
                 eng.mount_tab_in_hwnd_with_options(
                     &active.id,
                     hwnd,
@@ -356,6 +400,8 @@ fn sync_cef_viewport_for_active_tab_with_size(
                 );
             }
             let popup_cutout = compute_popup_cutout(ui);
+            let status_cutout = compute_status_cutout(ui);
+            let tooltip_cutout = compute_tooltip_cutout(ui);
             let (ext_popup_visible, ext_popup_rect) = compute_ext_popup_rect(ui);
             eng.sync_viewports(&ViewportLayout {
                 hwnd,
@@ -365,6 +411,8 @@ fn sync_cef_viewport_for_active_tab_with_size(
                 split_visible,
                 split_rect,
                 popup_cutout,
+                status_cutout,
+                tooltip_cutout,
                 ext_popup_visible,
                 ext_popup_rect,
             });
@@ -428,12 +476,15 @@ fn navigate_tab_and_sync(
     } else if force_remount || !eng.has_tab_browser_or_pending(tab_id) {
         if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
             let ((mx, my, mw, mh), _) = compute_viewport_layout_rects(ui);
-            let is_incog = tm.get_tab(tab_id).map(|t| t.is_incognito).unwrap_or(false);
+            let tab_meta = tm.get_tab(tab_id);
+            let is_incog = tab_meta.as_ref().map(|t| t.is_incognito).unwrap_or(false);
+            let saved_zoom = tab_meta.as_ref().map(|t| t.zoom_percent).unwrap_or(100);
             let mount_url = if is_webui {
                 resolve_cef_url_for_internal(url).unwrap_or_else(|| url.to_string())
             } else {
                 url.to_string()
             };
+            eng.set_pending_zoom_percent(tab_id, saved_zoom);
             eng.mount_tab_in_hwnd_with_options(
                 tab_id,
                 hwnd,
@@ -447,6 +498,101 @@ fn navigate_tab_and_sync(
         }
     }
     sync_cef_viewport_for_active_tab(ui, tm, eng);
+}
+
+fn urls_match_for_history(a: &str, b: &str) -> bool {
+    a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
+}
+
+fn active_find_target(
+    ui: &AppWindow,
+    tm: &TabManagerModule,
+    eng: &BrowserEngineModule,
+) -> Option<String> {
+    if ui.get_find_target_split() && ui.get_split_tabs_enabled() {
+        let split_url = ui.get_split_url().to_string();
+        if !split_url.trim().is_empty()
+            && tab_uses_cef(&split_url, eng)
+            && eng.has_tab_browser("__split_pane__")
+        {
+            return Some("__split_pane__".to_string());
+        }
+    }
+    tm.active_tab()
+        .filter(|t| tab_uses_cef(&t.url, eng))
+        .map(|t| t.id)
+}
+
+fn navigate_active_tab_and_sync(
+    ctx: &AppCtx,
+    input: &str,
+    focus_start_address: bool,
+) -> Option<modules::tab_manager::BrowserTab> {
+    let prev_url = ctx.tm.active_tab().map(|t| t.url).unwrap_or_default();
+    let prev_uses_cef = tab_uses_cef(&prev_url, &ctx.eng);
+    let prev_is_webui = is_cef_webui_url(&prev_url) && ctx.eng.is_cef_ready();
+    let tab = ctx.tm.navigate_active(input)?;
+    if let Some(ui) = ctx.ui() {
+        let next_uses_cef = tab_uses_cef(&tab.url, &ctx.eng);
+        let next_is_webui = is_cef_webui_url(&tab.url) && ctx.eng.is_cef_ready();
+        let switching_cef_boundary =
+            prev_is_webui != next_is_webui || (next_uses_cef && !prev_uses_cef);
+        if switching_cef_boundary {
+            if ctx.eng.has_tab_browser(&tab.id) {
+                ctx.eng.close_tab_browser(&tab.id);
+            }
+            ctx.tm.reset_cef_anchor(&tab.id);
+        }
+        ctx.nav_and_sync(&ui, &tab.id, &tab.url, true);
+        if focus_start_address && tab.url == "kestrel://start" {
+            ui.invoke_focus_address_bar();
+        }
+    }
+    Some(tab)
+}
+
+fn handle_tab_history_step(ctx: &AppCtx, forward: bool) {
+    let mut prev_was_webui = false;
+    if let Some(active) = ctx.tm.active_tab() {
+        prev_was_webui = is_cef_webui_url(&active.url) && ctx.eng.is_cef_ready();
+        if !is_internal_url(&active.url) {
+            let handled = if forward {
+                ctx.eng.go_forward_in_browser(&active.id)
+            } else {
+                ctx.eng.go_back_in_browser(&active.id)
+            };
+            if handled {
+                if let Some(ui) = ctx.ui() {
+                    sync_cef_viewport_for_active_tab(&ui, &ctx.tm, &ctx.eng);
+                }
+                return;
+            }
+        }
+    }
+    let stepped = if forward {
+        ctx.tm.go_forward()
+    } else {
+        ctx.tm.go_back()
+    };
+    if let Some(tab) = stepped {
+        if let Some(ui) = ctx.ui() {
+            let is_webui = is_cef_webui_url(&tab.url) && ctx.eng.is_cef_ready();
+            let remount = is_webui
+                || (!is_internal_url(&tab.url)
+                    && ctx
+                        .eng
+                        .browser_current_url(&tab.id)
+                        .map(|u| !urls_match_for_history(&u, &tab.url))
+                        .unwrap_or(true));
+            if remount || prev_was_webui {
+                if ctx.eng.has_tab_browser(&tab.id) {
+                    ctx.eng.close_tab_browser(&tab.id);
+                }
+                ctx.tm.reset_cef_anchor(&tab.id);
+            }
+            ctx.nav_and_sync(&ui, &tab.id, &tab.url, remount);
+        }
+    }
 }
 
 fn open_folder_in_explorer(path: &PathBuf) {
@@ -492,6 +638,56 @@ fn open_downloaded_file(path: &std::path::Path) -> Result<(), String> {
 #[cfg(not(target_os = "windows"))]
 fn open_downloaded_file(_path: &std::path::Path) -> Result<(), String> {
     Err("File opening is supported on Windows builds.".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn open_external_protocol_uri(owner_hwnd: isize, uri: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let clean = uri.trim();
+    if !is_safe_external_protocol_uri(clean) {
+        return Err("Blocked unsupported or unsafe external protocol link.".to_string());
+    }
+    let op: Vec<u16> = "open\0".encode_utf16().collect();
+    let target: Vec<u16> = std::ffi::OsStr::new(clean)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let hwnd = if owner_hwnd != 0 {
+        owner_hwnd as HWND
+    } else {
+        std::ptr::null_mut()
+    };
+    let res = unsafe {
+        ShellExecuteW(
+            hwnd,
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res as isize) <= 32 {
+        let scheme = clean.split(':').next().unwrap_or("external");
+        Err(format!(
+            "No Windows application could open \"{scheme}:\" (ShellExecuteW={}).",
+            res as isize
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_external_protocol_uri(_owner_hwnd: isize, uri: &str) -> Result<(), String> {
+    if !is_safe_external_protocol_uri(uri.trim()) {
+        return Err("Blocked unsupported or unsafe external protocol link.".to_string());
+    }
+    Err("External protocol apps are supported on Windows builds.".to_string())
 }
 
 fn reveal_file_in_explorer(path: &std::path::Path) {
@@ -917,18 +1113,18 @@ fn spawn_kestrel_window(flag: Option<&str>) {
     }
 }
 
-fn step_zoom_percent(current: i32, delta: i32) -> i32 {
-    const STEPS: [i32; 16] = [
-        25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400,
-    ];
-    let idx = STEPS
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, v)| (**v - current).abs())
-        .map(|(i, _)| i)
-        .unwrap_or(7);
-    let next_idx = (idx as i32 + delta).clamp(0, (STEPS.len() - 1) as i32) as usize;
-    STEPS[next_idx]
+fn tab_uses_cef(url: &str, eng: &BrowserEngineModule) -> bool {
+    !is_internal_url(url) || (is_cef_webui_url(url) && eng.is_cef_ready())
+}
+
+#[cfg(target_os = "windows")]
+fn is_win32_ctrl_down() -> bool {
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) < 0 }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_win32_ctrl_down() -> bool {
+    false
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -1060,6 +1256,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         effective_download_dir(&initial_settings),
         initial_settings.ask_where_to_save,
     );
+    engine_arc.set_site_permissions(initial_settings.site_permissions.clone());
+    engine_arc.set_external_protocol_allowlist(
+        initial_settings.external_protocol_allowlist.clone(),
+    );
+    engine_arc.set_privacy_preferences(
+        &initial_settings.tracking_prevention,
+        initial_settings.do_not_track,
+        initial_settings.block_third_party_cookies,
+    );
 
     // Pre-initialize Chromium/CEF on the main thread before showing the window so
     // clicking Quick Links or entering URLs never stalls the UI loop with cold DLL loading.
@@ -1074,6 +1279,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.set_is_incognito_window(incognito_cli);
     app.global::<Theme>()
         .set_dark_mode(initial_settings.dark_mode);
+    engine_arc.set_dark_mode(initial_settings.dark_mode);
 
     let ctx = AppCtx {
         app_weak: app.as_weak(),
@@ -1097,6 +1303,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cached_ext_icons: Rc::new(RefCell::new(HashMap::new())),
         pending_store_installs: Arc::new(Mutex::new(Vec::new())),
         suppress_window_close_until: Rc::new(RefCell::new(None)),
+        dom_fs_tab_id: Rc::new(RefCell::new(None)),
+        was_win_fs_before_dom: Rc::new(Cell::new(false)),
     };
 
     ctx.sync(&app, true);
@@ -1240,6 +1448,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         target
                     })
                     .unwrap_or_else(|| !ui.get_is_maximized());
+                if let Some(fs_tid) = c.dom_fs_tab_id.borrow_mut().take() {
+                    c.eng.exit_dom_fullscreen(&fs_tid);
+                }
+                c.was_win_fs_before_dom.set(false);
                 ui.set_is_fullscreen(false);
                 ui.set_is_maximized(next);
                 sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
@@ -1247,6 +1459,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             let hwnd_opt = resolve_win32_hwnd(ui.window());
+            if let Some(fs_tid) = c.dom_fs_tab_id.borrow_mut().take() {
+                c.eng.exit_dom_fullscreen(&fs_tid);
+            }
+            c.was_win_fs_before_dom.set(false);
             ui.set_is_fullscreen(false);
             ui.set_is_maximized(false);
 
@@ -1348,6 +1564,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         let resizable_applied = Rc::new(Cell::new(false));
+        let ctrl_down = Rc::new(Cell::new(false));
+        let wheel_accum = Rc::new(Cell::new(0.0f32));
         app.window().on_winit_window_event(move |win, event| {
             if !resizable_applied.get()
                 && win.with_winit_window(|w| w.set_resizable(true)).is_some()
@@ -1355,12 +1573,75 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 resizable_applied.set(true);
             }
             match event {
+                winit::event::WindowEvent::ModifiersChanged(mods) => {
+                    let ctrl = mods.state().control_key();
+                    ctrl_down.set(ctrl);
+                    if !ctrl {
+                        wheel_accum.set(0.0);
+                    }
+                }
+                winit::event::WindowEvent::MouseWheel { delta, .. } => {
+                    if ctrl_down.get() || is_win32_ctrl_down() {
+                        if let Some(ui) = c.ui() {
+                            if ui.get_active_panel().is_empty() {
+                                if let Some(active) = c.tm.active_tab() {
+                                    if tab_uses_cef(&active.url, &c.eng) {
+                                        let step_delta = match delta {
+                                            winit::event::MouseScrollDelta::LineDelta(_, y) => {
+                                                if (*y).abs() > 0.01 {
+                                                    (*y).clamp(-1.0, 1.0) * 120.0
+                                                } else {
+                                                    0.0
+                                                }
+                                            }
+                                            winit::event::MouseScrollDelta::PixelDelta(pos) => {
+                                                pos.y as f32
+                                            }
+                                        };
+                                        if step_delta.abs() > 0.01 {
+                                            let mut acc = wheel_accum.get() + step_delta;
+                                            let mut steps = 0u8;
+                                            while acc >= 120.0 && steps < 2 {
+                                                ui.invoke_zoom_in_requested();
+                                                acc -= 120.0;
+                                                steps += 1;
+                                            }
+                                            while acc <= -120.0 && steps < 2 {
+                                                ui.invoke_zoom_out_requested();
+                                                acc += 120.0;
+                                                steps += 1;
+                                            }
+                                            wheel_accum.set(acc);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 winit::event::WindowEvent::MouseInput {
                     state: winit::event::ElementState::Pressed,
+                    button,
                     ..
-                } => {
-                    c.eng.focus_parent_window_if_child_focused();
-                }
+                } => match button {
+                    winit::event::MouseButton::Back => {
+                        if let Some(ui) = c.ui() {
+                            if ui.get_active_panel().is_empty() {
+                                handle_tab_history_step(&c, false);
+                            }
+                        }
+                    }
+                    winit::event::MouseButton::Forward => {
+                        if let Some(ui) = c.ui() {
+                            if ui.get_active_panel().is_empty() {
+                                handle_tab_history_step(&c, true);
+                            }
+                        }
+                    }
+                    _ => {
+                        c.eng.focus_parent_window_if_child_focused();
+                    }
+                },
                 winit::event::WindowEvent::Resized(new_size) => {
                     if let Some(ui) = c.ui() {
                         let actual_max = win
@@ -1409,31 +1690,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_navigate_requested(move |input| {
-            let prev_url = c
-                .tm
-                .active_tab()
-                .map(|t| t.url)
-                .unwrap_or_default();
-            let prev_was_internal = is_internal_url(&prev_url);
-            let prev_was_webui = is_cef_webui_url(&prev_url);
-            if let Some(tab) = c.tm.navigate_active(input.as_str()) {
+            let trimmed_input = input.trim();
+            if is_omnibox_external_protocol_input(trimmed_input) {
+                if let Some(tab) = c.tm.active_tab() {
+                    let inc = c.is_incognito_window || tab.is_incognito;
+                    c.eng
+                        .queue_external_protocol_from_ui(&tab.id, &tab.url, trimmed_input, inc);
+                    if let Some(ui) = c.ui() {
+                        c.sync(&ui, true);
+                    }
+                    return;
+                }
+            }
+            if let Some(tab) = navigate_active_tab_and_sync(&c, input.as_str(), false) {
                 let _ = c.cb.dispatch(
                     "navigation",
                     &BrowserCommand::Navigate {
-                        tab_id: tab.id.clone(),
-                        url: tab.url.clone(),
+                        tab_id: tab.id,
+                        url: tab.url,
                     },
                 );
-                if let Some(ui) = c.ui() {
-                    let next_is_webui = is_cef_webui_url(&tab.url);
-                    if c.eng.has_tab_browser(&tab.id)
-                        && (prev_was_internal != is_internal_url(&tab.url)
-                            || prev_was_webui != next_is_webui)
-                    {
-                        c.eng.close_tab_browser(&tab.id);
-                    }
-                    c.nav_and_sync(&ui, &tab.id, &tab.url, true);
-                }
             }
         });
     }
@@ -1648,22 +1924,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     trimmed,
                     engine_name.as_str(),
                 );
-                let prev_was_internal = c
-                    .tm
-                    .active_tab()
-                    .map(|t| t.url.starts_with("kestrel://"))
-                    .unwrap_or(false);
-                if let Some(tab) = c.tm.navigate_active(&target) {
-                    if !tab.url.starts_with("kestrel://")
-                        && prev_was_internal
-                        && c.eng.has_tab_browser(&tab.id)
-                    {
-                        c.eng.close_tab_browser(&tab.id);
-                    }
-                    if let Some(ui) = c.ui() {
-                        c.nav_and_sync(&ui, &tab.id, &tab.url, true);
-                        return;
-                    }
+                if navigate_active_tab_and_sync(&c, &target, false).is_some() {
+                    return;
                 }
             }
             if let Some(ui) = c.ui() {
@@ -1675,58 +1937,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_go_back_requested(move || {
-            if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") && c.eng.go_back_in_browser(&active.id) {
-                    if let Some(ui) = c.ui() {
-                        sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
-                    }
-                    return;
-                }
-            }
-            if let Some(tab) = c.tm.go_back() {
-                if let Some(ui) = c.ui() {
-                    let is_webui = is_cef_webui_url(&tab.url) && c.eng.is_cef_ready();
-                    let remount = is_webui
-                        || (!is_internal_url(&tab.url)
-                            && c.eng
-                                .browser_current_url(&tab.id)
-                                .map(|u| u.trim_end_matches('/') != tab.url.trim_end_matches('/'))
-                                .unwrap_or(true));
-                    if is_webui && c.eng.has_tab_browser(&tab.id) {
-                        c.eng.close_tab_browser(&tab.id);
-                    }
-                    c.nav_and_sync(&ui, &tab.id, &tab.url, remount);
-                }
-            }
+            handle_tab_history_step(&c, false);
         });
     }
 
     {
         let c = ctx.clone();
         app.on_go_forward_requested(move || {
-            if let Some(active) = c.tm.active_tab() {
-                if !is_internal_url(&active.url) && c.eng.go_forward_in_browser(&active.id) {
-                    if let Some(ui) = c.ui() {
-                        sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
-                    }
-                    return;
-                }
-            }
-            if let Some(tab) = c.tm.go_forward() {
-                if let Some(ui) = c.ui() {
-                    let is_webui = is_cef_webui_url(&tab.url) && c.eng.is_cef_ready();
-                    let remount = is_webui
-                        || (!is_internal_url(&tab.url)
-                            && c.eng
-                                .browser_current_url(&tab.id)
-                                .map(|u| u.trim_end_matches('/') != tab.url.trim_end_matches('/'))
-                                .unwrap_or(true));
-                    if is_webui && c.eng.has_tab_browser(&tab.id) {
-                        c.eng.close_tab_browser(&tab.id);
-                    }
-                    c.nav_and_sync(&ui, &tab.id, &tab.url, remount);
-                }
-            }
+            handle_tab_history_step(&c, true);
         });
     }
 
@@ -1742,22 +1960,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &c.ss.get().default_search_engine,
                 )
             };
-            if let Some(tab) = c.tm.navigate_active(&normalized) {
-                if let Some(ui) = c.ui() {
-                    if ui.get_active_panel() == "omnibox" {
-                        ui.set_active_panel(SharedString::from(""));
-                    }
-                    if tab.url.starts_with("kestrel://") {
-                        c.sync(&ui, true);
-                        sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
-                        if tab.url == "kestrel://start" {
-                            ui.invoke_focus_address_bar();
-                        }
-                    } else {
-                        c.nav_and_sync(&ui, &tab.id, &tab.url, true);
-                    }
-                }
-            }
+            let _ = navigate_active_tab_and_sync(&c, &normalized, true);
         });
     }
 
@@ -1882,16 +2085,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.invoke_focus_find_bar();
             let q = ui.get_find_query().to_string();
             if !q.is_empty() {
-                if let Some(active) = c.tm.active_tab() {
-                    if !active.url.starts_with("kestrel://") {
-                        c.eng.find_in_tab(
-                            &active.id,
-                            &q,
-                            true,
-                            ui.get_find_match_case(),
-                            false,
-                        );
-                    }
+                if let Some(target_id) = active_find_target(&ui, &c.tm, &c.eng) {
+                    c.eng.find_in_tab(
+                        &target_id,
+                        &q,
+                        true,
+                        ui.get_find_match_case(),
+                        false,
+                    );
                 }
             }
         });
@@ -1905,21 +2106,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let q = query.to_string();
             ui.set_find_query(query);
-            if let Some(active) = c.tm.active_tab() {
-                if q.is_empty() {
-                    ui.set_find_match_label(SharedString::from(""));
-                    if !active.url.starts_with("kestrel://") {
-                        c.eng.stop_finding(&active.id, true);
-                    }
-                } else if !active.url.starts_with("kestrel://") {
-                    c.eng.find_in_tab(
-                        &active.id,
-                        &q,
-                        true,
-                        ui.get_find_match_case(),
-                        false,
-                    );
+            if q.is_empty() {
+                ui.set_find_match_label(SharedString::from(""));
+                if let Some(target_id) = active_find_target(&ui, &c.tm, &c.eng) {
+                    c.eng.stop_finding(&target_id, true);
                 }
+            } else if let Some(target_id) = active_find_target(&ui, &c.tm, &c.eng) {
+                c.eng.find_in_tab(
+                    &target_id,
+                    &q,
+                    true,
+                    ui.get_find_match_case(),
+                    false,
+                );
             }
         });
     }
@@ -1934,11 +2133,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if q.is_empty() {
                 return;
             }
-            if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") {
-                    c.eng
-                        .find_in_tab(&active.id, &q, true, ui.get_find_match_case(), true);
-                }
+            if let Some(target_id) = active_find_target(&ui, &c.tm, &c.eng) {
+                c.eng
+                    .find_in_tab(&target_id, &q, true, ui.get_find_match_case(), true);
             }
         });
     }
@@ -1953,11 +2150,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if q.is_empty() {
                 return;
             }
-            if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") {
-                    c.eng
-                        .find_in_tab(&active.id, &q, false, ui.get_find_match_case(), true);
-                }
+            if let Some(target_id) = active_find_target(&ui, &c.tm, &c.eng) {
+                c.eng
+                    .find_in_tab(&target_id, &q, false, ui.get_find_match_case(), true);
             }
         });
     }
@@ -1972,12 +2167,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_find_match_case(next);
             let q = ui.get_find_query().to_string();
             if !q.is_empty() {
-                if let Some(active) = c.tm.active_tab() {
-                    if !active.url.starts_with("kestrel://") {
-                        c.eng.find_in_tab(&active.id, &q, true, next, false);
-                    }
+                if let Some(target_id) = active_find_target(&ui, &c.tm, &c.eng) {
+                    c.eng.find_in_tab(&target_id, &q, true, next, false);
                 }
             }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_toggle_find_target_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            if let Some(prev_target) = active_find_target(&ui, &c.tm, &c.eng) {
+                c.eng.stop_finding(&prev_target, true);
+            }
+            let next_split = !ui.get_find_target_split() && ui.get_split_tabs_enabled();
+            ui.set_find_target_split(next_split);
+            ui.set_find_match_label(SharedString::from(""));
+            let q = ui.get_find_query().to_string();
+            if !q.is_empty() {
+                if let Some(next_target) = active_find_target(&ui, &c.tm, &c.eng) {
+                    c.eng.find_in_tab(
+                        &next_target,
+                        &q,
+                        true,
+                        ui.get_find_match_case(),
+                        false,
+                    );
+                }
+            }
+            ui.invoke_focus_find_bar();
         });
     }
 
@@ -1990,9 +2211,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_find_bar_open(false);
             ui.set_find_match_label(SharedString::from(""));
             if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") {
+                if tab_uses_cef(&active.url, &c.eng) {
                     c.eng.stop_finding(&active.id, true);
                 }
+            }
+            if c.eng.has_tab_browser("__split_pane__") {
+                c.eng.stop_finding("__split_pane__", true);
             }
             sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
         });
@@ -2005,8 +2229,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") && c.eng.zoom_tab(&active.id, 2) {
-                    ui.set_zoom_percent(step_zoom_percent(ui.get_zoom_percent(), 1));
+                if tab_uses_cef(&active.url, &c.eng) {
+                    let next = step_zoom_percent(active.zoom_percent, 1);
+                    if c.eng.set_tab_zoom_percent(&active.id, next) {
+                        c.tm.set_tab_zoom_percent(&active.id, next);
+                        ui.set_zoom_percent(next);
+                    }
                 }
             }
         });
@@ -2019,8 +2247,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") && c.eng.zoom_tab(&active.id, 0) {
-                    ui.set_zoom_percent(step_zoom_percent(ui.get_zoom_percent(), -1));
+                if tab_uses_cef(&active.url, &c.eng) {
+                    let next = step_zoom_percent(active.zoom_percent, -1);
+                    if c.eng.set_tab_zoom_percent(&active.id, next) {
+                        c.tm.set_tab_zoom_percent(&active.id, next);
+                        ui.set_zoom_percent(next);
+                    }
                 }
             }
         });
@@ -2033,8 +2265,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") {
-                    let _ = c.eng.zoom_tab(&active.id, 1);
+                if tab_uses_cef(&active.url, &c.eng) {
+                    if c.eng.set_tab_zoom_percent(&active.id, 100) {
+                        c.tm.set_tab_zoom_percent(&active.id, 100);
+                    }
                 }
             }
             ui.set_zoom_percent(100);
@@ -2052,13 +2286,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .with_winit_window(|w| {
                     let target = w.fullscreen().is_none();
                     w.set_fullscreen(if target {
-                        Some(slint::winit_030::winit::window::Fullscreen::Borderless(None))
+                        Some(slint::winit_030::winit::window::Fullscreen::Borderless(
+                            w.current_monitor(),
+                        ))
                     } else {
                         None
                     });
                     target
                 })
                 .unwrap_or_else(|| !ui.get_is_fullscreen());
+            if !next {
+                if let Some(fs_tid) = c.dom_fs_tab_id.borrow_mut().take() {
+                    c.eng.exit_dom_fullscreen(&fs_tid);
+                }
+                c.was_win_fs_before_dom.set(false);
+            }
             ui.set_is_fullscreen(next);
             sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
         });
@@ -2084,7 +2326,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_open_devtools_requested(move || {
             if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") {
+                if tab_uses_cef(&active.url, &c.eng) {
                     let _ = c.eng.open_devtools(&active.id);
                 }
             }
@@ -2095,7 +2337,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_print_page_requested(move || {
             if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") {
+                if tab_uses_cef(&active.url, &c.eng) {
                     let _ = c.eng.print_tab(&active.id);
                 }
             }
@@ -2106,7 +2348,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_view_source_requested(move || {
             if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") {
+                if tab_uses_cef(&active.url, &c.eng) {
                     let _ = c.eng.exec_frame_edit_cmd(&active.id, "view_source");
                 }
             }
@@ -2658,11 +2900,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let clip = read_clipboard_text();
             let clean = clip.trim();
             if !clean.is_empty() {
-                if let Some(tab) = c.tm.navigate_active(clean) {
-                    if let Some(ui) = c.ui() {
-                        c.nav_and_sync(&ui, &tab.id, &tab.url, true);
-                    }
-                }
+                let _ = navigate_active_tab_and_sync(&c, clean, false);
             }
         });
     }
@@ -2670,11 +2908,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_page_menu_edit_cmd_requested(move |cmd| {
-            if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") {
-                    let _ = c.eng.exec_frame_edit_cmd(&active.id, cmd.as_str());
-                }
-            }
+            let fallback = c
+                .tm
+                .active_tab()
+                .filter(|t| tab_uses_cef(&t.url, &c.eng))
+                .map(|t| t.id);
+            let _ = c
+                .eng
+                .exec_context_menu_edit_cmd(fallback.as_deref(), cmd.as_str());
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_inspect_element_requested(move || {
+            let fallback = c
+                .tm
+                .active_tab()
+                .filter(|t| tab_uses_cef(&t.url, &c.eng))
+                .map(|t| t.id);
+            let _ = c.eng.inspect_last_context_element(fallback.as_deref());
         });
     }
 
@@ -2807,40 +3060,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let c = ctx.clone();
-        app.on_clear_browsing_data_custom_requested(move |range, clear_hist, clear_closed, clear_dl| {
-            let removed_hist = if clear_hist {
-                c.hs.clear_range(range.as_str())
-            } else {
-                0
-            };
-            if clear_closed {
-                c.tm.clear_closed_tabs();
-                c.persist_session();
-            }
-            if clear_dl {
-                c.ds.clear_finished();
-            }
-            if let Some(ui) = c.ui() {
-                let mut parts: Vec<String> = Vec::new();
-                if clear_hist {
-                    parts.push(format!("{} history item(s)", removed_hist));
-                }
+        app.on_clear_browsing_data_custom_requested(
+            move |range, clear_hist, clear_closed, clear_dl, clear_cookies, clear_cache| {
+                let removed_hist = if clear_hist {
+                    c.hs.clear_range(range.as_str())
+                } else {
+                    0
+                };
                 if clear_closed {
-                    parts.push("closed tabs".to_string());
+                    c.tm.clear_closed_tabs();
+                    c.persist_session();
                 }
                 if clear_dl {
-                    parts.push("finished downloads".to_string());
+                    c.ds.clear_finished();
                 }
-                let summary = if parts.is_empty() {
-                    "No browsing data selected.".to_string()
-                } else {
-                    format!("Cleared {}.", parts.join(", "))
-                };
-                ui.set_history_status_banner(SharedString::from(summary.clone()));
-                ui.set_settings_status_banner(SharedString::from(summary));
-                c.sync(&ui, false);
-            }
-        });
+                if clear_cookies || clear_cache {
+                    c.eng.clear_browsing_data(clear_cookies, clear_cache);
+                }
+                if let Some(ui) = c.ui() {
+                    let mut parts: Vec<String> = Vec::new();
+                    if clear_hist {
+                        parts.push(format!("{} history item(s)", removed_hist));
+                    }
+                    if clear_closed {
+                        parts.push("closed tabs".to_string());
+                    }
+                    if clear_dl {
+                        parts.push("finished downloads".to_string());
+                    }
+                    if clear_cookies {
+                        parts.push("cookies & site data".to_string());
+                    }
+                    if clear_cache {
+                        parts.push("cache & site storage".to_string());
+                    }
+                    let summary = if parts.is_empty() {
+                        "No browsing data selected.".to_string()
+                    } else {
+                        format!("Cleared {}.", parts.join(", "))
+                    };
+                    ui.set_history_status_banner(SharedString::from(summary.clone()));
+                    ui.set_settings_status_banner(SharedString::from(summary));
+                    c.sync(&ui, false);
+                }
+            },
+        );
     }
 
     {
@@ -3021,11 +3285,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_active_panel(SharedString::from(""));
                     c.nav_and_sync(&ui, &tab.id, &tab.url, true);
                 }
-            } else if let Some(tab) = c.tm.navigate_active("kestrel://extensions") {
+            } else {
                 if let Some(ui) = c.ui() {
                     ui.set_active_panel(SharedString::from(""));
-                    c.nav_and_sync(&ui, &tab.id, &tab.url, true);
                 }
+                let _ = navigate_active_tab_and_sync(&c, "kestrel://extensions", false);
             }
         });
     }
@@ -3391,6 +3655,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let next = !ui.global::<Theme>().get_dark_mode();
                 ui.global::<Theme>().set_dark_mode(next);
                 c.ss.update(|s| s.dark_mode = next);
+                c.eng.set_dark_mode(next);
             }
         });
     }
@@ -3434,10 +3699,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_set_tracking_prevention_requested(move |mode| {
-            c.ss.update(|s| s.tracking_prevention = mode.to_string());
+            let updated = c.ss.update(|s| s.tracking_prevention = mode.to_string());
+            c.eng.set_privacy_preferences(
+                &updated.tracking_prevention,
+                updated.do_not_track,
+                updated.block_third_party_cookies,
+            );
             if let Some(ui) = c.ui() {
                 ui.set_settings_status_banner(SharedString::from(format!(
-                    "Tracking prevention set to \"{}\".",
+                    "Tracking prevention set to \"{}\" (enforced on live requests).",
                     mode
                 )));
                 c.sync(&ui, false);
@@ -3448,7 +3718,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_toggle_do_not_track_requested(move |val| {
-            c.ss.update(|s| s.do_not_track = val);
+            let updated = c.ss.update(|s| s.do_not_track = val);
+            c.eng.set_privacy_preferences(
+                &updated.tracking_prevention,
+                updated.do_not_track,
+                updated.block_third_party_cookies,
+            );
             if let Some(ui) = c.ui() {
                 c.sync(&ui, false);
             }
@@ -3458,7 +3733,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_toggle_block_cookies_requested(move |val| {
-            c.ss.update(|s| s.block_third_party_cookies = val);
+            let updated = c.ss.update(|s| s.block_third_party_cookies = val);
+            c.eng.set_privacy_preferences(
+                &updated.tracking_prevention,
+                updated.do_not_track,
+                updated.block_third_party_cookies,
+            );
             if let Some(ui) = c.ui() {
                 c.sync(&ui, false);
             }
@@ -3503,8 +3783,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_clear_browsing_data_requested(move || {
             c.hs.clear_all();
+            c.eng.clear_browsing_data(true, true);
             if let Some(ui) = c.ui() {
-                ui.set_settings_status_banner(SharedString::from("Cleared browsing history and local cache."));
+                ui.set_settings_status_banner(SharedString::from(
+                    "Cleared browsing history, cookies, cache, and site storage.",
+                ));
                 c.sync(&ui, false);
             }
         });
@@ -3856,13 +4139,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_split_tabs_enabled(next);
                 if next {
                     let cur_split = ui.get_split_url().to_string();
-                    if !cur_split.trim().is_empty() && !cur_split.starts_with("kestrel://") {
+                    if !cur_split.trim().is_empty() && tab_uses_cef(&cur_split, &c.eng) {
                         if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
                             let (_, (sx, sy, sw, sh)) = compute_viewport_layout_rects(&ui);
+                            let mount_url = if is_cef_webui_url(&cur_split) {
+                                resolve_cef_url_for_internal(&cur_split)
+                                    .unwrap_or_else(|| cur_split.clone())
+                            } else {
+                                cur_split
+                            };
                             c.eng.mount_tab_in_hwnd(
                                 "__split_pane__",
                                 hwnd,
-                                &cur_split,
+                                &mount_url,
                                 sx,
                                 sy,
                                 sw,
@@ -3872,6 +4161,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 } else {
                     c.eng.close_tab_browser("__split_pane__");
+                    ui.set_split_can_go_back(false);
+                    ui.set_split_can_go_forward(false);
+                    ui.set_split_is_loading(false);
+                    if ui.get_find_target_split() {
+                        ui.set_find_target_split(false);
+                        ui.set_find_match_label(SharedString::from(""));
+                    }
                 }
                 sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
             }
@@ -3888,15 +4184,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if normalized == "kestrel://start" {
                     c.eng.close_tab_browser("__split_pane__");
                     ui.set_split_url(SharedString::from(""));
+                    ui.set_split_can_go_back(false);
+                    ui.set_split_can_go_forward(false);
+                    ui.set_split_is_loading(false);
+                    if ui.get_find_target_split() {
+                        ui.set_find_target_split(false);
+                        ui.set_find_match_label(SharedString::from(""));
+                    }
                 } else {
                     ui.set_split_url(SharedString::from(normalized.as_str()));
-                    if ui.get_split_tabs_enabled() {
+                    if !tab_uses_cef(&normalized, &c.eng) {
+                        c.eng.close_tab_browser("__split_pane__");
+                        ui.set_split_can_go_back(false);
+                        ui.set_split_can_go_forward(false);
+                        ui.set_split_is_loading(false);
+                        if ui.get_find_target_split() {
+                            ui.set_find_target_split(false);
+                            ui.set_find_match_label(SharedString::from(""));
+                        }
+                    } else if ui.get_split_tabs_enabled() {
                         if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
                             let (_, (sx, sy, sw, sh)) = compute_viewport_layout_rects(&ui);
+                            let mount_url = if is_cef_webui_url(&normalized) {
+                                resolve_cef_url_for_internal(&normalized)
+                                    .unwrap_or_else(|| normalized.clone())
+                            } else {
+                                normalized
+                            };
                             c.eng.mount_tab_in_hwnd(
                                 "__split_pane__",
                                 hwnd,
-                                &normalized,
+                                &mount_url,
                                 sx,
                                 sy,
                                 sw,
@@ -3912,6 +4230,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let c = ctx.clone();
+        app.on_split_go_back_requested(move || {
+            if c.eng.go_back_in_browser("__split_pane__") {
+                if let Some(ui) = c.ui() {
+                    sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_split_go_forward_requested(move || {
+            if c.eng.go_forward_in_browser("__split_pane__") {
+                if let Some(ui) = c.ui() {
+                    sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_split_reload_requested(move || {
+            let _ = c.eng.reload_tab("__split_pane__");
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_split_stop_load_requested(move || {
+            let _ = c.eng.stop_tab_load("__split_pane__");
+        });
+    }
+
+    {
+        let c = ctx.clone();
         app.on_open_split_in_main_requested(move || {
             if let Some(ui) = c.ui() {
                 let raw = ui.get_split_url().to_string();
@@ -3920,20 +4274,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     raw
                 };
-                let prev_was_internal = c
-                    .tm
-                    .active_tab()
-                    .map(|t| t.url.starts_with("kestrel://"))
-                    .unwrap_or(false);
-                if let Some(tab) = c.tm.navigate_active(&target) {
-                    if !tab.url.starts_with("kestrel://")
-                        && prev_was_internal
-                        && c.eng.has_tab_browser(&tab.id)
-                    {
-                        c.eng.close_tab_browser(&tab.id);
-                    }
-                    c.nav_and_sync(&ui, &tab.id, &tab.url, true);
-                }
+                let _ = navigate_active_tab_and_sync(&c, &target, false);
             }
         });
     }
@@ -3962,6 +4303,193 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    {
+        let c = ctx.clone();
+        app.on_allow_cert_error_requested(move |prompt_id| {
+            let pid = prompt_id.as_str().trim().parse::<u64>().unwrap_or(0);
+            if let Some(ui) = c.ui() {
+                ui.set_ssl_warning_prompt_id(SharedString::from(""));
+                if ui.get_active_panel() == "cert-warning" {
+                    ui.set_active_panel(SharedString::from(""));
+                    ui.invoke_panel_changed(SharedString::from(""));
+                }
+            }
+            if pid != 0 {
+                if let Some(tab_id) = c.eng.resolve_cert_prompt(pid, true) {
+                    c.eng.focus_tab_browser(&tab_id);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_cancel_cert_error_requested(move |prompt_id| {
+            let pid = prompt_id.as_str().trim().parse::<u64>().unwrap_or(0);
+            if let Some(ui) = c.ui() {
+                ui.set_ssl_warning_prompt_id(SharedString::from(""));
+                if ui.get_active_panel() == "cert-warning" {
+                    ui.set_active_panel(SharedString::from(""));
+                    ui.invoke_panel_changed(SharedString::from(""));
+                }
+            }
+            if pid != 0 {
+                let _ = c.eng.resolve_cert_prompt(pid, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_accept_js_dialog_requested(move |prompt_id, user_input, suppress| {
+            let pid = prompt_id.as_str().trim().parse::<u64>().unwrap_or(0);
+            if let Some(ui) = c.ui() {
+                ui.set_js_dialog_id(SharedString::from(""));
+                ui.set_js_dialog_suppress_checked(false);
+                if ui.get_active_panel() == "js-dialog" {
+                    ui.set_active_panel(SharedString::from(""));
+                    ui.invoke_panel_changed(SharedString::from(""));
+                }
+            }
+            if pid != 0 {
+                if let Some(tab_id) =
+                    c.eng
+                        .resolve_js_dialog(pid, true, user_input.as_str(), suppress)
+                {
+                    if tab_id != "popup" {
+                        c.eng.focus_tab_browser(&tab_id);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_cancel_js_dialog_requested(move |prompt_id, suppress| {
+            let pid = prompt_id.as_str().trim().parse::<u64>().unwrap_or(0);
+            if let Some(ui) = c.ui() {
+                ui.set_js_dialog_id(SharedString::from(""));
+                ui.set_js_dialog_suppress_checked(false);
+                if ui.get_active_panel() == "js-dialog" {
+                    ui.set_active_panel(SharedString::from(""));
+                    ui.invoke_panel_changed(SharedString::from(""));
+                }
+            }
+            if pid != 0 {
+                if let Some(tab_id) = c.eng.resolve_js_dialog(pid, false, "", suppress) {
+                    if tab_id != "popup" {
+                        c.eng.focus_tab_browser(&tab_id);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_respond_site_permission_requested(move |prompt_id, action, remember| {
+            let pid = prompt_id.as_str().trim().parse::<u64>().unwrap_or(0);
+            if let Some(ui) = c.ui() {
+                ui.set_perm_prompt_id(SharedString::from(""));
+                if ui.get_active_panel() == "site-permission" {
+                    ui.set_active_panel(SharedString::from(""));
+                    ui.invoke_panel_changed(SharedString::from(""));
+                }
+            }
+            if pid != 0 {
+                if let Some((tab_id, persistent_update)) =
+                    c.eng
+                        .resolve_permission_prompt(pid, action.as_str(), remember)
+                {
+                    if let Some((origin, perm_keys, decision)) = persistent_update {
+                        c.ss.update(|s| {
+                            let entry = s.site_permissions.entry(origin).or_default();
+                            for k in perm_keys {
+                                entry.insert(k, decision.clone());
+                            }
+                        });
+                        if let Some(ui) = c.ui() {
+                            c.sync(&ui, false);
+                        }
+                    }
+                    if tab_id != "popup" {
+                        c.eng.focus_tab_browser(&tab_id);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_reset_site_permissions_requested(move || {
+            c.ss.clear_site_permissions();
+            c.eng.set_site_permissions(HashMap::new());
+            if let Some(ui) = c.ui() {
+                ui.set_settings_status_banner(SharedString::from(
+                    "Reset all saved site permissions for camera, mic, location, notifications & clipboard.",
+                ));
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_respond_external_protocol_requested(move |prompt_id, allow, remember| {
+            let pid = prompt_id.as_str().trim().parse::<u64>().unwrap_or(0);
+            let owner_hwnd = if let Some(ui) = c.ui() {
+                if ui.get_active_panel() == "external-protocol" {
+                    ui.set_ext_proto_prompt_id(SharedString::from(""));
+                    ui.set_active_panel(SharedString::from(""));
+                    ui.invoke_panel_changed(SharedString::from(""));
+                }
+                resolve_win32_hwnd(ui.window()).unwrap_or(0)
+            } else {
+                0
+            };
+            if pid != 0 {
+                if let Some((tab_id, launch_url, new_allowlist_entry)) =
+                    c.eng.resolve_external_prompt(pid, allow, remember)
+                {
+                    if let Some(entry) = new_allowlist_entry {
+                        c.ss.update(|s| {
+                            if !s.external_protocol_allowlist.iter().any(|x| x == &entry) {
+                                s.external_protocol_allowlist.push(entry);
+                            }
+                        });
+                        if let Some(ui) = c.ui() {
+                            c.sync(&ui, false);
+                        }
+                    }
+                    if let Some(uri) = launch_url {
+                        if let Err(err) = open_external_protocol_uri(owner_hwnd, &uri) {
+                            tracing::warn!(error = %err, "Failed to launch external protocol URI");
+                        }
+                    }
+                    if tab_id != "popup" {
+                        c.eng.focus_tab_browser(&tab_id);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_reset_external_protocols_requested(move || {
+            c.ss.clear_external_protocols();
+            c.eng.set_external_protocol_allowlist(Vec::new());
+            if let Some(ui) = c.ui() {
+                ui.set_settings_status_banner(SharedString::from(
+                    "Reset all remembered external application permissions.",
+                ));
+                c.sync(&ui, false);
+            }
+        });
+    }
+
     // ========================================================================
     // Periodic timer: Chromium updates, context menus, history, and HWND resize
     // ========================================================================
@@ -3970,9 +4498,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         let last_size = Rc::new(RefCell::new((0u32, 0u32)));
         let last_popup = Rc::new(RefCell::new((String::new(), 0i32, 0i32, 0i32, 0i32)));
+        let last_status_cutout = Rc::new(RefCell::new((0i32, 0i32, 0i32, 0i32)));
+        let last_tooltip_cutout = Rc::new(RefCell::new((0i32, 0i32, 0i32, 0i32)));
         let last_ext_popup = Rc::new(RefCell::new((false, 0i32, 0i32, 0i32, 0i32)));
         let last_child_focused = Cell::new(false);
         let last_dl_epoch = Cell::new(c.ds.change_epoch());
+        let zoom_poll_tick = Cell::new(0u8);
 
         sync_timer.start(
             slint::TimerMode::Repeated,
@@ -4006,10 +4537,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     || (!ui.get_active_panel().is_empty() && ui.get_active_panel() != "ext-popup");
                 c.eng.set_ui_holds_focus(ui_holds_focus);
 
+                let in_dom_fs = c.dom_fs_tab_id.borrow().is_some();
                 c.eng.set_intercept_escape_shortcut(
                     !ui.get_active_panel().is_empty()
                         || ui.get_find_bar_open()
-                        || ui.get_is_fullscreen(),
+                        || (ui.get_is_fullscreen() && !in_dom_fs),
                 );
 
                 for shortcut in c.eng.drain_shortcut_events() {
@@ -4069,8 +4601,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "view-source" => ui.invoke_view_source_requested(),
                         "escape" => {
                             if !ui.get_active_panel().is_empty() {
-                                ui.set_active_panel(SharedString::from(""));
-                                ui.invoke_panel_changed(SharedString::from(""));
+                                if ui.get_active_panel() == "cert-warning" {
+                                    let pid = ui.get_ssl_warning_prompt_id();
+                                    ui.invoke_cancel_cert_error_requested(pid);
+                                } else if ui.get_active_panel() == "js-dialog" {
+                                    let pid = ui.get_js_dialog_id();
+                                    let suppress = ui.get_js_dialog_suppress_checked();
+                                    ui.invoke_cancel_js_dialog_requested(pid, suppress);
+                                } else if ui.get_active_panel() == "site-permission" {
+                                    let pid = ui.get_perm_prompt_id();
+                                    ui.invoke_respond_site_permission_requested(
+                                        pid,
+                                        SharedString::from("dismiss"),
+                                        false,
+                                    );
+                                } else if ui.get_active_panel() == "external-protocol" {
+                                    let pid = ui.get_ext_proto_prompt_id();
+                                    ui.invoke_respond_external_protocol_requested(pid, false, false);
+                                } else {
+                                    ui.set_active_panel(SharedString::from(""));
+                                    ui.invoke_panel_changed(SharedString::from(""));
+                                }
                                 if let Some(active) = c.tm.active_tab() {
                                     if !active.url.starts_with("kestrel://") {
                                         c.eng.focus_tab_browser(&active.id);
@@ -4093,9 +4644,231 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let (updates, popups) = c.eng.drain_tab_updates();
                 let ctx_menus = c.eng.drain_context_menu_events();
+                let fs_events = c.eng.drain_fullscreen_events();
+                let cancelled_js_dialogs = c.eng.drain_cancelled_js_dialogs();
+                let cancelled_perm_prompts = c.eng.drain_cancelled_permission_prompts();
+                let cancelled_ext_prompts = c.eng.drain_cancelled_external_prompts();
+                let ext_launches = c.eng.drain_external_launches();
                 let find_results = c.eng.drain_find_results();
                 let dl_events = c.eng.drain_download_events();
                 let mut ui_dirty = false;
+
+                if !ext_launches.is_empty() {
+                    let owner_hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
+                    for uri in ext_launches {
+                        if let Err(err) = open_external_protocol_uri(owner_hwnd, &uri) {
+                            tracing::warn!(error = %err, "Failed to auto-launch external protocol URI");
+                        }
+                    }
+                }
+
+                if ui.get_active_panel() == "js-dialog" {
+                    let cur_js_id = ui
+                        .get_js_dialog_id()
+                        .as_str()
+                        .trim()
+                        .parse::<u64>()
+                        .unwrap_or(0);
+                    if cur_js_id != 0 && cancelled_js_dialogs.contains(&cur_js_id) {
+                        ui.set_js_dialog_id(SharedString::from(""));
+                        ui.set_js_dialog_suppress_checked(false);
+                        ui.set_active_panel(SharedString::from(""));
+                        ui.invoke_panel_changed(SharedString::from(""));
+                        ui_dirty = true;
+                    }
+                }
+
+                if ui.get_active_panel() == "site-permission" {
+                    let cur_perm_id = ui
+                        .get_perm_prompt_id()
+                        .as_str()
+                        .trim()
+                        .parse::<u64>()
+                        .unwrap_or(0);
+                    if cur_perm_id != 0 && cancelled_perm_prompts.contains(&cur_perm_id) {
+                        ui.set_perm_prompt_id(SharedString::from(""));
+                        ui.set_active_panel(SharedString::from(""));
+                        ui.invoke_panel_changed(SharedString::from(""));
+                        ui_dirty = true;
+                    }
+                }
+
+                if ui.get_active_panel() == "external-protocol" {
+                    let cur_ext_id = ui
+                        .get_ext_proto_prompt_id()
+                        .as_str()
+                        .trim()
+                        .parse::<u64>()
+                        .unwrap_or(0);
+                    if cur_ext_id != 0 && cancelled_ext_prompts.contains(&cur_ext_id) {
+                        ui.set_ext_proto_prompt_id(SharedString::from(""));
+                        ui.set_active_panel(SharedString::from(""));
+                        ui.invoke_panel_changed(SharedString::from(""));
+                        ui_dirty = true;
+                    }
+                }
+
+                if ui.get_active_panel() != "cert-warning"
+                    && ui.get_active_panel() != "js-dialog"
+                    && ui.get_active_panel() != "site-permission"
+                    && ui.get_active_panel() != "external-protocol"
+                {
+                    if let Some(prompt) = c.eng.pop_next_cert_prompt() {
+                        ui.set_ssl_warning_prompt_id(SharedString::from(prompt.id.to_string()));
+                        ui.set_ssl_warning_host(SharedString::from(prompt.host));
+                        ui.set_ssl_warning_url(SharedString::from(prompt.url));
+                        ui.set_ssl_warning_error(SharedString::from(prompt.error_label));
+                        c.eng.set_ui_holds_focus(true);
+                        c.eng.focus_parent_window();
+                        ui.set_active_panel(SharedString::from("cert-warning"));
+                        ui.invoke_panel_changed(SharedString::from("cert-warning"));
+                        ui_dirty = true;
+                    } else if let Some(dlg) = c.eng.pop_next_js_dialog() {
+                        if dlg.tab_id != "popup"
+                            && dlg.tab_id != "__split_pane__"
+                            && dlg.tab_id != "__ext_popup__"
+                            && c.tm.active_tab().map(|t| t.id != dlg.tab_id).unwrap_or(false)
+                        {
+                            c.tm.set_active(&dlg.tab_id);
+                        }
+                        ui.set_js_dialog_id(SharedString::from(dlg.id.to_string()));
+                        ui.set_js_dialog_kind(SharedString::from(dlg.kind));
+                        ui.set_js_dialog_title(SharedString::from(dlg.title));
+                        ui.set_js_dialog_origin(SharedString::from(dlg.origin));
+                        ui.set_js_dialog_message(SharedString::from(dlg.message));
+                        ui.set_js_dialog_input(SharedString::from(dlg.default_text));
+                        ui.set_js_dialog_can_suppress(dlg.can_suppress);
+                        ui.set_js_dialog_suppress_checked(false);
+                        c.eng.set_ui_holds_focus(true);
+                        c.eng.focus_parent_window();
+                        ui.set_active_panel(SharedString::from("js-dialog"));
+                        ui.invoke_panel_changed(SharedString::from("js-dialog"));
+                        ui_dirty = true;
+                    } else if let Some(perm) = c.eng.pop_next_permission_prompt() {
+                        if perm.tab_id != "popup"
+                            && perm.tab_id != "__split_pane__"
+                            && perm.tab_id != "__ext_popup__"
+                            && c.tm.active_tab().map(|t| t.id != perm.tab_id).unwrap_or(false)
+                        {
+                            c.tm.set_active(&perm.tab_id);
+                        }
+                        ui.set_perm_prompt_id(SharedString::from(perm.id.to_string()));
+                        ui.set_perm_prompt_origin(SharedString::from(perm.origin));
+                        ui.set_perm_prompt_summary(SharedString::from(perm.summary));
+                        ui.set_perm_prompt_detail(SharedString::from(perm.detail));
+                        ui.set_perm_prompt_category(SharedString::from(perm.category));
+                        ui.set_perm_prompt_is_incognito(perm.is_incognito);
+                        ui.set_perm_prompt_remember(perm.can_remember_default);
+                        c.eng.set_ui_holds_focus(true);
+                        c.eng.focus_parent_window();
+                        ui.set_active_panel(SharedString::from("site-permission"));
+                        ui.invoke_panel_changed(SharedString::from("site-permission"));
+                        ui_dirty = true;
+                    } else if let Some(ext_prompt) = c.eng.pop_next_external_prompt() {
+                        if ext_prompt.tab_id != "popup"
+                            && ext_prompt.tab_id != "__split_pane__"
+                            && ext_prompt.tab_id != "__ext_popup__"
+                            && c.tm.active_tab().map(|t| t.id != ext_prompt.tab_id).unwrap_or(false)
+                        {
+                            c.tm.set_active(&ext_prompt.tab_id);
+                        }
+                        ui.set_ext_proto_prompt_id(SharedString::from(ext_prompt.id.to_string()));
+                        ui.set_ext_proto_scheme(SharedString::from(ext_prompt.scheme));
+                        ui.set_ext_proto_app_label(SharedString::from(ext_prompt.app_label));
+                        ui.set_ext_proto_origin(SharedString::from(ext_prompt.origin));
+                        ui.set_ext_proto_url(SharedString::from(ext_prompt.url));
+                        ui.set_ext_proto_is_incognito(ext_prompt.is_incognito);
+                        ui.set_ext_proto_can_remember(ext_prompt.can_remember);
+                        ui.set_ext_proto_remember(false);
+                        c.eng.set_ui_holds_focus(true);
+                        c.eng.focus_parent_window();
+                        ui.set_active_panel(SharedString::from("external-protocol"));
+                        ui.invoke_panel_changed(SharedString::from("external-protocol"));
+                        ui_dirty = true;
+                    }
+                }
+
+                for (fs_tid, enter) in fs_events {
+                    let is_relevant = (fs_tid == "__split_pane__" && ui.get_split_tabs_enabled())
+                        || c.tm.active_tab().map(|t| t.id == fs_tid).unwrap_or(false);
+                    if !is_relevant {
+                        if enter {
+                            c.eng.exit_dom_fullscreen(&fs_tid);
+                        }
+                        continue;
+                    }
+                    if enter {
+                        let already_win_fs = ui.get_is_fullscreen();
+                        if c.dom_fs_tab_id.borrow().is_none() {
+                            c.was_win_fs_before_dom.set(already_win_fs);
+                        }
+                        *c.dom_fs_tab_id.borrow_mut() = Some(fs_tid.clone());
+                        if !already_win_fs {
+                            ui.window().with_winit_window(|w| {
+                                w.set_fullscreen(Some(
+                                    slint::winit_030::winit::window::Fullscreen::Borderless(
+                                        w.current_monitor(),
+                                    ),
+                                ));
+                            });
+                            ui.set_is_fullscreen(true);
+                        }
+                        if !ui.get_active_panel().is_empty() {
+                            if ui.get_active_panel() == "cert-warning" {
+                                let pid = ui.get_ssl_warning_prompt_id();
+                                ui.invoke_cancel_cert_error_requested(pid);
+                            } else if ui.get_active_panel() == "js-dialog" {
+                                let pid = ui.get_js_dialog_id();
+                                let suppress = ui.get_js_dialog_suppress_checked();
+                                ui.invoke_cancel_js_dialog_requested(pid, suppress);
+                            } else if ui.get_active_panel() == "site-permission" {
+                                let pid = ui.get_perm_prompt_id();
+                                ui.invoke_respond_site_permission_requested(
+                                    pid,
+                                    SharedString::from("dismiss"),
+                                    false,
+                                );
+                            } else if ui.get_active_panel() == "external-protocol" {
+                                let pid = ui.get_ext_proto_prompt_id();
+                                ui.invoke_respond_external_protocol_requested(pid, false, false);
+                            } else {
+                                ui.set_active_panel(SharedString::from(""));
+                                ui.invoke_panel_changed(SharedString::from(""));
+                            }
+                        }
+                        ui.invoke_clear_text_focus();
+                        c.eng.set_ui_holds_focus(false);
+                        c.eng.focus_tab_browser(&fs_tid);
+                        ui_dirty = true;
+                    } else if c.dom_fs_tab_id.borrow().as_deref() == Some(fs_tid.as_str()) {
+                        *c.dom_fs_tab_id.borrow_mut() = None;
+                        let was_win_fs = c.was_win_fs_before_dom.replace(false);
+                        if !was_win_fs && ui.get_is_fullscreen() {
+                            ui.window().with_winit_window(|w| {
+                                w.set_fullscreen(None);
+                            });
+                            ui.set_is_fullscreen(false);
+                        }
+                        ui_dirty = true;
+                    }
+                }
+
+                if let Some(fs_tid) = c.dom_fs_tab_id.borrow().clone() {
+                    let still_active = (fs_tid == "__split_pane__" && ui.get_split_tabs_enabled())
+                        || c.tm.active_tab().map(|t| t.id == fs_tid).unwrap_or(false);
+                    if !still_active {
+                        c.eng.exit_dom_fullscreen(&fs_tid);
+                        *c.dom_fs_tab_id.borrow_mut() = None;
+                        let was_win_fs = c.was_win_fs_before_dom.replace(false);
+                        if !was_win_fs && ui.get_is_fullscreen() {
+                            ui.window().with_winit_window(|w| {
+                                w.set_fullscreen(None);
+                            });
+                            ui.set_is_fullscreen(false);
+                        }
+                        ui_dirty = true;
+                    }
+                }
 
                 for snap in dl_events {
                     c.ds.upsert_from_cef(snap);
@@ -4107,25 +4880,68 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 for upd in updates {
-                    if upd.tab_id == "__split_pane__" || upd.tab_id == "__ext_popup__" {
+                    if upd.tab_id == "__ext_popup__" {
                         continue;
                     }
-                    let new_url_opt = upd.url.clone();
+                    if upd.tab_id == "__split_pane__" {
+                        if let Some(ref u) = upd.url {
+                            let trimmed = u.trim();
+                            if !trimmed.is_empty()
+                                && !trimmed.starts_with("about:")
+                                && !trimmed.starts_with("http://127.0.0.1:")
+                                && ui.get_split_url().as_str() != trimmed
+                            {
+                                ui.set_split_url(SharedString::from(trimmed));
+                            }
+                        }
+                        if let Some(loading) = upd.is_loading {
+                            if ui.get_split_is_loading() != loading {
+                                ui.set_split_is_loading(loading);
+                            }
+                        }
+                        if ui.get_split_can_go_back() != upd.can_go_back {
+                            ui.set_split_can_go_back(upd.can_go_back);
+                        }
+                        if ui.get_split_can_go_forward() != upd.can_go_forward {
+                            ui.set_split_can_go_forward(upd.can_go_forward);
+                        }
+                        continue;
+                    }
+                    let prev_tab_url = c.tm.get_tab(&upd.tab_id).map(|t| t.url);
+                    let had_explicit_url = upd.url.is_some();
+                    let new_url_opt = upd.url.clone().or_else(|| {
+                        upd.nav_history
+                            .as_ref()
+                            .and_then(|(entries, idx)| entries.get(*idx).cloned())
+                    });
                     let new_title_opt = upd.title.clone();
+                    if let Some(z) = upd.zoom_percent {
+                        if c.tm.set_tab_zoom_percent(&upd.tab_id, z) {
+                            ui_dirty = true;
+                        }
+                    }
                     if c.tm.update_tab_metadata(
                         &upd.tab_id,
                         upd.title,
                         upd.url,
                         upd.favicon_url,
                         upd.is_loading,
+                        upd.loading_progress,
                         upd.can_go_back,
                         upd.can_go_forward,
+                        upd.nav_history,
                     ) {
                         if let Some(ref u) = new_url_opt {
-                            let resolved_title = new_title_opt
-                                .or_else(|| c.tm.get_tab(&upd.tab_id).map(|t| t.title))
-                                .unwrap_or_else(|| u.clone());
-                            c.record_visit_if_allowed(&upd.tab_id, u, &resolved_title);
+                            let url_changed = prev_tab_url.as_deref() != Some(u.as_str());
+                            if (had_explicit_url || url_changed)
+                                && !is_internal_url(u)
+                                && !u.starts_with("about:")
+                            {
+                                let resolved_title = new_title_opt
+                                    .or_else(|| c.tm.get_tab(&upd.tab_id).map(|t| t.title))
+                                    .unwrap_or_else(|| u.clone());
+                                c.record_visit_if_allowed(&upd.tab_id, u, &resolved_title);
+                            }
                         }
                         ui_dirty = true;
                     }
@@ -4151,8 +4967,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 if ui.get_find_bar_open() && !ui.get_find_query().is_empty() {
-                    if let Some(active) = c.tm.active_tab() {
-                        if let Some((count, active_match)) = find_results.get(&active.id) {
+                    if let Some(target_id) = active_find_target(&ui, &c.tm, &c.eng) {
+                        if let Some((count, active_match)) = find_results.get(&target_id) {
                             let label = if *count <= 0 {
                                 "No matches".to_string()
                             } else {
@@ -4242,28 +5058,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui_dirty = true;
                 }
 
-                for popup_url in popups {
-                    let low_pop = popup_url.trim().to_ascii_lowercase();
+                for popup in popups {
+                    let low_pop = popup.url.trim().to_ascii_lowercase();
                     if low_pop.starts_with("chrome://")
                         || low_pop.starts_with("chrome-extension://")
                         || low_pop.starts_with("devtools://")
                     {
                         continue;
                     }
+                    let active_snap = c.tm.active_tab();
                     let use_incog = c.is_incognito_window
-                        || c.tm
-                            .active_tab()
+                        || active_snap
+                            .as_ref()
                             .map(|t| t.is_incognito)
                             .unwrap_or(false);
-                    let tab = if use_incog {
-                        c.tm.open_incognito_tab(&popup_url)
+                    let tab = if let Some(ref anchor) = active_snap {
+                        c.tm.open_tab_after_with_options(
+                            &anchor.id,
+                            &popup.url,
+                            None,
+                            use_incog,
+                            !popup.background,
+                        )
+                    } else if use_incog {
+                        c.tm.open_incognito_tab(&popup.url)
                     } else {
-                        c.tm.open_tab(&popup_url, None)
+                        c.tm.open_tab(&popup.url, None)
                     };
                     c.record_visit_if_allowed(&tab.id, &tab.url, &tab.title);
                     if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
                         let ((mx, my, mw, mh), _) = compute_viewport_layout_rects(&ui);
-                        c.eng.mount_tab_in_hwnd_with_options(
+                        c.eng.mount_tab_in_hwnd_full(
                             &tab.id,
                             hwnd,
                             &tab.url,
@@ -4272,6 +5097,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             mw,
                             mh,
                             tab.is_incognito,
+                            !popup.background,
                         );
                     }
                     ui_dirty = true;
@@ -4279,7 +5105,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 if let Some(ev) = ctx_menus.into_iter().last() {
                     let scale = ui.window().scale_factor().max(1.0);
-                    let header_logical = 76.0 + if ui.get_find_bar_open() { 38.0 } else { 0.0 };
+                    let header_logical = if ui.get_is_fullscreen() {
+                        0.0
+                    } else {
+                        76.0 + if ui.get_find_bar_open() { 38.0 } else { 0.0 }
+                    };
                     let (px, py) = if ev.tab_id == "__split_pane__" && ui.get_split_tabs_enabled()
                     {
                         let (_, (sx, sy, _, _)) = compute_viewport_layout_rects(&ui);
@@ -4354,12 +5184,86 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
 
+                let scale = ui.window().scale_factor().max(1.0);
+                let next_zoom_tick = (zoom_poll_tick.get() + 1) % 4;
+                zoom_poll_tick.set(next_zoom_tick);
+                if let Some(active) = c.tm.active_tab() {
+                    if next_zoom_tick == 0
+                        && tab_uses_cef(&active.url, &c.eng)
+                        && c.eng.has_tab_browser(&active.id)
+                    {
+                        c.eng.request_zoom_sync(&active.id);
+                    }
+                    let is_webui = is_cef_webui_url(&active.url) && c.eng.is_cef_ready();
+                    let main_web = !is_internal_url(&active.url) || is_webui;
+                    let split_url = ui.get_split_url().to_string();
+                    let split_web = ui.get_split_tabs_enabled()
+                        && !split_url.trim().is_empty()
+                        && tab_uses_cef(&split_url, &c.eng);
+                    let (hover_url, hover_in_split, tip_text, tip_x_px, tip_y_px) =
+                        if main_web || split_web {
+                            c.eng.active_display_overlays(&active.id, main_web, split_web)
+                        } else {
+                            (String::new(), false, String::new(), 0, 0)
+                        };
+                    if ui.get_link_hover_url().as_str() != hover_url {
+                        ui.set_link_hover_url(SharedString::from(hover_url));
+                    }
+                    if ui.get_link_hover_in_split() != hover_in_split {
+                        ui.set_link_hover_in_split(hover_in_split);
+                    }
+                    let tip_x_log = (tip_x_px as f32) / scale;
+                    let tip_y_log = (tip_y_px as f32) / scale;
+                    if ui.get_html_tooltip_text().as_str() != tip_text {
+                        ui.set_html_tooltip_text(SharedString::from(tip_text.as_str()));
+                    }
+                    if !tip_text.is_empty() {
+                        if (ui.get_html_tooltip_x() - tip_x_log).abs() > 0.5 {
+                            ui.set_html_tooltip_x(tip_x_log);
+                        }
+                        if (ui.get_html_tooltip_y() - tip_y_log).abs() > 0.5 {
+                            ui.set_html_tooltip_y(tip_y_log);
+                        }
+                    }
+                } else {
+                    if !ui.get_link_hover_url().is_empty() {
+                        ui.set_link_hover_url(SharedString::from(""));
+                    }
+                    if !ui.get_html_tooltip_text().is_empty() {
+                        ui.set_html_tooltip_text(SharedString::from(""));
+                    }
+                }
+
+                let cur_status_tuple = compute_status_cutout(&ui).unwrap_or((0, 0, 0, 0));
+                let status_cutout_changed = {
+                    let mut prev = last_status_cutout.borrow_mut();
+                    if *prev != cur_status_tuple {
+                        *prev = cur_status_tuple;
+                        true
+                    } else {
+                        false
+                    }
+                };
+
+                let cur_tooltip_tuple = compute_tooltip_cutout(&ui).unwrap_or((0, 0, 0, 0));
+                let tooltip_cutout_changed = {
+                    let mut prev = last_tooltip_cutout.borrow_mut();
+                    if *prev != cur_tooltip_tuple {
+                        *prev = cur_tooltip_tuple;
+                        true
+                    } else {
+                        false
+                    }
+                };
+
                 if ui_dirty {
                     c.sync(&ui, false);
                 }
                 if ui_dirty
                     || size_changed
                     || popup_changed
+                    || status_cutout_changed
+                    || tooltip_cutout_changed
                     || ext_popup_changed
                     || c.eng.has_pending_browsers()
                 {
@@ -4404,6 +5308,8 @@ fn sync_ui_from_state(
         effective_download_dir(&settings).to_string_lossy().to_string(),
     ));
     ui.set_ask_where_to_save(settings.ask_where_to_save);
+    ui.set_site_permissions_count(settings.site_permissions.len() as i32);
+    ui.set_external_protocols_count(settings.external_protocol_allowlist.len() as i32);
     if force_url_sync {
         ui.set_startup_url(SharedString::from(settings.startup_url.clone()));
     }
@@ -4537,6 +5443,7 @@ fn sync_ui_from_state(
     if let Some(tab) = active {
         let is_internal = tab.url.starts_with("kestrel://") || tab.url.is_empty();
         let is_start = tab.url == "kestrel://start" || tab.url.is_empty();
+        let prev_tab_id = last_synced_url_tab.borrow().clone();
         let tab_changed = {
             let mut prev = last_synced_url_tab.borrow_mut();
             if *prev != tab.id {
@@ -4546,10 +5453,22 @@ fn sync_ui_from_state(
                 false
             }
         };
+        if tab_changed && !prev_tab_id.is_empty() {
+            eng.stop_finding(&prev_tab_id, true);
+            if !ui.get_find_target_split() {
+                eng.stop_finding(&tab.id, true);
+                ui.set_find_match_label(SharedString::from(""));
+                if ui.get_find_bar_open() {
+                    ui.set_find_bar_open(false);
+                    ui.set_find_query(SharedString::from(""));
+                }
+            }
+        }
         ui.set_active_page_url(SharedString::from(tab.url.clone()));
         ui.set_is_internal_page(is_internal);
         ui.set_is_secure_https(tab.url.starts_with("https://"));
         ui.set_is_page_loading(tab.is_loading);
+        ui.set_page_load_progress(tab.loading_progress);
         ui.set_has_closed_tab(tm.has_closed_tabs());
         if tab_changed || force_url_sync {
             ui.set_url_copied(false);
@@ -4568,6 +5487,14 @@ fn sync_ui_from_state(
         ui.set_active_tab_pinned(tab.is_pinned);
         ui.set_active_tab_incognito(tab.is_incognito);
         ui.set_active_tab_muted(tab.is_muted);
+        let uses_cef = tab_uses_cef(&tab.url, eng);
+        let target_zoom = if uses_cef { tab.zoom_percent } else { 100 };
+        if ui.get_zoom_percent() != target_zoom {
+            ui.set_zoom_percent(target_zoom);
+        }
+        if tab_changed && uses_cef && eng.has_tab_browser(&tab.id) {
+            eng.request_zoom_sync(&tab.id);
+        }
         let cws_id = modules::extension_host::extract_store_id_from_browsing_url(&tab.url)
             .map(|(_, id)| id)
             .unwrap_or_default();

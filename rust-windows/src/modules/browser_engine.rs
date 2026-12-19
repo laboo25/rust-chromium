@@ -1,21 +1,40 @@
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use crate::modules::cef_bindings::{
-    cef_string_to_rust, consume_cef_userfree_string, extract_cef_string_list, CefApp,
-    CefBaseRefCounted, CefBeforeDownloadCallback, CefBrowser, CefBrowserSettings, CefClient,
-    CefCommandLine, CefContextMenuHandler, CefContextMenuParams, CefDisplayHandler,
-    CefDownloadHandler, CefDownloadItem, CefDownloadItemCallback, CefFindHandler,
-    CefFocusHandler, CefFrame, CefKeyEvent, CefKeyboardHandler, CefLifeSpanHandler,
-    CefLoadHandler, CefMainArgs, CefMenuModel, CefPoint, CefRect, CefRequestContextSettings,
-    CefRunContextMenuCallback, CefSettings, CefStringUtf16, CefWindowInfo, LoadedCefApi,
-    OwnedCefString, EVENTFLAG_ALT_DOWN, EVENTFLAG_CONTROL_DOWN, EVENTFLAG_SHIFT_DOWN,
-    FOCUS_SOURCE_NAVIGATION, KEYEVENT_RAWKEYDOWN,
+    assign_cef_string_utf16, cef_string_to_rust, consume_cef_userfree_string,
+    extract_cef_string_list, CefApp, CefBaseRefCounted, CefBeforeDownloadCallback, CefBrowser,
+    CefBrowserSettings, CefCallback, CefClient, CefCommandLine, CefContextMenuHandler,
+    CefContextMenuParams, CefDisplayHandler, CefDownloadHandler, CefDownloadItem,
+    CefDownloadItemCallback, CefFindHandler, CefFocusHandler, CefFrame, CefJSDialogCallback,
+    CefJSDialogHandler, CefKeyEvent, CefKeyboardHandler, CefLifeSpanHandler, CefLoadHandler,
+    CefMainArgs, CefMediaAccessCallback, CefMenuModel, CefNavigationEntry,
+    CefNavigationEntryVisitor, CefPermissionHandler, CefPermissionPromptCallback, CefPoint,
+    CefPopupFeatures, CefRect, CefRequest, CefRequestContextSettings,
+    CefRequestHandler, CefResourceRequestHandler, CefRunContextMenuCallback, CefSettings,
+    CefStringUtf16, CefTask, CefWindowInfo, LoadedCefApi, OwnedCefString,
+    CefCookieAccessFilter, CefDeleteCookiesCallback, get_global_cookie_manager, post_cef_ui_task,
+    CEF_MEDIA_PERMISSION_DESKTOP_AUDIO_CAPTURE,
+    CEF_MEDIA_PERMISSION_DESKTOP_VIDEO_CAPTURE, CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE,
+    CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE, CEF_PERMISSION_RESULT_ACCEPT,
+    CEF_PERMISSION_RESULT_DENY, CEF_PERMISSION_RESULT_DISMISS, CEF_PERMISSION_TYPE_AR_SESSION,
+    CEF_PERMISSION_TYPE_CAMERA_PAN_TILT_ZOOM, CEF_PERMISSION_TYPE_CAMERA_STREAM,
+    CEF_PERMISSION_TYPE_CLIPBOARD, CEF_PERMISSION_TYPE_GEOLOCATION,
+    CEF_PERMISSION_TYPE_HAND_TRACKING, CEF_PERMISSION_TYPE_IDLE_DETECTION,
+    CEF_PERMISSION_TYPE_LOCAL_FONTS, CEF_PERMISSION_TYPE_MIC_STREAM,
+    CEF_PERMISSION_TYPE_MIDI_SYSEX, CEF_PERMISSION_TYPE_MULTIPLE_DOWNLOADS,
+    CEF_PERMISSION_TYPE_NOTIFICATIONS, CEF_PERMISSION_TYPE_STORAGE_ACCESS,
+    CEF_PERMISSION_TYPE_TOP_LEVEL_STORAGE_ACCESS, CEF_PERMISSION_TYPE_VR_SESSION,
+    CEF_PERMISSION_TYPE_WINDOW_MANAGEMENT, CEF_WOD_NEW_BACKGROUND_TAB,
+    CEF_WOD_NEW_FOREGROUND_TAB, CEF_WOD_NEW_POPUP, CEF_WOD_NEW_WINDOW, EVENTFLAG_ALT_DOWN,
+    EVENTFLAG_CONTROL_DOWN, EVENTFLAG_SHIFT_DOWN, FOCUS_SOURCE_NAVIGATION, JSDIALOGTYPE_ALERT,
+    JSDIALOGTYPE_CONFIRM, JSDIALOGTYPE_PROMPT, KEYEVENT_RAWKEYDOWN, RT_MAIN_FRAME, RV_CANCEL,
+    RV_CONTINUE,
 };
 use crate::modules::download_store::{unique_download_path, CefDownloadSnapshot};
 use crate::modules::extension_host::LiveExtensionScript;
@@ -103,8 +122,11 @@ pub struct TabCefUpdate {
     pub url: Option<String>,
     pub favicon_url: Option<String>,
     pub is_loading: Option<bool>,
+    pub loading_progress: Option<f32>,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    pub zoom_percent: Option<i32>,
+    pub nav_history: Option<(Vec<String>, usize)>,
 }
 
 struct TabCefEntry {
@@ -114,8 +136,45 @@ struct TabCefEntry {
     url: Option<String>,
     favicon_url: Option<String>,
     is_loading: Option<bool>,
+    loading_progress: Option<f32>,
     can_go_back: bool,
     can_go_forward: bool,
+    zoom_percent: Option<i32>,
+    last_zoom_percent: Option<i32>,
+    zoom_sync_hold_until: Option<std::time::Instant>,
+    nav_history: Option<(Vec<String>, usize)>,
+    last_nav_history: Option<(Vec<String>, usize)>,
+}
+
+pub const ZOOM_PRESETS: [i32; 17] = [
+    25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500,
+];
+
+pub fn cef_zoom_level_to_percent(level: f64) -> i32 {
+    let raw = (1.2_f64.powf(level) * 100.0).round() as i32;
+    let clamped = raw.clamp(25, 500);
+    for &preset in &ZOOM_PRESETS {
+        if (preset - clamped).abs() <= 1 {
+            return preset;
+        }
+    }
+    clamped
+}
+
+pub fn percent_to_cef_zoom_level(percent: i32) -> f64 {
+    let clamped = percent.clamp(25, 500) as f64;
+    (clamped / 100.0).ln() / 1.2_f64.ln()
+}
+
+pub fn step_zoom_percent(current: i32, delta: i32) -> i32 {
+    let idx = ZOOM_PRESETS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, v)| (**v - current).abs())
+        .map(|(i, _)| i)
+        .unwrap_or(7);
+    let next_idx = (idx as i32 + delta).clamp(0, (ZOOM_PRESETS.len() - 1) as i32) as usize;
+    ZOOM_PRESETS[next_idx]
 }
 
 #[derive(Debug, Clone)]
@@ -131,14 +190,150 @@ pub struct PageContextMenuEvent {
     pub is_image: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingPopupTab {
+    pub url: String,
+    pub background: bool,
+}
+
+struct PopupBrowserMeta {
+    browser_ptr: usize,
+    hwnd: isize,
+    title: String,
+    origin: String,
+    is_incognito: bool,
+    saved_fs: Option<(i32, i32, i32, i32, i32)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CertErrorPrompt {
+    pub id: u64,
+    pub tab_id: String,
+    pub url: String,
+    pub host: String,
+    pub error_code: i32,
+    pub error_label: String,
+}
+
+struct PendingCertCallbackEntry {
+    tab_id: String,
+    browser_ptr: usize,
+    host: String,
+    callback_ptr: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct JsDialogPrompt {
+    pub id: u64,
+    pub tab_id: String,
+    pub kind: String,
+    pub title: String,
+    pub origin: String,
+    pub message: String,
+    pub default_text: String,
+    pub can_suppress: bool,
+}
+
+struct PendingJsDialogCallbackEntry {
+    tab_id: String,
+    browser_ptr: usize,
+    callback_ptr: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct SitePermissionPrompt {
+    pub id: u64,
+    pub tab_id: String,
+    pub origin: String,
+    pub summary: String,
+    pub detail: String,
+    pub category: String,
+    pub is_incognito: bool,
+    pub can_remember_default: bool,
+}
+
+enum PermissionCallbackKind {
+    Media { requested_mask: u32 },
+    Prompt,
+}
+
+struct PendingPermissionCallbackEntry {
+    tab_id: String,
+    browser_ptr: usize,
+    origin: String,
+    perm_keys: Vec<String>,
+    is_incognito: bool,
+    cef_prompt_id: Option<u64>,
+    kind: PermissionCallbackKind,
+    callback_ptr: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternalProtocolPrompt {
+    pub id: u64,
+    pub tab_id: String,
+    pub scheme: String,
+    pub app_label: String,
+    pub origin: String,
+    pub url: String,
+    pub is_incognito: bool,
+    pub can_remember: bool,
+}
+
+#[derive(Debug, Clone)]
+struct PendingExternalProtocolEntry {
+    tab_id: String,
+    browser_ptr: usize,
+    origin: String,
+    scheme: String,
+    url: String,
+    is_incognito: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExternalUrlAction {
+    NotExternal,
+    BlockSilently,
+    External {
+        scheme: String,
+        url: String,
+        app_label: String,
+    },
+}
+
 #[derive(Default)]
 struct CefRuntimeShared {
     tabs: HashMap<String, TabCefEntry>,
     browser_to_tab: HashMap<usize, String>,
+    popup_browsers: HashMap<usize, PopupBrowserMeta>,
     incognito_tabs: HashSet<String>,
     is_incognito_window: bool,
+    dark_mode: bool,
     pending_nav_urls: HashMap<String, String>,
-    pending_popup_urls: Vec<String>,
+    pending_initial_zooms: HashMap<String, i32>,
+    error_tab_urls: HashMap<String, String>,
+    allowed_insecure_hosts: HashSet<String>,
+    pending_cert_prompts: VecDeque<CertErrorPrompt>,
+    pending_cert_callbacks: HashMap<u64, PendingCertCallbackEntry>,
+    pending_js_dialogs: VecDeque<JsDialogPrompt>,
+    pending_js_callbacks: HashMap<u64, PendingJsDialogCallbackEntry>,
+    cancelled_js_dialog_ids: Vec<u64>,
+    js_dialog_counts_by_browser: HashMap<usize, u32>,
+    suppressed_js_browsers: HashSet<usize>,
+    persistent_site_permissions: HashMap<String, HashMap<String, String>>,
+    incognito_site_permissions: HashMap<String, HashMap<String, String>>,
+    pending_permission_prompts: VecDeque<SitePermissionPrompt>,
+    pending_permission_callbacks: HashMap<u64, PendingPermissionCallbackEntry>,
+    cancelled_permission_prompt_ids: Vec<u64>,
+    persistent_external_protocols: HashSet<String>,
+    incognito_external_protocols: HashSet<String>,
+    pending_external_prompts: VecDeque<ExternalProtocolPrompt>,
+    pending_external_entries: HashMap<u64, PendingExternalProtocolEntry>,
+    cancelled_external_prompt_ids: Vec<u64>,
+    pending_external_launches: Vec<String>,
+    recent_external_triggers: HashMap<(usize, String), std::time::Instant>,
+    pending_fullscreen_events: VecDeque<(String, bool)>,
+    pending_popup_tabs: Vec<PendingPopupTab>,
     pending_webstore_installs: Vec<String>,
     pending_crx_installs: Vec<(String, PathBuf)>,
     crx_download_ids: HashMap<u32, String>,
@@ -149,6 +344,7 @@ struct CefRuntimeShared {
     parent_focus_bounce_until: Option<std::time::Instant>,
     pending_cef_got_focus: bool,
     pending_context_menus: Vec<PageContextMenuEvent>,
+    last_context_menu: Option<(String, i32, i32)>,
     find_results: HashMap<String, (i32, i32)>,
     download_dir: PathBuf,
     ask_where_to_save: bool,
@@ -159,12 +355,262 @@ struct CefRuntimeShared {
     installed_ext_ids: Vec<String>,
     active_tab_url: String,
     active_tab_title: String,
+    parent_hwnd: isize,
+    status_messages: HashMap<String, String>,
+    active_tooltips: HashMap<String, (String, i32, i32)>,
+    privacy_initialized: bool,
+    tracking_prevention: String,
+    do_not_track: bool,
+    block_third_party_cookies: bool,
 }
 
 static CEF_SHARED: OnceLock<Mutex<CefRuntimeShared>> = OnceLock::new();
+static NEXT_POPUP_SEQ: AtomicUsize = AtomicUsize::new(1);
+static NEXT_CERT_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_JS_DIALOG_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_PERMISSION_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_EXT_PROTOCOL_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn shared_state() -> &'static Mutex<CefRuntimeShared> {
     CEF_SHARED.get_or_init(|| Mutex::new(CefRuntimeShared::default()))
+}
+
+fn extract_origin_label(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if !host.is_empty() {
+            return format!("{}://{}", scheme, host);
+        }
+    }
+    if trimmed.is_empty() || trimmed.starts_with("about:") {
+        return String::new();
+    }
+    trimmed.chars().take(64).collect()
+}
+
+fn extract_host_from_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some((_, rest)) = trimmed.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_port = authority.rsplit('@').next().unwrap_or(authority);
+        if host_port.starts_with('[') {
+            if let Some(end) = host_port.find(']') {
+                return host_port[..=end].to_ascii_lowercase();
+            }
+        }
+        return host_port
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+    }
+    String::new()
+}
+
+fn format_popup_window_title(title: &str, origin: &str) -> String {
+    let clean_title = title.trim();
+    let clean_origin = origin.trim();
+    match (clean_title.is_empty(), clean_origin.is_empty()) {
+        (false, false) => format!("{} — {} (Kestrel)", clean_title, clean_origin),
+        (false, true) => format!("{} — Kestrel", clean_title),
+        (true, false) => format!("{} — Kestrel", clean_origin),
+        (true, true) => "Kestrel".to_string(),
+    }
+}
+
+fn html_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn describe_net_error(error_code: i32, error_text: &str) -> (&'static str, &'static str, &'static str) {
+    match error_code {
+        -105 | -137 => (
+            "Site can't be reached",
+            "The server's DNS address could not be resolved.",
+            "ERR_NAME_NOT_RESOLVED",
+        ),
+        -106 => (
+            "No internet connection",
+            "You are currently offline. Check your Wi-Fi or Ethernet connection.",
+            "ERR_INTERNET_DISCONNECTED",
+        ),
+        -102 => (
+            "Connection refused",
+            "The destination host actively refused the connection.",
+            "ERR_CONNECTION_REFUSED",
+        ),
+        -118 | -7 => (
+            "Connection timed out",
+            "The server took too long to respond. Try reloading in a moment.",
+            "ERR_CONNECTION_TIMED_OUT",
+        ),
+        -101 | -103 | -104 => (
+            "Connection interrupted",
+            "The network connection was reset or closed unexpectedly.",
+            "ERR_CONNECTION_RESET",
+        ),
+        -109 | -108 => (
+            "Address unreachable",
+            "Unable to reach the destination network address.",
+            "ERR_ADDRESS_UNREACHABLE",
+        ),
+        -200 | -201 | -202 | -203 | -204 | -206 | -207 | -208 | -210 | -211 | -212 | -214 | -217 => (
+            "Your connection is not private",
+            "Attackers might be trying to steal your information because this site's security certificate could not be verified.",
+            "ERR_CERT_INVALID",
+        ),
+        -107 | -113 | -117 | -125 | -148 | -167 => (
+            "Secure connection failed",
+            "A secure TLS/SSL handshake with this server could not be completed.",
+            "ERR_SSL_PROTOCOL_ERROR",
+        ),
+        -300 => (
+            "Invalid web address",
+            "The requested URL format is not valid.",
+            "ERR_INVALID_URL",
+        ),
+        -310 => (
+            "Too many redirects",
+            "This page redirected you too many times.",
+            "ERR_TOO_MANY_REDIRECTS",
+        ),
+        -324 => (
+            "Page didn't send any data",
+            "The server closed the connection without sending a response.",
+            "ERR_EMPTY_RESPONSE",
+        ),
+        _ => (
+            "This page isn't working",
+            "Unable to load the requested web page.",
+            if error_text.is_empty() { "ERR_FAILED" } else { "ERR_LOAD_FAILED" },
+        ),
+    }
+}
+
+fn build_net_error_page_data_url(
+    error_code: i32,
+    error_text: &str,
+    failed_url: &str,
+    dark_mode: bool,
+) -> String {
+    let (heading, summary, fallback_code) = describe_net_error(error_code, error_text);
+    let code_label = if error_text.trim().is_empty() {
+        format!("{} ({})", fallback_code, error_code)
+    } else {
+        format!("{} ({})", error_text.trim(), error_code)
+    };
+    let host = extract_host_from_url(failed_url);
+    let safe_url_html = html_escape(failed_url);
+    let safe_host_html = if host.is_empty() {
+        safe_url_html.clone()
+    } else {
+        html_escape(&host)
+    };
+    let url_json = serde_json::to_string(failed_url).unwrap_or_else(|_| "\"about:blank\"".to_string());
+    let (bg, card_bg, border, text_pri, text_sec, accent, accent_hover, pill_bg) = if dark_mode {
+        ("#0B0F17", "#151D2C", "#28344C", "#F1F5F9", "#94A3B8", "#2563EB", "#1D4ED8", "#1E293B")
+    } else {
+        ("#F5F7FA", "#FFFFFF", "#D2DCE8", "#0F172A", "#475569", "#2563EB", "#1D4ED8", "#EFF3F8")
+    };
+    let is_cert = (-219..=-200).contains(&error_code);
+    let icon_color = if is_cert { "#DC2626" } else { accent };
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{safe_host} - {heading}</title>
+<style>
+  *{{box-sizing:border-box;margin:0;padding:0}}
+  body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:{bg};color:{text_pri};min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}}
+  .card{{width:100%;max-width:560px;background:{card_bg};border:1px solid {border};border-radius:14px;padding:30px;box-shadow:0 10px 30px rgba(0,0,0,.14)}}
+  .badge{{display:inline-flex;align-items:center;gap:6px;background:{pill_bg};border:1px solid {border};border-radius:999px;padding:5px 11px;font-size:12px;font-weight:600;color:{icon_color};margin-bottom:16px}}
+  h1{{font-size:22px;font-weight:700;margin-bottom:10px;line-height:1.25}}
+  p{{font-size:14px;line-height:1.55;color:{text_sec};margin-bottom:14px}}
+  .url-box{{background:{pill_bg};border:1px solid {border};border-radius:8px;padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:{text_pri};word-break:break-all;margin-bottom:16px}}
+  .meta{{font-size:12px;color:{text_sec};margin-bottom:22px}}
+  .actions{{display:flex;gap:10px;flex-wrap:wrap}}
+  button{{border:0;border-radius:8px;padding:9px 18px;font-size:13px;font-weight:600;cursor:pointer;transition:background .12s}}
+  .btn-primary{{background:{accent};color:#fff}}
+  .btn-primary:hover{{background:{accent_hover}}}
+  .btn-secondary{{background:{pill_bg};color:{text_pri};border:1px solid {border}}}
+</style></head>
+<body><main class="card">
+  <div class="badge">{badge_label}</div>
+  <h1>{heading}</h1>
+  <p>{summary}</p>
+  <div class="url-box">{safe_url}</div>
+  <div class="meta">Error code: <strong>{code_label}</strong></div>
+  <div class="actions">
+    <button class="btn-primary" id="retry-btn">Try Again</button>
+    <button class="btn-secondary" id="back-btn" style="display:none">Go Back</button>
+  </div>
+</main>
+<script>
+  var targetUrl = {url_json};
+  document.getElementById('retry-btn').addEventListener('click', function(){{ window.location.replace(targetUrl); }});
+  var backBtn = document.getElementById('back-btn');
+  if (window.history.length > 1) {{
+    backBtn.style.display = 'inline-block';
+    backBtn.addEventListener('click', function(){{ window.history.back(); }});
+  }}
+</script>
+</body></html>"#,
+        safe_host = safe_host_html,
+        heading = html_escape(heading),
+        badge_label = if is_cert { "Security Warning" } else { "Connection Error" },
+        summary = html_escape(summary),
+        safe_url = safe_url_html,
+        code_label = html_escape(&code_label),
+        url_json = url_json,
+        bg = bg,
+        card_bg = card_bg,
+        border = border,
+        text_pri = text_pri,
+        text_sec = text_sec,
+        accent = accent,
+        accent_hover = accent_hover,
+        pill_bg = pill_bg,
+        icon_color = icon_color,
+    );
+    format!(
+        "data:text/html;charset=utf-8;base64,{}#kestrel-error",
+        base64_encode(html.as_bytes())
+    )
 }
 
 // ============================================================================
@@ -289,10 +735,12 @@ struct KestrelLifeSpanHandler {
     raw: CefLifeSpanHandler,
     ref_count: AtomicUsize,
     tab_id: String,
+    is_incognito: bool,
+    initially_visible: bool,
 }
 
 impl KestrelLifeSpanHandler {
-    fn new_raw(tab_id: String) -> *mut Self {
+    fn new_raw(tab_id: String, is_incognito: bool, initially_visible: bool) -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefLifeSpanHandler {
                 base: CefBaseRefCounted {
@@ -311,6 +759,8 @@ impl KestrelLifeSpanHandler {
             },
             ref_count: AtomicUsize::new(1),
             tab_id,
+            is_incognito,
+            initially_visible,
         }))
     }
 }
@@ -354,19 +804,19 @@ unsafe extern "system" fn lsh_has_at_least_one_ref(base: *mut CefBaseRefCounted)
 
 unsafe extern "system" fn lsh_on_before_popup(
     _self: *mut CefLifeSpanHandler,
-    _browser: *mut CefBrowser,
+    browser: *mut CefBrowser,
     _frame: *mut CefFrame,
-    _popup_id: c_int,
+    popup_id: c_int,
     target_url: *const CefStringUtf16,
-    _target_frame_name: *const CefStringUtf16,
-    _target_disposition: c_int,
+    target_frame_name: *const CefStringUtf16,
+    target_disposition: c_int,
     _user_gesture: c_int,
-    _popup_features: *const c_void,
-    _window_info: *mut CefWindowInfo,
-    _client: *mut *mut CefClient,
+    popup_features: *const CefPopupFeatures,
+    window_info: *mut CefWindowInfo,
+    client: *mut *mut CefClient,
     _settings: *mut CefBrowserSettings,
     _extra_info: *mut *mut c_void,
-    _no_javascript_access: *mut c_int,
+    no_javascript_access: *mut c_int,
 ) -> c_int {
     let url = cef_string_to_rust(target_url);
     if let Some(install_req) = extract_kestrel_install_request(&url) {
@@ -375,18 +825,118 @@ unsafe extern "system" fn lsh_on_before_popup(
         }
         return 1;
     }
-    let low = url.trim().to_ascii_lowercase();
-    let blocked_internal_popup = low.is_empty()
-        || low == "about:blank"
-        || low.starts_with("chrome://")
-        || low.starts_with("chrome-extension://")
-        || low.starts_with("devtools://");
-    if !blocked_internal_popup {
-        if let Ok(mut shared) = shared_state().lock() {
-            shared.pending_popup_urls.push(url);
+    match classify_external_protocol_url(&url) {
+        ExternalUrlAction::NotExternal => {}
+        ExternalUrlAction::BlockSilently => return 1,
+        ExternalUrlAction::External {
+            scheme,
+            url: clean_url,
+            app_label,
+        } => {
+            let origin = if !browser.is_null() {
+                browser_current_origin_label(browser)
+            } else {
+                String::new()
+            };
+            handle_external_protocol_attempt(browser, &origin, &scheme, &clean_url, &app_label);
+            return 1;
         }
     }
-    // Suppress rogue unmanaged popup window; host opens target URL in a managed Kestrel tab.
+    let low = url.trim().to_ascii_lowercase();
+    if low.starts_with("chrome://")
+        || low.starts_with("chrome-extension://")
+        || low.starts_with("devtools://")
+    {
+        return 1;
+    }
+
+    let frame_name = cef_string_to_rust(target_frame_name);
+    let frame_low = frame_name.trim().to_ascii_lowercase();
+    let has_named_target = !frame_low.is_empty()
+        && !matches!(frame_low.as_str(), "_blank" | "_self" | "_parent" | "_top");
+    let pf = if !popup_features.is_null() {
+        Some(&*popup_features)
+    } else {
+        None
+    };
+    let wants_popup_window = target_disposition == CEF_WOD_NEW_POPUP
+        || target_disposition == CEF_WOD_NEW_WINDOW
+        || pf
+            .map(|f| f.is_popup != 0 || f.width_set != 0 || f.height_set != 0)
+            .unwrap_or(false)
+        || has_named_target
+        || ((low.is_empty() || low == "about:blank")
+            && target_disposition == CEF_WOD_NEW_FOREGROUND_TAB);
+
+    if wants_popup_window && !window_info.is_null() && !client.is_null() {
+        let popup_seq = NEXT_POPUP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let popup_tab_id = format!("__popup_{}_{}", popup_id, popup_seq);
+        let opener_ptr = browser as usize;
+        let inc = shared_state()
+            .lock()
+            .map(|shared| {
+                shared.is_incognito_window
+                    || shared
+                        .browser_to_tab
+                        .get(&opener_ptr)
+                        .map(|tid| shared.incognito_tabs.contains(tid))
+                        .unwrap_or(false)
+                    || shared
+                        .popup_browsers
+                        .get(&opener_ptr)
+                        .map(|p| p.is_incognito)
+                        .unwrap_or(false)
+            })
+            .unwrap_or(false);
+
+        const WS_OVERLAPPEDWINDOW_VISIBLE: u32 = 0x00CF_0000 | 0x1000_0000 | 0x0200_0000;
+        const CEF_RUNTIME_STYLE_ALLOY: i32 = 2;
+        let (px, py, pw, ph) = if let Some(f) = pf {
+            (
+                if f.x_set != 0 { f.x } else { 140 },
+                if f.y_set != 0 { f.y } else { 80 },
+                if f.width_set != 0 && f.width > 0 {
+                    f.width.clamp(380, 1440)
+                } else {
+                    560
+                },
+                if f.height_set != 0 && f.height > 0 {
+                    f.height.clamp(420, 980)
+                } else {
+                    700
+                },
+            )
+        } else {
+            (140, 80, 560, 700)
+        };
+
+        (*window_info).runtime_style = CEF_RUNTIME_STYLE_ALLOY;
+        (*window_info).parent_window = 0;
+        (*window_info).style = WS_OVERLAPPEDWINDOW_VISIBLE;
+        (*window_info).bounds = CefRect {
+            x: px,
+            y: py,
+            width: pw,
+            height: ph,
+        };
+        let origin = extract_origin_label(&url);
+        let init_title = format_popup_window_title("", &origin);
+        assign_cef_string_utf16(&mut (*window_info).window_name, &init_title);
+        if !no_javascript_access.is_null() {
+            *no_javascript_access = 0;
+        }
+        *client = KestrelClient::new_raw_with_options(popup_tab_id, inc, true);
+        return 0;
+    }
+
+    if !low.is_empty() && low != "about:blank" {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.pending_popup_tabs.push(PendingPopupTab {
+                url,
+                background: target_disposition == CEF_WOD_NEW_BACKGROUND_TAB,
+            });
+        }
+    }
     1
 }
 
@@ -399,21 +949,26 @@ unsafe extern "system" fn lsh_on_after_created(
     }
     let this = &*(self_ as *const KestrelLifeSpanHandler);
     let tab_id = this.tab_id.clone();
+    let handler_incognito = this.is_incognito;
+    let initially_visible = this.initially_visible;
+    let is_popup_window = tab_id.starts_with("__popup_");
 
     if let Some(add_ref) = (*browser).base.add_ref {
         add_ref(&mut (*browser).base);
     }
 
-    let should_unfocus_new_browser = tab_id != "__ext_popup__"
-        && shared_state()
-            .lock()
-            .map(|s| {
-                s.ui_holds_focus
-                    || s.parent_focus_grace_until
-                        .map(|t| std::time::Instant::now() < t)
-                        .unwrap_or(false)
-            })
-            .unwrap_or(false);
+    let should_unfocus_new_browser = !is_popup_window
+        && tab_id != "__ext_popup__"
+        && (!initially_visible
+            || shared_state()
+                .lock()
+                .map(|s| {
+                    s.ui_holds_focus
+                        || s.parent_focus_grace_until
+                            .map(|t| std::time::Instant::now() < t)
+                            .unwrap_or(false)
+                })
+                .unwrap_or(false));
 
     let child_hwnd = if let Some(get_host) = (*browser).get_host {
         let host = get_host(browser);
@@ -439,12 +994,33 @@ unsafe extern "system" fn lsh_on_after_created(
     };
 
     let bptr = browser as usize;
-    let (old_to_release, queued_nav_url) = if let Ok(mut shared) = shared_state().lock() {
+    if is_popup_window {
+        if let Ok(mut shared) = shared_state().lock() {
+            let is_incog = shared.is_incognito_window || handler_incognito;
+            shared.popup_browsers.insert(
+                bptr,
+                PopupBrowserMeta {
+                    browser_ptr: bptr,
+                    hwnd: child_hwnd.unwrap_or(0),
+                    title: String::new(),
+                    origin: String::new(),
+                    is_incognito: is_incog,
+                    saved_fs: None,
+                },
+            );
+        }
+        return;
+    }
+
+    let (old_to_release, queued_nav_url, initial_zoom) = if let Ok(mut shared) = shared_state().lock() {
         let old = shared.tabs.remove(&tab_id).map(|o| {
             shared.browser_to_tab.remove(&o.browser_ptr);
             o.browser_ptr
         });
         let queued = shared.pending_nav_urls.remove(&tab_id);
+        let init_z = shared.pending_initial_zooms.remove(&tab_id).filter(|&z| z != 100);
+        shared.status_messages.remove(&tab_id);
+        shared.active_tooltips.remove(&tab_id);
         shared.browser_to_tab.insert(bptr, tab_id.clone());
         shared.tabs.insert(
             tab_id,
@@ -455,19 +1031,39 @@ unsafe extern "system" fn lsh_on_after_created(
                 url: None,
                 favicon_url: None,
                 is_loading: Some(true),
+                loading_progress: Some(0.08),
                 can_go_back: false,
                 can_go_forward: false,
+                zoom_percent: None,
+                last_zoom_percent: init_z,
+                zoom_sync_hold_until: init_z
+                    .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(250)),
+                nav_history: None,
+                last_nav_history: None,
             },
         );
-        (old, queued)
+        (old, queued, init_z)
     } else {
-        (None, None)
+        (None, None, None)
     };
     if let Some(old_ptr) = old_to_release {
         let old_b = old_ptr as *mut CefBrowser;
         if !old_b.is_null() {
             if let Some(rel) = (*old_b).base.release {
                 rel(&mut (*old_b).base);
+            }
+        }
+    }
+    if let Some(pct) = initial_zoom {
+        if let Some(get_host) = (*browser).get_host {
+            let host = get_host(browser);
+            if !host.is_null() {
+                if let Some(set_z) = (*host).set_zoom_level {
+                    set_z(host, percent_to_cef_zoom_level(pct));
+                }
+                if let Some(rel) = (*host).base.release {
+                    rel(&mut (*host).base);
+                }
             }
         }
     }
@@ -495,7 +1091,7 @@ unsafe extern "system" fn lsh_do_close(
 ) -> c_int {
     if !self_.is_null() {
         let this = &*(self_ as *const KestrelLifeSpanHandler);
-        if this.tab_id == "__devtools__" {
+        if this.tab_id == "__devtools__" || this.tab_id.starts_with("__popup_") {
             return 0;
         }
     }
@@ -537,16 +1133,115 @@ unsafe extern "system" fn lsh_on_before_close(
         return;
     }
     let bptr = browser as usize;
-    let removed_ptr = if let Ok(mut shared) = shared_state().lock() {
-        if let Some(tab_id) = shared.browser_to_tab.remove(&bptr) {
-            shared.incognito_tabs.remove(&tab_id);
-            shared.tabs.remove(&tab_id).map(|e| e.browser_ptr)
+    let (removed_ptr, orphaned_cert_cbs, orphaned_js_cbs, orphaned_perm_cbs) =
+        if let Ok(mut shared) = shared_state().lock() {
+            let mut cbs = Vec::new();
+            let drop_ids: Vec<u64> = shared
+                .pending_cert_callbacks
+                .iter()
+                .filter(|(_, e)| e.browser_ptr == bptr)
+                .map(|(&id, _)| id)
+                .collect();
+            for id in drop_ids {
+                if let Some(entry) = shared.pending_cert_callbacks.remove(&id) {
+                    cbs.push(entry.callback_ptr);
+                }
+            }
+            shared
+                .pending_cert_prompts
+                .retain(|p| shared.pending_cert_callbacks.contains_key(&p.id));
+
+            let mut js_cbs = Vec::new();
+            let drop_js_ids: Vec<u64> = shared
+                .pending_js_callbacks
+                .iter()
+                .filter(|(_, e)| e.browser_ptr == bptr)
+                .map(|(&id, _)| id)
+                .collect();
+            for id in drop_js_ids {
+                if let Some(entry) = shared.pending_js_callbacks.remove(&id) {
+                    js_cbs.push(entry.callback_ptr);
+                }
+                shared.cancelled_js_dialog_ids.push(id);
+            }
+            shared
+                .pending_js_dialogs
+                .retain(|p| shared.pending_js_callbacks.contains_key(&p.id));
+            shared.js_dialog_counts_by_browser.remove(&bptr);
+            shared.suppressed_js_browsers.remove(&bptr);
+
+            let mut perm_cbs = Vec::new();
+            let drop_perm_ids: Vec<u64> = shared
+                .pending_permission_callbacks
+                .iter()
+                .filter(|(_, e)| e.browser_ptr == bptr)
+                .map(|(&id, _)| id)
+                .collect();
+            for id in drop_perm_ids {
+                if let Some(entry) = shared.pending_permission_callbacks.remove(&id) {
+                    perm_cbs.push((entry.kind, entry.callback_ptr));
+                }
+                shared.cancelled_permission_prompt_ids.push(id);
+            }
+            shared
+                .pending_permission_prompts
+                .retain(|p| shared.pending_permission_callbacks.contains_key(&p.id));
+
+            let drop_ext_ids: Vec<u64> = shared
+                .pending_external_entries
+                .iter()
+                .filter(|(_, e)| e.browser_ptr == bptr)
+                .map(|(&id, _)| id)
+                .collect();
+            for id in drop_ext_ids {
+                shared.pending_external_entries.remove(&id);
+                shared.cancelled_external_prompt_ids.push(id);
+            }
+            shared
+                .pending_external_prompts
+                .retain(|p| shared.pending_external_entries.contains_key(&p.id));
+            shared.recent_external_triggers.retain(|&(ptr, _), _| ptr != bptr);
+
+            let ptr = if let Some(popup) = shared.popup_browsers.remove(&bptr) {
+                Some(popup.browser_ptr)
+            } else if let Some(tab_id) = shared.browser_to_tab.remove(&bptr) {
+                shared.incognito_tabs.remove(&tab_id);
+                shared.error_tab_urls.remove(&tab_id);
+                shared.status_messages.remove(&tab_id);
+                shared.active_tooltips.remove(&tab_id);
+                shared.tabs.remove(&tab_id).map(|e| e.browser_ptr)
+            } else {
+                None
+            };
+            (ptr, cbs, js_cbs, perm_cbs)
         } else {
-            None
+            (None, Vec::new(), Vec::new(), Vec::new())
+        };
+    for cb_ptr in orphaned_cert_cbs {
+        let cb = cb_ptr as *mut CefCallback;
+        if !cb.is_null() {
+            if let Some(cancel_fn) = (*cb).cancel {
+                cancel_fn(cb);
+            }
+            if let Some(rel) = (*cb).base.release {
+                rel(&mut (*cb).base);
+            }
         }
-    } else {
-        None
-    };
+    }
+    for cb_ptr in orphaned_js_cbs {
+        let cb = cb_ptr as *mut CefJSDialogCallback;
+        if !cb.is_null() {
+            if let Some(cont_fn) = (*cb).cont {
+                cont_fn(cb, 0, std::ptr::null());
+            }
+            if let Some(rel) = (*cb).base.release {
+                rel(&mut (*cb).base);
+            }
+        }
+    }
+    for (kind, cb_ptr) in orphaned_perm_cbs {
+        dismiss_and_release_permission_callback(kind, cb_ptr);
+    }
     if let Some(ptr) = removed_ptr {
         let b = ptr as *mut CefBrowser;
         if !b.is_null() {
@@ -577,7 +1272,7 @@ impl KestrelLoadHandler {
                 on_loading_state_change: Some(lh_on_loading_state_change),
                 on_load_start: Some(lh_on_load_start),
                 on_load_end: Some(lh_on_load_end),
-                on_load_error: std::ptr::null(),
+                on_load_error: Some(lh_on_load_error),
             },
             ref_count: AtomicUsize::new(1),
         }))
@@ -635,11 +1330,307 @@ unsafe extern "system" fn lh_on_loading_state_change(
     if let Ok(mut shared) = shared_state().lock() {
         if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
             if let Some(entry) = shared.tabs.get_mut(&tab_id) {
-                entry.is_loading = Some(is_loading != 0);
+                let loading = is_loading != 0;
+                entry.is_loading = Some(loading);
+                if !loading {
+                    entry.loading_progress = Some(1.0);
+                }
                 entry.can_go_back = can_go_back != 0;
                 entry.can_go_forward = can_go_forward != 0;
             }
         }
+    }
+    sync_browser_zoom_on_ui(browser);
+    sync_browser_nav_history_on_ui(browser);
+}
+
+#[repr(C)]
+struct KestrelNavEntryVisitor {
+    raw: CefNavigationEntryVisitor,
+    ref_count: AtomicUsize,
+    entries: Vec<String>,
+    current_index: Option<usize>,
+    error_tab_url: Option<String>,
+}
+
+impl KestrelNavEntryVisitor {
+    fn new_raw(error_tab_url: Option<String>) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefNavigationEntryVisitor {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefNavigationEntryVisitor>(),
+                    add_ref: Some(nev_add_ref),
+                    release: Some(nev_release),
+                    has_one_ref: Some(nev_has_one_ref),
+                    has_at_least_one_ref: Some(nev_has_at_least_one_ref),
+                },
+                visit: Some(nev_visit),
+            },
+            ref_count: AtomicUsize::new(1),
+            entries: Vec::new(),
+            current_index: None,
+            error_tab_url,
+        }))
+    }
+}
+
+unsafe extern "system" fn nev_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelNavEntryVisitor);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn nev_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelNavEntryVisitor;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn nev_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelNavEntryVisitor);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn nev_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelNavEntryVisitor);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn nev_visit(
+    self_: *mut CefNavigationEntryVisitor,
+    entry: *mut CefNavigationEntry,
+    current: c_int,
+    _index: c_int,
+    _total: c_int,
+) -> c_int {
+    if self_.is_null() || entry.is_null() {
+        return 1;
+    }
+    let this = &mut *(self_ as *mut KestrelNavEntryVisitor);
+    let valid = (*entry).is_valid.map(|f| f(entry) != 0).unwrap_or(false);
+    if !valid {
+        return 1;
+    }
+    let mut url = (*entry)
+        .get_url
+        .map(|f| consume_cef_userfree_string(f(entry)))
+        .unwrap_or_default();
+    if url.starts_with("data:text/html") && url.contains("kestrel-error") {
+        if let Some(ref orig) = this.error_tab_url {
+            url = orig.clone();
+        } else {
+            return 1;
+        }
+    }
+    if !url.is_empty() && !url.starts_with("about:") {
+        if current != 0 {
+            this.current_index = Some(this.entries.len());
+        }
+        this.entries.push(url);
+    }
+    1
+}
+
+unsafe fn sync_browser_nav_history_on_ui(browser: *mut CefBrowser) {
+    if browser.is_null() {
+        return;
+    }
+    let bptr = browser as usize;
+    let (tab_id, error_tab_url) = match shared_state().lock() {
+        Ok(s) => {
+            let Some(tid) = s.browser_to_tab.get(&bptr).cloned() else {
+                return;
+            };
+            if tid == "__split_pane__" || tid == "__ext_popup__" {
+                return;
+            }
+            let err_u = s.error_tab_urls.get(&tid).cloned();
+            (tid, err_u)
+        }
+        Err(_) => return,
+    };
+    let Some(get_host) = (*browser).get_host else {
+        return;
+    };
+    let host = get_host(browser);
+    if host.is_null() {
+        return;
+    }
+    let mut snapshot: Option<(Vec<String>, usize)> = None;
+    if let Some(get_nav_fn) = (*host).get_navigation_entries {
+        let visitor = KestrelNavEntryVisitor::new_raw(error_tab_url);
+        get_nav_fn(host, &mut (*visitor).raw, 0);
+        if let Some(cur_idx) = (*visitor).current_index {
+            if !(*visitor).entries.is_empty() && cur_idx < (*visitor).entries.len() {
+                snapshot = Some(((*visitor).entries.clone(), cur_idx));
+            }
+        }
+        nev_release(&mut (*visitor).raw.base);
+    }
+    if let Some(rel) = (*host).base.release {
+        rel(&mut (*host).base);
+    }
+    let Some(snap) = snapshot else {
+        return;
+    };
+    if let Ok(mut shared) = shared_state().lock() {
+        if let Some(entry) = shared.tabs.get_mut(&tab_id) {
+            if entry.last_nav_history.as_ref() != Some(&snap) {
+                entry.last_nav_history = Some(snap.clone());
+                entry.nav_history = Some(snap);
+            }
+        }
+    }
+}
+
+unsafe fn sync_browser_zoom_on_ui(browser: *mut CefBrowser) {
+    if browser.is_null() {
+        return;
+    }
+    let Some(get_host) = (*browser).get_host else {
+        return;
+    };
+    let host = get_host(browser);
+    if host.is_null() {
+        return;
+    }
+    let level_opt = (*host).get_zoom_level.map(|f| f(host));
+    if let Some(rel) = (*host).base.release {
+        rel(&mut (*host).base);
+    }
+    let Some(level) = level_opt else {
+        return;
+    };
+    let pct = cef_zoom_level_to_percent(level);
+    let bptr = browser as usize;
+    let now = std::time::Instant::now();
+    if let Ok(mut shared) = shared_state().lock() {
+        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            if let Some(entry) = shared.tabs.get_mut(&tab_id) {
+                if entry
+                    .zoom_sync_hold_until
+                    .map(|until| now < until)
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                if entry.last_zoom_percent != Some(pct) {
+                    entry.last_zoom_percent = Some(pct);
+                    entry.zoom_percent = Some(pct);
+                }
+            }
+        }
+    }
+}
+
+#[repr(C)]
+struct KestrelZoomSyncTask {
+    raw: CefTask,
+    ref_count: AtomicUsize,
+    browser_ptr: usize,
+}
+
+impl KestrelZoomSyncTask {
+    unsafe fn new_raw(browser: *mut CefBrowser) -> *mut Self {
+        if !browser.is_null() {
+            if let Some(add_ref) = (*browser).base.add_ref {
+                add_ref(&mut (*browser).base);
+            }
+        }
+        Box::into_raw(Box::new(Self {
+            raw: CefTask {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefTask>(),
+                    add_ref: Some(zst_add_ref),
+                    release: Some(zst_release),
+                    has_one_ref: Some(zst_has_one_ref),
+                    has_at_least_one_ref: Some(zst_has_at_least_one_ref),
+                },
+                execute: Some(zst_execute),
+            },
+            ref_count: AtomicUsize::new(1),
+            browser_ptr: browser as usize,
+        }))
+    }
+}
+
+impl Drop for KestrelZoomSyncTask {
+    fn drop(&mut self) {
+        let browser = self.browser_ptr as *mut CefBrowser;
+        if !browser.is_null() {
+            unsafe {
+                if let Some(rel) = (*browser).base.release {
+                    rel(&mut (*browser).base);
+                }
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn zst_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelZoomSyncTask);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn zst_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelZoomSyncTask;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn zst_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelZoomSyncTask);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn zst_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelZoomSyncTask);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn zst_execute(self_: *mut CefTask) {
+    if self_.is_null() {
+        return;
+    }
+    let this = &*(self_ as *const KestrelZoomSyncTask);
+    let browser = this.browser_ptr as *mut CefBrowser;
+    if browser.is_null() {
+        return;
+    }
+    let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+    if valid {
+        sync_browser_zoom_on_ui(browser);
     }
 }
 
@@ -668,16 +1659,61 @@ unsafe extern "system" fn lh_on_load_start(
     };
 
     let bptr = browser as usize;
+    let nav_origin = if frame_url.starts_with("http://") || frame_url.starts_with("https://") {
+        canonical_origin_key(&extract_origin_label(&frame_url))
+    } else {
+        String::new()
+    };
+    let mut stale_media_cbs: Vec<(PermissionCallbackKind, usize)> = Vec::new();
     let (tab_id, scripts, installed_ids, active_url, active_title) = match shared_state().lock() {
-        Ok(s) => (
-            s.browser_to_tab.get(&bptr).cloned().unwrap_or_default(),
-            s.live_scripts.clone(),
-            s.installed_ext_ids.clone(),
-            s.active_tab_url.clone(),
-            s.active_tab_title.clone(),
-        ),
+        Ok(mut s) => {
+            let tid = s.browser_to_tab.get(&bptr).cloned().unwrap_or_default();
+            if !tid.is_empty() {
+                if !frame_url.starts_with("data:text/html") {
+                    s.error_tab_urls.remove(&tid);
+                }
+                s.status_messages.remove(&tid);
+                s.active_tooltips.remove(&tid);
+                if let Some(entry) = s.tabs.get_mut(&tid) {
+                    entry.loading_progress = Some(0.05);
+                }
+            }
+            if !nav_origin.is_empty() {
+                let drop_media_ids: Vec<u64> = s
+                    .pending_permission_callbacks
+                    .iter()
+                    .filter(|(_, e)| {
+                        e.browser_ptr == bptr
+                            && matches!(e.kind, PermissionCallbackKind::Media { .. })
+                            && !e.origin.is_empty()
+                            && e.origin != nav_origin
+                    })
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in drop_media_ids {
+                    if let Some(entry) = s.pending_permission_callbacks.remove(&id) {
+                        stale_media_cbs.push((entry.kind, entry.callback_ptr));
+                    }
+                    s.cancelled_permission_prompt_ids.push(id);
+                }
+                if !stale_media_cbs.is_empty() {
+                    s.pending_permission_prompts
+                        .retain(|p| s.pending_permission_callbacks.contains_key(&p.id));
+                }
+            }
+            (
+                tid,
+                s.live_scripts.clone(),
+                s.installed_ext_ids.clone(),
+                s.active_tab_url.clone(),
+                s.active_tab_title.clone(),
+            )
+        }
         Err(_) => return,
     };
+    for (kind, cb_ptr) in stale_media_cbs {
+        dismiss_and_release_permission_callback(kind, cb_ptr);
+    }
 
     if tab_id == "__ext_popup__" || frame_url.starts_with("file:///") {
         let shim = build_chrome_api_shim(&active_url, &active_title);
@@ -722,6 +1758,8 @@ unsafe extern "system" fn lh_on_load_end(
     if !is_main {
         return;
     }
+    sync_browser_zoom_on_ui(browser);
+    sync_browser_nav_history_on_ui(browser);
     let frame_url = (*frame)
         .get_url
         .map(|f| consume_cef_userfree_string(f(frame)))
@@ -783,6 +1821,62 @@ unsafe extern "system" fn lh_on_load_end(
         let src_url = format!("kestrel://extension/{}", rule.ext_id);
         let src_s = OwnedCefString::from_str(&src_url);
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
+    }
+}
+
+unsafe extern "system" fn lh_on_load_error(
+    _self: *mut CefLoadHandler,
+    browser: *mut CefBrowser,
+    frame: *mut CefFrame,
+    error_code: c_int,
+    error_text: *const CefStringUtf16,
+    failed_url: *const CefStringUtf16,
+) {
+    // ERR_ABORTED (-3) fires routinely on cancelled navigations & redirects.
+    if browser.is_null() || frame.is_null() || error_code == 0 || error_code == -3 {
+        return;
+    }
+    let is_main = (*frame).is_main.map(|f| f(frame) != 0).unwrap_or(false);
+    if !is_main {
+        return;
+    }
+    let url = cef_string_to_rust(failed_url);
+    let low = url.trim().to_ascii_lowercase();
+    if low.is_empty()
+        || low.starts_with("data:")
+        || low.starts_with("chrome-extension:")
+        || low.starts_with("devtools:")
+        || low.starts_with("about:")
+    {
+        return;
+    }
+    let err_str = cef_string_to_rust(error_text);
+    let bptr = browser as usize;
+    let dark_mode = if let Ok(mut shared) = shared_state().lock() {
+        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            shared.error_tab_urls.insert(tab_id.clone(), url.clone());
+            if let Some(entry) = shared.tabs.get_mut(&tab_id) {
+                entry.url = Some(url.clone());
+                entry.is_loading = Some(false);
+                if entry.title.is_none() {
+                    let host = extract_host_from_url(&url);
+                    entry.title = Some(if host.is_empty() {
+                        "Problem loading page".to_string()
+                    } else {
+                        host
+                    });
+                }
+            }
+        }
+        shared.dark_mode
+    } else {
+        false
+    };
+
+    if let Some(load_url) = (*frame).load_url {
+        let data_url = build_net_error_page_data_url(error_code, &err_str, &url, dark_mode);
+        let data_s = OwnedCefString::from_str(&data_url);
+        load_url(frame, &data_s.raw);
     }
 }
 
@@ -1224,12 +2318,12 @@ impl KestrelDisplayHandler {
                 on_address_change: Some(dh_on_address_change),
                 on_title_change: Some(dh_on_title_change),
                 on_favicon_urlchange: Some(dh_on_favicon_urlchange),
-                on_fullscreen_mode_change: std::ptr::null(),
-                on_tooltip: std::ptr::null(),
-                on_status_message: std::ptr::null(),
+                on_fullscreen_mode_change: Some(dh_on_fullscreen_mode_change),
+                on_tooltip: Some(dh_on_tooltip),
+                on_status_message: Some(dh_on_status_message),
                 on_console_message: std::ptr::null(),
                 on_auto_resize: std::ptr::null(),
-                on_loading_progress_change: std::ptr::null(),
+                on_loading_progress_change: Some(dh_on_loading_progress_change),
                 on_cursor_change: std::ptr::null(),
                 on_media_access_change: std::ptr::null(),
             },
@@ -1289,14 +2383,34 @@ unsafe extern "system" fn dh_on_address_change(
         return;
     }
     let new_url = cef_string_to_rust(url);
+    if new_url.starts_with("data:text/html") && new_url.contains("kestrel-error") {
+        return;
+    }
     let can_back = (*browser).can_go_back.map(|f| f(browser) != 0).unwrap_or(false);
     let can_fwd = (*browser)
         .can_go_forward
         .map(|f| f(browser) != 0)
         .unwrap_or(false);
     let bptr = browser as usize;
+    let mut is_popup = false;
+    let mut popup_title_update: Option<(isize, String)> = None;
     if let Ok(mut shared) = shared_state().lock() {
-        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        if let Some(popup) = shared.popup_browsers.get_mut(&bptr) {
+            is_popup = true;
+            let origin = extract_origin_label(&new_url);
+            if !origin.is_empty() {
+                popup.origin = origin;
+            }
+            if popup.hwnd != 0 {
+                popup_title_update = Some((
+                    popup.hwnd,
+                    format_popup_window_title(&popup.title, &popup.origin),
+                ));
+            }
+        } else if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            if !new_url.is_empty() {
+                shared.error_tab_urls.remove(&tab_id);
+            }
             if let Some(entry) = shared.tabs.get_mut(&tab_id) {
                 if !new_url.is_empty() {
                     entry.url = Some(new_url);
@@ -1305,6 +2419,11 @@ unsafe extern "system" fn dh_on_address_change(
                 entry.can_go_forward = can_fwd;
             }
         }
+    }
+    if let Some((hwnd, full_title)) = popup_title_update {
+        set_win32_window_title(hwnd, &full_title);
+    } else if !is_popup {
+        sync_browser_nav_history_on_ui(browser);
     }
 }
 
@@ -1321,12 +2440,24 @@ unsafe extern "system" fn dh_on_title_change(
         return;
     }
     let bptr = browser as usize;
+    let mut popup_title_update: Option<(isize, String)> = None;
     if let Ok(mut shared) = shared_state().lock() {
-        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        if let Some(popup) = shared.popup_browsers.get_mut(&bptr) {
+            popup.title = new_title;
+            if popup.hwnd != 0 {
+                popup_title_update = Some((
+                    popup.hwnd,
+                    format_popup_window_title(&popup.title, &popup.origin),
+                ));
+            }
+        } else if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
             if let Some(entry) = shared.tabs.get_mut(&tab_id) {
                 entry.title = Some(new_title);
             }
         }
+    }
+    if let Some((hwnd, full_title)) = popup_title_update {
+        set_win32_window_title(hwnd, &full_title);
     }
 }
 
@@ -1362,6 +2493,160 @@ unsafe extern "system" fn dh_on_favicon_urlchange(
         if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
             if let Some(entry) = shared.tabs.get_mut(&tab_id) {
                 entry.favicon_url = Some(fav_url);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn dh_on_fullscreen_mode_change(
+    _self: *mut CefDisplayHandler,
+    browser: *mut CefBrowser,
+    fullscreen: c_int,
+) {
+    if browser.is_null() {
+        return;
+    }
+    let bptr = browser as usize;
+    let enter = fullscreen != 0;
+    let mut popup_fs_target: Option<(isize, Option<(i32, i32, i32, i32, i32)>)> = None;
+    let mut popup_to_update = false;
+    if let Ok(mut shared) = shared_state().lock() {
+        if let Some(popup) = shared.popup_browsers.get_mut(&bptr) {
+            if popup.hwnd != 0 {
+                popup_fs_target = Some((popup.hwnd, popup.saved_fs));
+                popup_to_update = true;
+            }
+        } else if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            if tab_id != "__ext_popup__" {
+                shared.pending_fullscreen_events.push_back((tab_id, enter));
+            }
+        }
+    }
+    if popup_to_update {
+        if let Some((hwnd, mut saved)) = popup_fs_target {
+            set_popup_win32_fullscreen(hwnd, enter, &mut saved);
+            if let Ok(mut shared) = shared_state().lock() {
+                if let Some(popup) = shared.popup_browsers.get_mut(&bptr) {
+                    popup.saved_fs = saved;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn current_cursor_client_pos(parent_hwnd: isize) -> Option<(i32, i32)> {
+    if parent_hwnd == 0 {
+        return None;
+    }
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut pt) != 0
+            && ScreenToClient(parent_hwnd as windows_sys::Win32::Foundation::HWND, &mut pt) != 0
+        {
+            return Some((pt.x, pt.y));
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn current_cursor_client_pos(_parent_hwnd: isize) -> Option<(i32, i32)> {
+    None
+}
+
+fn normalize_tooltip_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut out: String = trimmed.chars().take(320).collect();
+    if trimmed.chars().count() > 320 {
+        out.push_str("...");
+    }
+    out
+}
+
+unsafe extern "system" fn dh_on_tooltip(
+    _self: *mut CefDisplayHandler,
+    browser: *mut CefBrowser,
+    text: *mut CefStringUtf16,
+) -> c_int {
+    if browser.is_null() {
+        return 0;
+    }
+    let bptr = browser as usize;
+    let tip = normalize_tooltip_text(&cef_string_to_rust(text as *const CefStringUtf16));
+    if let Ok(mut shared) = shared_state().lock() {
+        if shared.popup_browsers.contains_key(&bptr) {
+            return 0;
+        }
+        let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() else {
+            return 0;
+        };
+        if tab_id == "__ext_popup__" {
+            return 0;
+        }
+        if tip.is_empty() {
+            shared.active_tooltips.remove(&tab_id);
+            return 1;
+        }
+        if let Some((cx, cy)) = current_cursor_client_pos(shared.parent_hwnd) {
+            shared.active_tooltips.insert(tab_id, (tip, cx, cy));
+            return 1;
+        }
+    }
+    0
+}
+
+unsafe extern "system" fn dh_on_status_message(
+    _self: *mut CefDisplayHandler,
+    browser: *mut CefBrowser,
+    value: *const CefStringUtf16,
+) {
+    if browser.is_null() {
+        return;
+    }
+    let bptr = browser as usize;
+    let msg = cef_string_to_rust(value).trim().to_string();
+    if let Ok(mut shared) = shared_state().lock() {
+        if shared.popup_browsers.contains_key(&bptr) {
+            return;
+        }
+        let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() else {
+            return;
+        };
+        if tab_id == "__ext_popup__" {
+            return;
+        }
+        if msg.is_empty() {
+            shared.status_messages.remove(&tab_id);
+        } else {
+            shared.status_messages.insert(tab_id, msg);
+        }
+    }
+}
+
+unsafe extern "system" fn dh_on_loading_progress_change(
+    _self: *mut CefDisplayHandler,
+    browser: *mut CefBrowser,
+    progress: f64,
+) {
+    if browser.is_null() {
+        return;
+    }
+    let bptr = browser as usize;
+    let clamped = progress.clamp(0.0, 1.0) as f32;
+    if let Ok(mut shared) = shared_state().lock() {
+        if shared.popup_browsers.contains_key(&bptr) {
+            return;
+        }
+        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            if let Some(entry) = shared.tabs.get_mut(&tab_id) {
+                entry.loading_progress = Some(clamped);
             }
         }
     }
@@ -1436,11 +2721,21 @@ unsafe extern "system" fn cmh_has_at_least_one_ref(base: *mut CefBaseRefCounted)
 
 unsafe extern "system" fn cmh_on_before_context_menu(
     _self: *mut CefContextMenuHandler,
-    _browser: *mut CefBrowser,
+    browser: *mut CefBrowser,
     _frame: *mut CefFrame,
     _params: *mut CefContextMenuParams,
     model: *mut CefMenuModel,
 ) {
+    if !browser.is_null() {
+        let bptr = browser as usize;
+        let use_native_menu = shared_state()
+            .lock()
+            .map(|s| s.popup_browsers.contains_key(&bptr) || !s.browser_to_tab.contains_key(&bptr))
+            .unwrap_or(false);
+        if use_native_menu {
+            return;
+        }
+    }
     if !model.is_null() {
         if let Some(clear_fn) = (*model).clear {
             clear_fn(model);
@@ -1456,6 +2751,16 @@ unsafe extern "system" fn cmh_run_context_menu(
     _model: *mut CefMenuModel,
     callback: *mut CefRunContextMenuCallback,
 ) -> c_int {
+    if !browser.is_null() {
+        let bptr = browser as usize;
+        let use_native_menu = shared_state()
+            .lock()
+            .map(|s| s.popup_browsers.contains_key(&bptr) || !s.browser_to_tab.contains_key(&bptr))
+            .unwrap_or(false);
+        if use_native_menu {
+            return 0;
+        }
+    }
     if !callback.is_null() {
         if let Some(cancel_fn) = (*callback).cancel {
             cancel_fn(callback);
@@ -1501,6 +2806,7 @@ unsafe extern "system" fn cmh_run_context_menu(
     let bptr = browser as usize;
     if let Ok(mut shared) = shared_state().lock() {
         if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+            shared.last_context_menu = Some((tab_id.clone(), x, y));
             shared.pending_context_menus.push(PageContextMenuEvent {
                 tab_id,
                 x,
@@ -1760,7 +3066,11 @@ unsafe extern "system" fn dlh_on_before_download(
                 .browser_to_tab
                 .get(&bptr)
                 .map(|tid| s.incognito_tabs.contains(tid))
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || s.popup_browsers
+                    .get(&bptr)
+                    .map(|p| p.is_incognito)
+                    .unwrap_or(false);
             (dir, s.ask_where_to_save, s.is_incognito_window || tab_incog)
         }
         Err(_) => (
@@ -1921,7 +3231,12 @@ unsafe extern "system" fn dlh_on_download_updated(
             .browser_to_tab
             .get(&bptr)
             .map(|tid| shared.incognito_tabs.contains(tid))
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || shared
+                .popup_browsers
+                .get(&bptr)
+                .map(|p| p.is_incognito)
+                .unwrap_or(false);
         let is_incognito = shared.is_incognito_window || tab_incog;
 
         if !is_finished && !callback.is_null() {
@@ -2034,7 +3349,7 @@ unsafe extern "system" fn kh_has_at_least_one_ref(base: *mut CefBaseRefCounted) 
 
 unsafe extern "system" fn kh_on_pre_key_event(
     _self: *mut CefKeyboardHandler,
-    _browser: *mut CefBrowser,
+    browser: *mut CefBrowser,
     event: *const CefKeyEvent,
     _os_event: *mut c_void,
     is_keyboard_shortcut: *mut c_int,
@@ -2050,6 +3365,127 @@ unsafe extern "system" fn kh_on_pre_key_event(
     let shift = (ev.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
     let alt = (ev.modifiers & EVENTFLAG_ALT_DOWN) != 0;
     let vk = ev.windows_key_code;
+
+    if !browser.is_null() {
+        let bptr = browser as usize;
+        let is_popup_window = shared_state()
+            .lock()
+            .map(|s| s.popup_browsers.contains_key(&bptr))
+            .unwrap_or(false);
+        if is_popup_window {
+            let handled = if ctrl && !shift && !alt {
+                match vk {
+                    0x57 => {
+                        if let Some(get_host) = (*browser).get_host {
+                            let host = get_host(browser);
+                            if !host.is_null() {
+                                if let Some(close_fn) = (*host).close_browser {
+                                    close_fn(host, 0);
+                                }
+                                if let Some(rel) = (*host).base.release {
+                                    rel(&mut (*host).base);
+                                }
+                            }
+                        }
+                        true
+                    }
+                    0x52 => {
+                        if let Some(reload_fn) = (*browser).reload {
+                            reload_fn(browser);
+                        }
+                        true
+                    }
+                    0xBB | 0x6B => {
+                        if let Some(get_host) = (*browser).get_host {
+                            let host = get_host(browser);
+                            if !host.is_null() {
+                                let cur_pct = (*host)
+                                    .get_zoom_level
+                                    .map(|f| cef_zoom_level_to_percent(f(host)))
+                                    .unwrap_or(100);
+                                let next_pct = step_zoom_percent(cur_pct, 1);
+                                if let Some(set_z) = (*host).set_zoom_level {
+                                    set_z(host, percent_to_cef_zoom_level(next_pct));
+                                } else if let Some(zoom_fn) = (*host).zoom {
+                                    zoom_fn(host, 2);
+                                }
+                                if let Some(rel) = (*host).base.release {
+                                    rel(&mut (*host).base);
+                                }
+                            }
+                        }
+                        true
+                    }
+                    0xBD | 0x6D => {
+                        if let Some(get_host) = (*browser).get_host {
+                            let host = get_host(browser);
+                            if !host.is_null() {
+                                let cur_pct = (*host)
+                                    .get_zoom_level
+                                    .map(|f| cef_zoom_level_to_percent(f(host)))
+                                    .unwrap_or(100);
+                                let next_pct = step_zoom_percent(cur_pct, -1);
+                                if let Some(set_z) = (*host).set_zoom_level {
+                                    set_z(host, percent_to_cef_zoom_level(next_pct));
+                                } else if let Some(zoom_fn) = (*host).zoom {
+                                    zoom_fn(host, 0);
+                                }
+                                if let Some(rel) = (*host).base.release {
+                                    rel(&mut (*host).base);
+                                }
+                            }
+                        }
+                        true
+                    }
+                    0x30 | 0x60 => {
+                        if let Some(get_host) = (*browser).get_host {
+                            let host = get_host(browser);
+                            if !host.is_null() {
+                                if let Some(set_z) = (*host).set_zoom_level {
+                                    set_z(host, 0.0);
+                                }
+                                if let Some(rel) = (*host).base.release {
+                                    rel(&mut (*host).base);
+                                }
+                            }
+                        }
+                        true
+                    }
+                    _ => false,
+                }
+            } else if alt && !ctrl && !shift {
+                match vk {
+                    0x25 => {
+                        if let Some(gb) = (*browser).go_back {
+                            gb(browser);
+                        }
+                        true
+                    }
+                    0x27 => {
+                        if let Some(gf) = (*browser).go_forward {
+                            gf(browser);
+                        }
+                        true
+                    }
+                    _ => false,
+                }
+            } else if !ctrl && !shift && !alt && vk == 0x74 {
+                if let Some(reload_fn) = (*browser).reload {
+                    reload_fn(browser);
+                }
+                true
+            } else {
+                false
+            };
+            if handled {
+                if !is_keyboard_shortcut.is_null() {
+                    *is_keyboard_shortcut = 1;
+                }
+                return 1;
+            }
+            return 0;
+        }
+    }
 
     let action: Option<&'static str> = if ctrl && shift && !alt {
         match vk {
@@ -2202,7 +3638,9 @@ unsafe extern "system" fn fch_on_take_focus(
     }
     let bptr = browser as usize;
     if let Ok(mut shared) = shared_state().lock() {
-        if shared.browser_to_tab.get(&bptr).map(|s| s.as_str()) == Some("__ext_popup__") {
+        if shared.popup_browsers.contains_key(&bptr)
+            || shared.browser_to_tab.get(&bptr).map(|s| s.as_str()) == Some("__ext_popup__")
+        {
             return;
         }
         shared.pending_shortcuts.push("focus-address".to_string());
@@ -2219,7 +3657,9 @@ unsafe extern "system" fn fch_on_set_focus(
     }
     let bptr = browser as usize;
     if let Ok(shared) = shared_state().lock() {
-        if shared.browser_to_tab.get(&bptr).map(|s| s.as_str()) == Some("__ext_popup__") {
+        if shared.popup_browsers.contains_key(&bptr)
+            || shared.browser_to_tab.get(&bptr).map(|s| s.as_str()) == Some("__ext_popup__")
+        {
             return 0;
         }
         let now = std::time::Instant::now();
@@ -2249,7 +3689,9 @@ unsafe extern "system" fn fch_on_got_focus(
     }
     let bptr = browser as usize;
     if let Ok(mut shared) = shared_state().lock() {
-        if shared.browser_to_tab.get(&bptr).map(|s| s.as_str()) == Some("__ext_popup__") {
+        if shared.popup_browsers.contains_key(&bptr)
+            || shared.browser_to_tab.get(&bptr).map(|s| s.as_str()) == Some("__ext_popup__")
+        {
             return;
         }
         let now = std::time::Instant::now();
@@ -2259,6 +3701,2005 @@ unsafe extern "system" fn fch_on_got_focus(
             .unwrap_or(false);
         if !bounce_active {
             shared.pending_cef_got_focus = true;
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PrivacyPolicySnapshot {
+    tracking_prevention: String,
+    do_not_track: bool,
+    block_third_party_cookies: bool,
+}
+
+fn current_privacy_policy() -> PrivacyPolicySnapshot {
+    if let Ok(shared) = shared_state().lock() {
+        if shared.privacy_initialized {
+            let mode = shared.tracking_prevention.trim().to_ascii_lowercase();
+            let normalized = match mode.as_str() {
+                "basic" | "balanced" | "strict" => mode,
+                _ => "balanced".to_string(),
+            };
+            return PrivacyPolicySnapshot {
+                tracking_prevention: normalized,
+                do_not_track: shared.do_not_track,
+                block_third_party_cookies: shared.block_third_party_cookies,
+            };
+        }
+    }
+    PrivacyPolicySnapshot {
+        tracking_prevention: "balanced".to_string(),
+        do_not_track: true,
+        block_third_party_cookies: true,
+    }
+}
+
+fn is_loopback_or_local_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    h.is_empty() || h == "localhost" || h == "127.0.0.1" || h == "::1" || h.ends_with(".local")
+}
+
+fn registrable_domain(host: &str) -> String {
+    let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if clean.is_empty() || clean.parse::<std::net::IpAddr>().is_ok() {
+        return clean;
+    }
+    let parts: Vec<&str> = clean.split('.').collect();
+    if parts.len() <= 2 {
+        return clean;
+    }
+    let last_two = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+    let is_multi_part_tld = matches!(
+        last_two.as_str(),
+        "co.uk"
+            | "org.uk"
+            | "gov.uk"
+            | "ac.uk"
+            | "com.au"
+            | "net.au"
+            | "org.au"
+            | "com.bd"
+            | "net.bd"
+            | "org.bd"
+            | "co.in"
+            | "co.jp"
+            | "co.nz"
+            | "com.br"
+            | "com.mx"
+            | "co.za"
+            | "com.sg"
+    );
+    if is_multi_part_tld && parts.len() >= 3 {
+        format!(
+            "{}.{}.{}",
+            parts[parts.len() - 3],
+            parts[parts.len() - 2],
+            parts[parts.len() - 1]
+        )
+    } else {
+        last_two
+    }
+}
+
+fn is_http_or_https(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn host_matches_domain_list(host: &str, list: &[&str]) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    list.iter().any(|domain| {
+        h == *domain
+            || (h.len() > domain.len()
+                && h.ends_with(domain)
+                && h.as_bytes()[h.len() - domain.len() - 1] == b'.')
+    })
+}
+
+const TRACKERS_BASIC: &[&str] = &[
+    "coinhive.com",
+    "coin-hive.com",
+    "cryptoloot.pro",
+    "minero.cc",
+    "popads.net",
+    "popcash.net",
+    "propellerads.com",
+    "exoclick.com",
+];
+
+const TRACKERS_BALANCED: &[&str] = &[
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "google-analytics.com",
+    "analytics.google.com",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "criteo.com",
+    "criteo.net",
+    "outbrain.com",
+    "taboola.com",
+    "hotjar.com",
+    "clarity.ms",
+    "adnxs.com",
+    "pubmatic.com",
+    "rubiconproject.com",
+    "openx.net",
+    "casalemedia.com",
+    "advertising.com",
+    "adsrvr.org",
+    "bat.bing.com",
+    "analytics.tiktok.com",
+];
+
+const TRACKERS_STRICT: &[&str] = &[
+    "googletagmanager.com",
+    "connect.facebook.net",
+    "pixel.facebook.com",
+    "analytics.twitter.com",
+    "ads-twitter.com",
+    "snap.licdn.com",
+    "px.ads.linkedin.com",
+    "segment.io",
+    "segment.com",
+    "mixpanel.com",
+    "amplitude.com",
+    "heapanalytics.com",
+    "fullstory.com",
+    "mouseflow.com",
+    "luckyorange.com",
+    "newrelic.com",
+    "nr-data.net",
+    "bugsnag.com",
+];
+
+fn should_block_tracker(host: &str, mode: &str) -> bool {
+    if host_matches_domain_list(host, TRACKERS_BASIC) {
+        return true;
+    }
+    if matches!(mode, "balanced" | "strict") && host_matches_domain_list(host, TRACKERS_BALANCED) {
+        return true;
+    }
+    if mode == "strict" && host_matches_domain_list(host, TRACKERS_STRICT) {
+        return true;
+    }
+    false
+}
+
+unsafe fn request_first_party_host(
+    request: *mut CefRequest,
+    frame: *mut CefFrame,
+) -> String {
+    let mut fp_url = if !request.is_null() {
+        (*request)
+            .get_first_party_for_cookies
+            .map(|f| consume_cef_userfree_string(f(request)))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    if fp_url.trim().is_empty() && !frame.is_null() {
+        fp_url = (*frame)
+            .get_url
+            .map(|f| consume_cef_userfree_string(f(frame)))
+            .unwrap_or_default();
+    }
+    if !is_http_or_https(&fp_url) {
+        return String::new();
+    }
+    extract_host_from_url(&fp_url)
+}
+
+unsafe fn should_allow_cookie_for_request(
+    request: *mut CefRequest,
+    frame: *mut CefFrame,
+) -> c_int {
+    let policy = current_privacy_policy();
+    if !policy.block_third_party_cookies && policy.tracking_prevention != "strict" {
+        return 1;
+    }
+    if request.is_null() {
+        return 1;
+    }
+    let resource_type = (*request)
+        .get_resource_type
+        .map(|f| f(request))
+        .unwrap_or(RT_MAIN_FRAME);
+    if resource_type == RT_MAIN_FRAME {
+        return 1;
+    }
+    let req_url = (*request)
+        .get_url
+        .map(|f| consume_cef_userfree_string(f(request)))
+        .unwrap_or_default();
+    if !is_http_or_https(&req_url) {
+        return 1;
+    }
+    let req_host = extract_host_from_url(&req_url);
+    if is_loopback_or_local_host(&req_host) {
+        return 1;
+    }
+    let fp_host = request_first_party_host(request, frame);
+    if is_loopback_or_local_host(&fp_host) {
+        return 1;
+    }
+    if registrable_domain(&req_host) != registrable_domain(&fp_host) {
+        0
+    } else {
+        1
+    }
+}
+
+#[repr(C)]
+struct KestrelCookieAccessFilter {
+    raw: CefCookieAccessFilter,
+    ref_count: AtomicUsize,
+}
+
+impl KestrelCookieAccessFilter {
+    fn new_raw() -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefCookieAccessFilter {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefCookieAccessFilter>(),
+                    add_ref: Some(caf_add_ref),
+                    release: Some(caf_release),
+                    has_one_ref: Some(caf_has_one_ref),
+                    has_at_least_one_ref: Some(caf_has_at_least_one_ref),
+                },
+                can_send_cookie: Some(caf_can_send_cookie),
+                can_save_cookie: Some(caf_can_save_cookie),
+            },
+            ref_count: AtomicUsize::new(1),
+        }))
+    }
+}
+
+unsafe extern "system" fn caf_add_ref(base: *mut CefBaseRefCounted) {
+    if !base.is_null() {
+        (*(base as *const KestrelCookieAccessFilter))
+            .ref_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn caf_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelCookieAccessFilter;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn caf_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelCookieAccessFilter))
+        .ref_count
+        .load(Ordering::Acquire)
+        == 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn caf_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelCookieAccessFilter))
+        .ref_count
+        .load(Ordering::Acquire)
+        > 0
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn caf_can_send_cookie(
+    _self: *mut CefCookieAccessFilter,
+    _browser: *mut CefBrowser,
+    frame: *mut CefFrame,
+    request: *mut CefRequest,
+    _cookie: *const c_void,
+) -> c_int {
+    should_allow_cookie_for_request(request, frame)
+}
+
+unsafe extern "system" fn caf_can_save_cookie(
+    _self: *mut CefCookieAccessFilter,
+    _browser: *mut CefBrowser,
+    frame: *mut CefFrame,
+    request: *mut CefRequest,
+    _response: *mut c_void,
+    _cookie: *const c_void,
+) -> c_int {
+    should_allow_cookie_for_request(request, frame)
+}
+
+#[repr(C)]
+struct KestrelResourceRequestHandler {
+    raw: CefResourceRequestHandler,
+    ref_count: AtomicUsize,
+    cookie_filter: *mut KestrelCookieAccessFilter,
+}
+
+impl KestrelResourceRequestHandler {
+    fn new_raw() -> *mut Self {
+        let cookie_filter = KestrelCookieAccessFilter::new_raw();
+        Box::into_raw(Box::new(Self {
+            raw: CefResourceRequestHandler {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefResourceRequestHandler>(),
+                    add_ref: Some(rrh_add_ref),
+                    release: Some(rrh_release),
+                    has_one_ref: Some(rrh_has_one_ref),
+                    has_at_least_one_ref: Some(rrh_has_at_least_one_ref),
+                },
+                get_cookie_access_filter: Some(rrh_get_cookie_access_filter),
+                on_before_resource_load: Some(rrh_on_before_resource_load),
+                get_resource_handler: std::ptr::null(),
+                on_resource_redirect: std::ptr::null(),
+                on_resource_response: std::ptr::null(),
+                get_resource_response_filter: std::ptr::null(),
+                on_resource_load_complete: std::ptr::null(),
+                on_protocol_execution: std::ptr::null(),
+            },
+            ref_count: AtomicUsize::new(1),
+            cookie_filter,
+        }))
+    }
+}
+
+unsafe extern "system" fn rrh_add_ref(base: *mut CefBaseRefCounted) {
+    if !base.is_null() {
+        (*(base as *const KestrelResourceRequestHandler))
+            .ref_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn rrh_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelResourceRequestHandler;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        let boxed = Box::from_raw(this);
+        if !boxed.cookie_filter.is_null() {
+            caf_release(&mut (*boxed.cookie_filter).raw.base);
+        }
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn rrh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelResourceRequestHandler))
+        .ref_count
+        .load(Ordering::Acquire)
+        == 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn rrh_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelResourceRequestHandler))
+        .ref_count
+        .load(Ordering::Acquire)
+        > 0
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn rrh_get_cookie_access_filter(
+    self_: *mut CefResourceRequestHandler,
+    _browser: *mut CefBrowser,
+    _frame: *mut CefFrame,
+    _request: *mut CefRequest,
+) -> *mut CefCookieAccessFilter {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelResourceRequestHandler);
+    if !this.cookie_filter.is_null() {
+        caf_add_ref(&mut (*this.cookie_filter).raw.base);
+    }
+    this.cookie_filter as *mut CefCookieAccessFilter
+}
+
+unsafe extern "system" fn rrh_on_before_resource_load(
+    _self: *mut CefResourceRequestHandler,
+    _browser: *mut CefBrowser,
+    frame: *mut CefFrame,
+    request: *mut CefRequest,
+    _callback: *mut CefCallback,
+) -> c_int {
+    if request.is_null() {
+        return RV_CONTINUE;
+    }
+    let url = (*request)
+        .get_url
+        .map(|f| consume_cef_userfree_string(f(request)))
+        .unwrap_or_default();
+    if !is_http_or_https(&url) {
+        return RV_CONTINUE;
+    }
+    let req_host = extract_host_from_url(&url);
+    if is_loopback_or_local_host(&req_host) {
+        return RV_CONTINUE;
+    }
+
+    let policy = current_privacy_policy();
+    let resource_type = (*request)
+        .get_resource_type
+        .map(|f| f(request))
+        .unwrap_or(RT_MAIN_FRAME);
+    if resource_type != RT_MAIN_FRAME {
+        let fp_host = request_first_party_host(request, frame);
+        let is_third_party = !is_loopback_or_local_host(&fp_host)
+            && registrable_domain(&req_host) != registrable_domain(&fp_host);
+        if is_third_party && should_block_tracker(&req_host, &policy.tracking_prevention) {
+            return RV_CANCEL;
+        }
+    }
+
+    let is_ro = (*request).is_read_only.map(|f| f(request) != 0).unwrap_or(true);
+    if !is_ro {
+        if let Some(set_hdr) = (*request).set_header_by_name {
+            if policy.do_not_track {
+                let dnt_name = OwnedCefString::from_str("DNT");
+                let dnt_val = OwnedCefString::from_str("1");
+                set_hdr(request, &dnt_name.raw, &dnt_val.raw, 1);
+            }
+            if policy.tracking_prevention == "strict" {
+                let gpc_name = OwnedCefString::from_str("Sec-GPC");
+                let gpc_val = OwnedCefString::from_str("1");
+                set_hdr(request, &gpc_name.raw, &gpc_val.raw, 1);
+            }
+        }
+    }
+    RV_CONTINUE
+}
+
+#[repr(C)]
+struct KestrelDeleteCookiesCallback {
+    raw: CefDeleteCookiesCallback,
+    ref_count: AtomicUsize,
+}
+
+impl KestrelDeleteCookiesCallback {
+    fn new_raw() -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefDeleteCookiesCallback {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefDeleteCookiesCallback>(),
+                    add_ref: Some(dcc_add_ref),
+                    release: Some(dcc_release),
+                    has_one_ref: Some(dcc_has_one_ref),
+                    has_at_least_one_ref: Some(dcc_has_at_least_one_ref),
+                },
+                on_complete: Some(dcc_on_complete),
+            },
+            ref_count: AtomicUsize::new(1),
+        }))
+    }
+}
+
+unsafe extern "system" fn dcc_add_ref(base: *mut CefBaseRefCounted) {
+    if !base.is_null() {
+        (*(base as *const KestrelDeleteCookiesCallback))
+            .ref_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn dcc_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelDeleteCookiesCallback;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn dcc_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelDeleteCookiesCallback))
+        .ref_count
+        .load(Ordering::Acquire)
+        == 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn dcc_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelDeleteCookiesCallback))
+        .ref_count
+        .load(Ordering::Acquire)
+        > 0
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn dcc_on_complete(
+    _self: *mut CefDeleteCookiesCallback,
+    num_deleted: c_int,
+) {
+    tracing::info!(num_deleted, "Cleared CEF cookie store");
+}
+
+#[repr(C)]
+struct KestrelClearDataTask {
+    raw: CefTask,
+    ref_count: AtomicUsize,
+    browser_ptrs: Vec<usize>,
+    clear_cookies: bool,
+    clear_cache_and_storage: bool,
+}
+
+impl KestrelClearDataTask {
+    /// `browser_ptrs` must already be `add_ref`'d by the caller while holding `shared_state()`.
+    unsafe fn new_raw(
+        browser_ptrs: Vec<usize>,
+        clear_cookies: bool,
+        clear_cache_and_storage: bool,
+    ) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefTask {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefTask>(),
+                    add_ref: Some(cdt_add_ref),
+                    release: Some(cdt_release),
+                    has_one_ref: Some(cdt_has_one_ref),
+                    has_at_least_one_ref: Some(cdt_has_at_least_one_ref),
+                },
+                execute: Some(cdt_execute),
+            },
+            ref_count: AtomicUsize::new(1),
+            browser_ptrs,
+            clear_cookies,
+            clear_cache_and_storage,
+        }))
+    }
+}
+
+impl Drop for KestrelClearDataTask {
+    fn drop(&mut self) {
+        for ptr in self.browser_ptrs.drain(..) {
+            let b = ptr as *mut CefBrowser;
+            if !b.is_null() {
+                unsafe {
+                    if let Some(rel) = (*b).base.release {
+                        rel(&mut (*b).base);
+                    }
+                }
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn cdt_add_ref(base: *mut CefBaseRefCounted) {
+    if !base.is_null() {
+        (*(base as *const KestrelClearDataTask))
+            .ref_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn cdt_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelClearDataTask;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn cdt_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelClearDataTask))
+        .ref_count
+        .load(Ordering::Acquire)
+        == 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn cdt_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelClearDataTask))
+        .ref_count
+        .load(Ordering::Acquire)
+        > 0
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
+    if self_.is_null() {
+        return;
+    }
+    let this = &*(self_ as *const KestrelClearDataTask);
+    if this.clear_cookies {
+        let cm = get_global_cookie_manager();
+        if !cm.is_null() {
+            let cb = KestrelDeleteCookiesCallback::new_raw();
+            if let Some(del_fn) = (*cm).delete_cookies {
+                del_fn(cm, std::ptr::null(), std::ptr::null(), cb as *mut CefDeleteCookiesCallback);
+            }
+            dcc_release(&mut (*cb).raw.base);
+            if let Some(flush_fn) = (*cm).flush_store {
+                flush_fn(cm, std::ptr::null_mut());
+            }
+            if let Some(rel) = (*cm).base.release {
+                rel(&mut (*cm).base);
+            }
+        }
+    }
+    if let Some(&first_ptr) = this.browser_ptrs.first() {
+        let browser = first_ptr as *mut CefBrowser;
+        if !browser.is_null() {
+            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+            if valid {
+                if let Some(get_host) = (*browser).get_host {
+                    let host = get_host(browser);
+                    if !host.is_null() {
+                        if let Some(send_cdp) = (*host).send_dev_tools_message {
+                            if this.clear_cache_and_storage {
+                                let cache_msg = br#"{"id":9101,"method":"Network.clearBrowserCache"}"#;
+                                send_cdp(host, cache_msg.as_ptr() as *const c_void, cache_msg.len());
+                                let storage_msg = br#"{"id":9102,"method":"Storage.clearDataForOrigin","params":{"origin":"*","storageTypes":"all"}}"#;
+                                send_cdp(host, storage_msg.as_ptr() as *const c_void, storage_msg.len());
+                            }
+                            if this.clear_cookies {
+                                let cookies_msg = br#"{"id":9103,"method":"Network.clearBrowserCookies"}"#;
+                                send_cdp(host, cookies_msg.as_ptr() as *const c_void, cookies_msg.len());
+                            }
+                        }
+                        if let Some(rel) = (*host).base.release {
+                            rel(&mut (*host).base);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[repr(C)]
+struct KestrelRequestHandler {
+    raw: CefRequestHandler,
+    ref_count: AtomicUsize,
+    resource_handler: *mut KestrelResourceRequestHandler,
+}
+
+impl KestrelRequestHandler {
+    fn new_raw() -> *mut Self {
+        let resource_handler = KestrelResourceRequestHandler::new_raw();
+        Box::into_raw(Box::new(Self {
+            raw: CefRequestHandler {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefRequestHandler>(),
+                    add_ref: Some(rh_add_ref),
+                    release: Some(rh_release),
+                    has_one_ref: Some(rh_has_one_ref),
+                    has_at_least_one_ref: Some(rh_has_at_least_one_ref),
+                },
+                on_before_browse: Some(rh_on_before_browse),
+                on_open_urlfrom_tab: std::ptr::null(),
+                get_resource_request_handler: Some(rh_get_resource_request_handler),
+                get_auth_credentials: std::ptr::null(),
+                on_certificate_error: Some(rh_on_certificate_error),
+                on_select_client_certificate: std::ptr::null(),
+                on_render_view_ready: std::ptr::null(),
+                on_render_process_unresponsive: std::ptr::null(),
+                on_render_process_responsive: std::ptr::null(),
+                on_render_process_terminated: std::ptr::null(),
+                on_document_available_in_main_frame: std::ptr::null(),
+            },
+            ref_count: AtomicUsize::new(1),
+            resource_handler,
+        }))
+    }
+}
+
+unsafe extern "system" fn rh_get_resource_request_handler(
+    self_: *mut CefRequestHandler,
+    _browser: *mut CefBrowser,
+    _frame: *mut CefFrame,
+    _request: *mut CefRequest,
+    _is_navigation: c_int,
+    _is_download: c_int,
+    _request_initiator: *const CefStringUtf16,
+    _disable_default_handling: *mut c_int,
+) -> *mut CefResourceRequestHandler {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelRequestHandler);
+    if !this.resource_handler.is_null() {
+        rrh_add_ref(&mut (*this.resource_handler).raw.base);
+    }
+    this.resource_handler as *mut CefResourceRequestHandler
+}
+
+unsafe extern "system" fn rh_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelRequestHandler);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn rh_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelRequestHandler;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        let boxed = Box::from_raw(this);
+        if !boxed.resource_handler.is_null() {
+            rrh_release(&mut (*boxed.resource_handler).raw.base);
+        }
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn rh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelRequestHandler);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn rh_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelRequestHandler);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+fn friendly_external_app_label(scheme: &str) -> String {
+    match scheme {
+        "mailto" => "Email App".to_string(),
+        "tel" | "callto" => "Phone / Calling App".to_string(),
+        "sms" | "smsto" => "Messaging App".to_string(),
+        "magnet" => "Torrent Client".to_string(),
+        "vscode" | "vscode-insiders" => "Visual Studio Code".to_string(),
+        "cursor" => "Cursor".to_string(),
+        "jetbrains" => "JetBrains Toolbox".to_string(),
+        "zoommtg" | "zoomus" => "Zoom".to_string(),
+        "msteams" => "Microsoft Teams".to_string(),
+        "slack" => "Slack".to_string(),
+        "discord" => "Discord".to_string(),
+        "tg" => "Telegram".to_string(),
+        "whatsapp" => "WhatsApp".to_string(),
+        "signal" => "Signal".to_string(),
+        "spotify" => "Spotify".to_string(),
+        "steam" => "Steam".to_string(),
+        "epic" => "Epic Games Launcher".to_string(),
+        "itms" | "itmss" | "itms-apps" => "Apple / iTunes".to_string(),
+        "obsidian" => "Obsidian".to_string(),
+        "notion" => "Notion".to_string(),
+        "figma" => "Figma".to_string(),
+        "linear" => "Linear".to_string(),
+        "postman" => "Postman".to_string(),
+        "ms-windows-store" => "Microsoft Store".to_string(),
+        "ms-settings" => "Windows Settings".to_string(),
+        "ms-word" => "Microsoft Word".to_string(),
+        "ms-excel" => "Microsoft Excel".to_string(),
+        "ms-powerpoint" => "Microsoft PowerPoint".to_string(),
+        _ => format!("{} handler", scheme.to_ascii_uppercase()),
+    }
+}
+
+pub fn classify_external_protocol_url(raw_url: &str) -> ExternalUrlAction {
+    let trimmed = raw_url.trim();
+    let Some((raw_scheme, rest)) = trimmed.split_once(':') else {
+        return ExternalUrlAction::NotExternal;
+    };
+    let sbytes = raw_scheme.as_bytes();
+    if sbytes.len() < 2
+        || sbytes.len() > 32
+        || !sbytes[0].is_ascii_alphabetic()
+        || !sbytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'+' | b'-' | b'.'))
+    {
+        return ExternalUrlAction::NotExternal;
+    }
+    let scheme = raw_scheme.to_ascii_lowercase();
+    if matches!(
+        scheme.as_str(),
+        "http"
+            | "https"
+            | "ws"
+            | "wss"
+            | "about"
+            | "data"
+            | "blob"
+            | "filesystem"
+            | "devtools"
+            | "chrome"
+            | "chrome-extension"
+            | "chrome-search"
+            | "chrome-untrusted"
+            | "isolated-app"
+            | "view-source"
+            | "kestrel"
+            | "edge"
+            | "file"
+            | "javascript"
+            | "ftp"
+            | "sftp"
+    ) {
+        return ExternalUrlAction::NotExternal;
+    }
+    if rest.trim().is_empty()
+        || rest.trim() == "//"
+        || trimmed.len() > 4096
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7F)
+    {
+        return ExternalUrlAction::BlockSilently;
+    }
+    if matches!(
+        scheme.as_str(),
+        "ms-msdt"
+            | "search"
+            | "search-ms"
+            | "shell"
+            | "cmd"
+            | "powershell"
+            | "pwsh"
+            | "wscript"
+            | "cscript"
+            | "jscript"
+            | "vbscript"
+            | "hcp"
+            | "its"
+            | "mk"
+            | "res"
+            | "mhtml"
+            | "jar"
+            | "smb"
+            | "ms-cxh"
+            | "ms-cxh-full"
+            | "ms-appinstaller"
+            | "ldap"
+            | "ldaps"
+    ) {
+        return ExternalUrlAction::BlockSilently;
+    }
+    ExternalUrlAction::External {
+        app_label: friendly_external_app_label(&scheme),
+        scheme,
+        url: trimmed.to_string(),
+    }
+}
+
+pub fn is_safe_external_protocol_uri(raw_url: &str) -> bool {
+    matches!(
+        classify_external_protocol_url(raw_url),
+        ExternalUrlAction::External { .. }
+    )
+}
+
+pub fn is_omnibox_external_protocol_input(raw_input: &str) -> bool {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+    let Some((raw_scheme, rest)) = trimmed.split_once(':') else {
+        return false;
+    };
+    let scheme = raw_scheme.to_ascii_lowercase();
+    let has_authority_sep = rest.starts_with("//");
+    let known_no_slash_scheme = matches!(
+        scheme.as_str(),
+        "mailto"
+            | "tel"
+            | "sms"
+            | "smsto"
+            | "callto"
+            | "magnet"
+            | "skype"
+            | "facetime"
+            | "itms"
+            | "itmss"
+            | "itms-apps"
+            | "ms-settings"
+            | "ms-windows-store"
+            | "ms-word"
+            | "ms-excel"
+            | "ms-powerpoint"
+    );
+    if !has_authority_sep && !known_no_slash_scheme {
+        return false;
+    }
+    !matches!(
+        classify_external_protocol_url(trimmed),
+        ExternalUrlAction::NotExternal
+    )
+}
+
+fn external_protocol_allowlist_key(origin: &str, scheme: &str) -> Option<String> {
+    let clean_origin = canonical_origin_key(origin);
+    if clean_origin.starts_with("http://") || clean_origin.starts_with("https://") {
+        Some(format!("{}|{}", clean_origin, scheme.to_ascii_lowercase()))
+    } else {
+        None
+    }
+}
+
+unsafe fn handle_external_protocol_attempt(
+    browser: *mut CefBrowser,
+    raw_origin: &str,
+    scheme: &str,
+    clean_url: &str,
+    app_label: &str,
+) {
+    let bptr = browser as usize;
+    let origin = if let Some(key_origin) = Some(canonical_origin_key(raw_origin))
+        .filter(|o| o.starts_with("http://") || o.starts_with("https://"))
+    {
+        key_origin
+    } else {
+        String::new()
+    };
+
+    if let Ok(mut shared) = shared_state().lock() {
+        let now = std::time::Instant::now();
+        shared
+            .recent_external_triggers
+            .retain(|_, ts| now.duration_since(*ts) < std::time::Duration::from_secs(3));
+        let dedup_key = (bptr, clean_url.to_string());
+        if let Some(prev) = shared.recent_external_triggers.get(&dedup_key) {
+            if now.duration_since(*prev) < std::time::Duration::from_millis(1200) {
+                return;
+            }
+        }
+        shared.recent_external_triggers.insert(dedup_key, now);
+
+        let tab_id = shared
+            .browser_to_tab
+            .get(&bptr)
+            .cloned()
+            .unwrap_or_else(|| "popup".to_string());
+        let is_incognito = shared.is_incognito_window
+            || shared.incognito_tabs.contains(&tab_id)
+            || shared
+                .popup_browsers
+                .get(&bptr)
+                .map(|p| p.is_incognito)
+                .unwrap_or(false);
+
+        if let Some(allow_key) = external_protocol_allowlist_key(&origin, scheme) {
+            let already_allowed = if is_incognito {
+                shared.incognito_external_protocols.contains(&allow_key)
+            } else {
+                shared.persistent_external_protocols.contains(&allow_key)
+            };
+            if already_allowed {
+                shared.pending_external_launches.push(clean_url.to_string());
+                return;
+            }
+        }
+
+        if shared
+            .pending_external_entries
+            .values()
+            .any(|e| e.browser_ptr == bptr && e.url == clean_url)
+            || shared.pending_external_entries.len() >= 8
+        {
+            return;
+        }
+
+        let id = NEXT_EXT_PROTOCOL_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+        let can_remember = !is_incognito && !origin.is_empty();
+        shared.pending_external_entries.insert(
+            id,
+            PendingExternalProtocolEntry {
+                tab_id: tab_id.clone(),
+                browser_ptr: bptr,
+                origin: origin.clone(),
+                scheme: scheme.to_string(),
+                url: clean_url.to_string(),
+                is_incognito,
+            },
+        );
+        shared
+            .pending_external_prompts
+            .push_back(ExternalProtocolPrompt {
+                id,
+                tab_id,
+                scheme: scheme.to_string(),
+                app_label: app_label.to_string(),
+                origin,
+                url: clean_url.to_string(),
+                is_incognito,
+                can_remember,
+            });
+    }
+}
+
+unsafe extern "system" fn rh_on_before_browse(
+    _self: *mut CefRequestHandler,
+    browser: *mut CefBrowser,
+    frame: *mut CefFrame,
+    request: *mut CefRequest,
+    _user_gesture: c_int,
+    _is_redirect: c_int,
+) -> c_int {
+    if browser.is_null() || request.is_null() {
+        return 0;
+    }
+    let url = if let Some(get_url) = (*request).get_url {
+        consume_cef_userfree_string(get_url(request))
+    } else {
+        String::new()
+    };
+    if url.trim().is_empty() {
+        return 0;
+    }
+    match classify_external_protocol_url(&url) {
+        ExternalUrlAction::NotExternal => 0,
+        ExternalUrlAction::BlockSilently => 1,
+        ExternalUrlAction::External {
+            scheme,
+            url: clean_url,
+            app_label,
+        } => {
+            let mut origin = browser_current_origin_label(browser);
+            if origin.is_empty() && !frame.is_null() {
+                if let Some(get_frame_url) = (*frame).get_url {
+                    let fu = consume_cef_userfree_string(get_frame_url(frame));
+                    let lbl = extract_origin_label(&fu);
+                    if !lbl.is_empty() && !lbl.starts_with(&format!("{}:", scheme)) {
+                        origin = lbl;
+                    }
+                }
+            }
+            handle_external_protocol_attempt(browser, &origin, &scheme, &clean_url, &app_label);
+            1
+        }
+    }
+}
+
+unsafe extern "system" fn rh_on_certificate_error(
+    _self: *mut CefRequestHandler,
+    browser: *mut CefBrowser,
+    cert_error: c_int,
+    request_url: *const CefStringUtf16,
+    _ssl_info: *mut c_void,
+    callback: *mut CefCallback,
+) -> c_int {
+    if browser.is_null() || callback.is_null() {
+        return 0;
+    }
+    let url = cef_string_to_rust(request_url);
+    let host = extract_host_from_url(&url);
+    if host.is_empty() {
+        return 0;
+    }
+    let bptr = browser as usize;
+
+    let current_main_url = (*browser)
+        .get_main_frame
+        .and_then(|get_frame| {
+            let frame = get_frame(browser);
+            if frame.is_null() {
+                None
+            } else {
+                let u = (*frame)
+                    .get_url
+                    .map(|gf| consume_cef_userfree_string(gf(frame)))
+                    .unwrap_or_default();
+                if let Some(rel) = (*frame).base.release {
+                    rel(&mut (*frame).base);
+                }
+                Some(u)
+            }
+        })
+        .unwrap_or_default();
+    let is_loading_now = (*browser).is_loading.map(|f| f(browser) != 0).unwrap_or(true);
+
+    if let Ok(mut shared) = shared_state().lock() {
+        if shared.allowed_insecure_hosts.contains(&host) {
+            if let Some(cont_fn) = (*callback).cont {
+                cont_fn(callback);
+            }
+            return 1;
+        }
+        // Silently block untrusted third-party subresources once the page is already idle.
+        let main_host = extract_host_from_url(&current_main_url);
+        if !is_loading_now && !main_host.is_empty() && main_host != host {
+            return 0;
+        }
+        let tab_id = shared
+            .browser_to_tab
+            .get(&bptr)
+            .cloned()
+            .unwrap_or_else(|| "popup".to_string());
+        let already_prompting_host = shared
+            .pending_cert_callbacks
+            .values()
+            .any(|e| e.host == host);
+        if let Some(add_ref) = (*callback).base.add_ref {
+            add_ref(&mut (*callback).base);
+        }
+        let id = NEXT_CERT_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+        let (_, _, err_label) = describe_net_error(cert_error, "");
+        shared.pending_cert_callbacks.insert(
+            id,
+            PendingCertCallbackEntry {
+                tab_id: tab_id.clone(),
+                browser_ptr: bptr,
+                host: host.clone(),
+                callback_ptr: callback as usize,
+            },
+        );
+        if !already_prompting_host {
+            shared.pending_cert_prompts.push_back(CertErrorPrompt {
+                id,
+                tab_id,
+                url,
+                host,
+                error_code: cert_error,
+                error_label: format!("{} ({})", err_label, cert_error),
+            });
+        }
+        return 1;
+    }
+    0
+}
+
+#[repr(C)]
+struct KestrelJSDialogHandler {
+    raw: CefJSDialogHandler,
+    ref_count: AtomicUsize,
+}
+
+impl KestrelJSDialogHandler {
+    fn new_raw() -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefJSDialogHandler {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefJSDialogHandler>(),
+                    add_ref: Some(jsd_add_ref),
+                    release: Some(jsd_release),
+                    has_one_ref: Some(jsd_has_one_ref),
+                    has_at_least_one_ref: Some(jsd_has_at_least_one_ref),
+                },
+                on_jsdialog: Some(jsd_on_jsdialog),
+                on_before_unload_dialog: Some(jsd_on_before_unload_dialog),
+                on_reset_dialog_state: Some(jsd_on_reset_dialog_state),
+                on_dialog_closed: Some(jsd_on_dialog_closed),
+            },
+            ref_count: AtomicUsize::new(1),
+        }))
+    }
+}
+
+unsafe extern "system" fn jsd_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelJSDialogHandler);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn jsd_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelJSDialogHandler;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn jsd_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelJSDialogHandler);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn jsd_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelJSDialogHandler);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe fn browser_current_origin_label(browser: *mut CefBrowser) -> String {
+    if browser.is_null() {
+        return String::new();
+    }
+    let url = (*browser)
+        .get_main_frame
+        .and_then(|get_frame| {
+            let frame = get_frame(browser);
+            if frame.is_null() {
+                None
+            } else {
+                let u = (*frame)
+                    .get_url
+                    .map(|gf| consume_cef_userfree_string(gf(frame)))
+                    .unwrap_or_default();
+                if let Some(rel) = (*frame).base.release {
+                    rel(&mut (*frame).base);
+                }
+                Some(u)
+            }
+        })
+        .unwrap_or_default();
+    extract_origin_label(&url)
+}
+
+unsafe extern "system" fn jsd_on_jsdialog(
+    _self: *mut CefJSDialogHandler,
+    browser: *mut CefBrowser,
+    origin_url: *const CefStringUtf16,
+    dialog_type: c_int,
+    message_text: *const CefStringUtf16,
+    default_prompt_text: *const CefStringUtf16,
+    callback: *mut CefJSDialogCallback,
+    suppress_message: *mut c_int,
+) -> c_int {
+    if browser.is_null() || callback.is_null() {
+        return 0;
+    }
+    let bptr = browser as usize;
+    let origin_raw = cef_string_to_rust(origin_url);
+    let mut origin = extract_origin_label(&origin_raw);
+    if origin.is_empty() {
+        origin = browser_current_origin_label(browser);
+    }
+    let message = cef_string_to_rust(message_text);
+    let default_text = cef_string_to_rust(default_prompt_text);
+    let kind = match dialog_type {
+        JSDIALOGTYPE_CONFIRM => "confirm",
+        JSDIALOGTYPE_PROMPT => "prompt",
+        JSDIALOGTYPE_ALERT => "alert",
+        _ => "alert",
+    };
+
+    if let Ok(mut shared) = shared_state().lock() {
+        if shared.suppressed_js_browsers.contains(&bptr) {
+            if !suppress_message.is_null() {
+                *suppress_message = 1;
+            }
+            return 0;
+        }
+        let count_entry = shared.js_dialog_counts_by_browser.entry(bptr).or_insert(0);
+        *count_entry = count_entry.saturating_add(1);
+        let can_suppress = *count_entry >= 2;
+        let tab_id = shared
+            .browser_to_tab
+            .get(&bptr)
+            .cloned()
+            .unwrap_or_else(|| "popup".to_string());
+        if let Some(add_ref) = (*callback).base.add_ref {
+            add_ref(&mut (*callback).base);
+        }
+        let id = NEXT_JS_DIALOG_ID.fetch_add(1, Ordering::Relaxed);
+        let host = extract_host_from_url(&origin);
+        let title_label = if !host.is_empty() {
+            format!("{} says", host)
+        } else if !origin.is_empty() {
+            format!("{} says", origin)
+        } else {
+            "This page says".to_string()
+        };
+        shared.pending_js_callbacks.insert(
+            id,
+            PendingJsDialogCallbackEntry {
+                tab_id: tab_id.clone(),
+                browser_ptr: bptr,
+                callback_ptr: callback as usize,
+            },
+        );
+        shared.pending_js_dialogs.push_back(JsDialogPrompt {
+            id,
+            tab_id,
+            kind: kind.to_string(),
+            title: title_label,
+            origin,
+            message,
+            default_text,
+            can_suppress,
+        });
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn jsd_on_before_unload_dialog(
+    _self: *mut CefJSDialogHandler,
+    browser: *mut CefBrowser,
+    message_text: *const CefStringUtf16,
+    is_reload: c_int,
+    callback: *mut CefJSDialogCallback,
+) -> c_int {
+    if browser.is_null() || callback.is_null() {
+        return 0;
+    }
+    let bptr = browser as usize;
+    let origin = browser_current_origin_label(browser);
+    let raw_msg = cef_string_to_rust(message_text);
+    let message = if raw_msg.trim().is_empty() {
+        "Changes you made may not be saved.".to_string()
+    } else {
+        raw_msg
+    };
+    let title = if is_reload != 0 {
+        "Reload site?".to_string()
+    } else {
+        "Leave site?".to_string()
+    };
+    if let Ok(mut shared) = shared_state().lock() {
+        let tab_id = shared
+            .browser_to_tab
+            .get(&bptr)
+            .cloned()
+            .unwrap_or_else(|| "popup".to_string());
+        if let Some(add_ref) = (*callback).base.add_ref {
+            add_ref(&mut (*callback).base);
+        }
+        let id = NEXT_JS_DIALOG_ID.fetch_add(1, Ordering::Relaxed);
+        shared.pending_js_callbacks.insert(
+            id,
+            PendingJsDialogCallbackEntry {
+                tab_id: tab_id.clone(),
+                browser_ptr: bptr,
+                callback_ptr: callback as usize,
+            },
+        );
+        shared.pending_js_dialogs.push_back(JsDialogPrompt {
+            id,
+            tab_id,
+            kind: "beforeunload".to_string(),
+            title,
+            origin,
+            message,
+            default_text: String::new(),
+            can_suppress: false,
+        });
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn jsd_on_reset_dialog_state(
+    _self: *mut CefJSDialogHandler,
+    browser: *mut CefBrowser,
+) {
+    if browser.is_null() {
+        return;
+    }
+    let bptr = browser as usize;
+    let orphaned_cbs: Vec<usize> = if let Ok(mut shared) = shared_state().lock() {
+        shared.js_dialog_counts_by_browser.remove(&bptr);
+        shared.suppressed_js_browsers.remove(&bptr);
+        let drop_ids: Vec<u64> = shared
+            .pending_js_callbacks
+            .iter()
+            .filter(|(_, e)| e.browser_ptr == bptr)
+            .map(|(&id, _)| id)
+            .collect();
+        let mut cbs = Vec::with_capacity(drop_ids.len());
+        for id in drop_ids {
+            if let Some(entry) = shared.pending_js_callbacks.remove(&id) {
+                cbs.push(entry.callback_ptr);
+            }
+            shared.cancelled_js_dialog_ids.push(id);
+        }
+        shared
+            .pending_js_dialogs
+            .retain(|p| shared.pending_js_callbacks.contains_key(&p.id));
+        cbs
+    } else {
+        Vec::new()
+    };
+    for cb_ptr in orphaned_cbs {
+        let cb = cb_ptr as *mut CefJSDialogCallback;
+        if !cb.is_null() {
+            if let Some(cont_fn) = (*cb).cont {
+                cont_fn(cb, 0, std::ptr::null());
+            }
+            if let Some(rel) = (*cb).base.release {
+                rel(&mut (*cb).base);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn jsd_on_dialog_closed(
+    _self: *mut CefJSDialogHandler,
+    _browser: *mut CefBrowser,
+) {
+}
+
+unsafe fn dismiss_and_release_permission_callback(
+    kind: PermissionCallbackKind,
+    cb_ptr: usize,
+) {
+    if cb_ptr == 0 {
+        return;
+    }
+    match kind {
+        PermissionCallbackKind::Media { .. } => {
+            let cb = cb_ptr as *mut CefMediaAccessCallback;
+            if let Some(cancel_fn) = (*cb).cancel {
+                cancel_fn(cb);
+            }
+            if let Some(rel) = (*cb).base.release {
+                rel(&mut (*cb).base);
+            }
+        }
+        PermissionCallbackKind::Prompt => {
+            let cb = cb_ptr as *mut CefPermissionPromptCallback;
+            if let Some(cont_fn) = (*cb).cont {
+                cont_fn(cb, CEF_PERMISSION_RESULT_DISMISS);
+            }
+            if let Some(rel) = (*cb).base.release {
+                rel(&mut (*cb).base);
+            }
+        }
+    }
+}
+
+fn canonical_origin_key(raw: &str) -> String {
+    let label = extract_origin_label(raw);
+    if !label.is_empty() {
+        return label.to_ascii_lowercase();
+    }
+    raw.trim().to_ascii_lowercase()
+}
+
+fn format_permission_list(labels: &[&str]) -> String {
+    match labels.len() {
+        0 => "Site Permission".to_string(),
+        1 => labels[0].to_string(),
+        2 => format!("{} and {}", labels[0], labels[1]),
+        _ => {
+            let head = labels[..labels.len() - 1].join(", ");
+            format!("{}, and {}", head, labels[labels.len() - 1])
+        }
+    }
+}
+
+fn describe_media_permissions(mask: u32) -> (Vec<String>, String, String, String, bool) {
+    let mut keys = Vec::new();
+    let mut labels = Vec::new();
+    let mut category = "media";
+    let has_cam = (mask & CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE) != 0;
+    let has_mic = (mask & CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE) != 0;
+    let has_screen = (mask
+        & (CEF_MEDIA_PERMISSION_DESKTOP_VIDEO_CAPTURE | CEF_MEDIA_PERMISSION_DESKTOP_AUDIO_CAPTURE))
+        != 0;
+    if has_cam {
+        keys.push("camera".to_string());
+        labels.push("Camera");
+    }
+    if has_mic {
+        keys.push("microphone".to_string());
+        labels.push("Microphone");
+    }
+    if has_screen {
+        keys.push("screen_share".to_string());
+        labels.push("Screen Sharing");
+        category = "screen";
+    }
+    if keys.is_empty() {
+        keys.push("media".to_string());
+        labels.push("Media Devices");
+    }
+    let joined = format_permission_list(&labels);
+    let summary = format!("Use your {}", joined);
+    let detail = if has_screen {
+        "Allow this site to view and capture content from your screen or audio?".to_string()
+    } else if has_cam && has_mic {
+        "Allow this site to access your camera and microphone?".to_string()
+    } else if has_cam {
+        "Allow this site to access your camera?".to_string()
+    } else if has_mic {
+        "Allow this site to access your microphone?".to_string()
+    } else {
+        "Allow this site to access your requested media devices?".to_string()
+    };
+    (keys, summary, detail, category.to_string(), !has_screen)
+}
+
+fn describe_prompt_permissions(mask: u32) -> (Vec<String>, String, String, String, bool) {
+    let mut keys = Vec::new();
+    let mut labels = Vec::new();
+    let mut category = "permission";
+
+    if (mask & (CEF_PERMISSION_TYPE_CAMERA_STREAM | CEF_PERMISSION_TYPE_CAMERA_PAN_TILT_ZOOM)) != 0
+    {
+        keys.push("camera".to_string());
+        labels.push("Camera");
+        category = "media";
+    }
+    if (mask & CEF_PERMISSION_TYPE_MIC_STREAM) != 0 {
+        keys.push("microphone".to_string());
+        labels.push("Microphone");
+        category = "media";
+    }
+    if (mask & CEF_PERMISSION_TYPE_GEOLOCATION) != 0 {
+        keys.push("geolocation".to_string());
+        labels.push("Location");
+        if category == "permission" {
+            category = "location";
+        }
+    }
+    if (mask & CEF_PERMISSION_TYPE_NOTIFICATIONS) != 0 {
+        keys.push("notifications".to_string());
+        labels.push("Notifications");
+        if category == "permission" {
+            category = "notifications";
+        }
+    }
+    if (mask & CEF_PERMISSION_TYPE_CLIPBOARD) != 0 {
+        keys.push("clipboard".to_string());
+        labels.push("Clipboard");
+        if category == "permission" {
+            category = "clipboard";
+        }
+    }
+    if (mask & CEF_PERMISSION_TYPE_MULTIPLE_DOWNLOADS) != 0 {
+        keys.push("multiple_downloads".to_string());
+        labels.push("Multiple File Downloads");
+        if category == "permission" {
+            category = "downloads";
+        }
+    }
+    if (mask & CEF_PERMISSION_TYPE_LOCAL_FONTS) != 0 {
+        keys.push("local_fonts".to_string());
+        labels.push("Local Fonts");
+    }
+    if (mask & CEF_PERMISSION_TYPE_IDLE_DETECTION) != 0 {
+        keys.push("idle_detection".to_string());
+        labels.push("Device Activity");
+    }
+    if (mask & CEF_PERMISSION_TYPE_MIDI_SYSEX) != 0 {
+        keys.push("midi".to_string());
+        labels.push("MIDI Devices");
+    }
+    if (mask & (CEF_PERMISSION_TYPE_STORAGE_ACCESS | CEF_PERMISSION_TYPE_TOP_LEVEL_STORAGE_ACCESS))
+        != 0
+    {
+        keys.push("storage_access".to_string());
+        labels.push("Embedded Cookies & Storage");
+    }
+    if (mask & CEF_PERMISSION_TYPE_WINDOW_MANAGEMENT) != 0 {
+        keys.push("window_management".to_string());
+        labels.push("Window Placement");
+        if category == "permission" {
+            category = "screen";
+        }
+    }
+    if (mask
+        & (CEF_PERMISSION_TYPE_AR_SESSION
+            | CEF_PERMISSION_TYPE_VR_SESSION
+            | CEF_PERMISSION_TYPE_HAND_TRACKING))
+        != 0
+    {
+        keys.push("xr_sensors".to_string());
+        labels.push("VR / AR Sensors");
+    }
+    if keys.is_empty() {
+        keys.push("site_permission".to_string());
+        labels.push("Site Feature Access");
+    }
+
+    let joined = format_permission_list(&labels);
+    let summary = if keys.as_slice() == ["notifications"] {
+        "Show notifications".to_string()
+    } else if keys.as_slice() == ["geolocation"] {
+        "Know your location".to_string()
+    } else if keys.as_slice() == ["clipboard"] {
+        "See text & images copied to clipboard".to_string()
+    } else if keys.as_slice() == ["multiple_downloads"] {
+        "Download multiple files".to_string()
+    } else {
+        format!("Access {}", joined)
+    };
+    let detail = match keys.as_slice() {
+        [k] if k == "geolocation" => {
+            "Allow this site to request your geographic location?".to_string()
+        }
+        [k] if k == "notifications" => {
+            "Allow this site to display desktop notifications?".to_string()
+        }
+        [k] if k == "clipboard" => {
+            "Allow this site to read text and images stored on your clipboard?".to_string()
+        }
+        [k] if k == "multiple_downloads" => {
+            "Allow this site to automatically start multiple file downloads?".to_string()
+        }
+        _ => format!("Allow this site to use {}?", joined),
+    };
+    (keys, summary, detail, category.to_string(), true)
+}
+
+fn lookup_stored_permission(
+    shared: &CefRuntimeShared,
+    is_incognito: bool,
+    origin: &str,
+    keys: &[String],
+) -> Option<bool> {
+    if origin.is_empty() || keys.is_empty() {
+        return None;
+    }
+    let store = if is_incognito {
+        &shared.incognito_site_permissions
+    } else {
+        &shared.persistent_site_permissions
+    };
+    let site_map = store.get(origin)?;
+    if keys
+        .iter()
+        .any(|k| site_map.get(k).map(|v| v == "block").unwrap_or(false))
+    {
+        return Some(false);
+    }
+    if keys
+        .iter()
+        .all(|k| site_map.get(k).map(|v| v == "allow").unwrap_or(false))
+    {
+        return Some(true);
+    }
+    None
+}
+
+#[repr(C)]
+struct KestrelPermissionHandler {
+    raw: CefPermissionHandler,
+    ref_count: AtomicUsize,
+}
+
+impl KestrelPermissionHandler {
+    fn new_raw() -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefPermissionHandler {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefPermissionHandler>(),
+                    add_ref: Some(ph_add_ref),
+                    release: Some(ph_release),
+                    has_one_ref: Some(ph_has_one_ref),
+                    has_at_least_one_ref: Some(ph_has_at_least_one_ref),
+                },
+                on_request_media_access_permission: Some(ph_on_request_media_access_permission),
+                on_show_permission_prompt: Some(ph_on_show_permission_prompt),
+                on_dismiss_permission_prompt: Some(ph_on_dismiss_permission_prompt),
+            },
+            ref_count: AtomicUsize::new(1),
+        }))
+    }
+}
+
+unsafe extern "system" fn ph_add_ref(base: *mut CefBaseRefCounted) {
+    if base.is_null() {
+        return;
+    }
+    let this = &*(base as *const KestrelPermissionHandler);
+    this.ref_count.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn ph_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelPermissionHandler;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn ph_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelPermissionHandler);
+    if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn ph_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = &*(base as *const KestrelPermissionHandler);
+    if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn ph_on_request_media_access_permission(
+    _self: *mut CefPermissionHandler,
+    browser: *mut CefBrowser,
+    _frame: *mut CefFrame,
+    requesting_origin: *const CefStringUtf16,
+    requested_permissions: u32,
+    callback: *mut CefMediaAccessCallback,
+) -> c_int {
+    if browser.is_null() || callback.is_null() || requested_permissions == 0 {
+        return 0;
+    }
+    let bptr = browser as usize;
+    let raw_origin = cef_string_to_rust(requesting_origin);
+    let fallback_origin = if raw_origin.trim().is_empty() {
+        browser_current_origin_label(browser)
+    } else {
+        raw_origin
+    };
+    let origin = canonical_origin_key(&fallback_origin);
+    if origin.is_empty() {
+        return 0;
+    }
+    let (perm_keys, summary, detail, category, can_remember_default) =
+        describe_media_permissions(requested_permissions);
+
+    let immediate_decision = if let Ok(mut shared) = shared_state().lock() {
+        let tab_id = shared
+            .browser_to_tab
+            .get(&bptr)
+            .cloned()
+            .unwrap_or_else(|| "popup".to_string());
+        let is_incognito = shared.is_incognito_window
+            || shared.incognito_tabs.contains(&tab_id)
+            || shared
+                .popup_browsers
+                .get(&bptr)
+                .map(|p| p.is_incognito)
+                .unwrap_or(false);
+
+        if let Some(decision) = lookup_stored_permission(&shared, is_incognito, &origin, &perm_keys)
+        {
+            Some(decision)
+        } else {
+            if let Some(add_ref) = (*callback).base.add_ref {
+                add_ref(&mut (*callback).base);
+            }
+            let id = NEXT_PERMISSION_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+            shared.pending_permission_callbacks.insert(
+                id,
+                PendingPermissionCallbackEntry {
+                    tab_id: tab_id.clone(),
+                    browser_ptr: bptr,
+                    origin: origin.clone(),
+                    perm_keys,
+                    is_incognito,
+                    cef_prompt_id: None,
+                    kind: PermissionCallbackKind::Media {
+                        requested_mask: requested_permissions,
+                    },
+                    callback_ptr: callback as usize,
+                },
+            );
+            shared.pending_permission_prompts.push_back(SitePermissionPrompt {
+                id,
+                tab_id,
+                origin,
+                summary,
+                detail,
+                category,
+                is_incognito,
+                can_remember_default: can_remember_default && !is_incognito,
+            });
+            return 1;
+        }
+    } else {
+        None
+    };
+
+    if let Some(allowed) = immediate_decision {
+        if allowed {
+            if let Some(cont_fn) = (*callback).cont {
+                cont_fn(callback, requested_permissions);
+            }
+        } else if let Some(cancel_fn) = (*callback).cancel {
+            cancel_fn(callback);
+        }
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn ph_on_show_permission_prompt(
+    _self: *mut CefPermissionHandler,
+    browser: *mut CefBrowser,
+    prompt_id: u64,
+    requesting_origin: *const CefStringUtf16,
+    requested_permissions: u32,
+    callback: *mut CefPermissionPromptCallback,
+) -> c_int {
+    if browser.is_null() || callback.is_null() || requested_permissions == 0 {
+        return 0;
+    }
+    let bptr = browser as usize;
+    let raw_origin = cef_string_to_rust(requesting_origin);
+    let fallback_origin = if raw_origin.trim().is_empty() {
+        browser_current_origin_label(browser)
+    } else {
+        raw_origin
+    };
+    let origin = canonical_origin_key(&fallback_origin);
+    if origin.is_empty() {
+        return 0;
+    }
+    let (perm_keys, summary, detail, category, can_remember_default) =
+        describe_prompt_permissions(requested_permissions);
+
+    let immediate_decision = if let Ok(mut shared) = shared_state().lock() {
+        let tab_id = shared
+            .browser_to_tab
+            .get(&bptr)
+            .cloned()
+            .unwrap_or_else(|| "popup".to_string());
+        let is_incognito = shared.is_incognito_window
+            || shared.incognito_tabs.contains(&tab_id)
+            || shared
+                .popup_browsers
+                .get(&bptr)
+                .map(|p| p.is_incognito)
+                .unwrap_or(false);
+
+        if let Some(decision) = lookup_stored_permission(&shared, is_incognito, &origin, &perm_keys)
+        {
+            Some(decision)
+        } else {
+            if let Some(add_ref) = (*callback).base.add_ref {
+                add_ref(&mut (*callback).base);
+            }
+            let id = NEXT_PERMISSION_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+            shared.pending_permission_callbacks.insert(
+                id,
+                PendingPermissionCallbackEntry {
+                    tab_id: tab_id.clone(),
+                    browser_ptr: bptr,
+                    origin: origin.clone(),
+                    perm_keys,
+                    is_incognito,
+                    cef_prompt_id: Some(prompt_id),
+                    kind: PermissionCallbackKind::Prompt,
+                    callback_ptr: callback as usize,
+                },
+            );
+            shared.pending_permission_prompts.push_back(SitePermissionPrompt {
+                id,
+                tab_id,
+                origin,
+                summary,
+                detail,
+                category,
+                is_incognito,
+                can_remember_default: can_remember_default && !is_incognito,
+            });
+            return 1;
+        }
+    } else {
+        None
+    };
+
+    if let Some(allowed) = immediate_decision {
+        if let Some(cont_fn) = (*callback).cont {
+            cont_fn(
+                callback,
+                if allowed {
+                    CEF_PERMISSION_RESULT_ACCEPT
+                } else {
+                    CEF_PERMISSION_RESULT_DENY
+                },
+            );
+        }
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn ph_on_dismiss_permission_prompt(
+    _self: *mut CefPermissionHandler,
+    browser: *mut CefBrowser,
+    prompt_id: u64,
+    _result: c_int,
+) {
+    if browser.is_null() {
+        return;
+    }
+    let bptr = browser as usize;
+    let dismissed_cbs: Vec<usize> = if let Ok(mut shared) = shared_state().lock() {
+        let drop_ids: Vec<u64> = shared
+            .pending_permission_callbacks
+            .iter()
+            .filter(|(_, e)| e.browser_ptr == bptr && e.cef_prompt_id == Some(prompt_id))
+            .map(|(&id, _)| id)
+            .collect();
+        let mut cbs = Vec::with_capacity(drop_ids.len());
+        for id in drop_ids {
+            if let Some(entry) = shared.pending_permission_callbacks.remove(&id) {
+                cbs.push(entry.callback_ptr);
+            }
+            shared.cancelled_permission_prompt_ids.push(id);
+        }
+        shared
+            .pending_permission_prompts
+            .retain(|p| shared.pending_permission_callbacks.contains_key(&p.id));
+        cbs
+    } else {
+        Vec::new()
+    };
+    for cb_ptr in dismissed_cbs {
+        let cb = cb_ptr as *mut CefPermissionPromptCallback;
+        if !cb.is_null() {
+            if let Some(rel) = (*cb).base.release {
+                rel(&mut (*cb).base);
+            }
         }
     }
 }
@@ -2274,19 +5715,33 @@ struct KestrelClient {
     download_handler: *mut KestrelDownloadHandler,
     find_handler: *mut KestrelFindHandler,
     focus_handler: *mut KestrelFocusHandler,
+    permission_handler: *mut KestrelPermissionHandler,
+    jsdialog_handler: *mut KestrelJSDialogHandler,
     keyboard_handler: *mut KestrelKeyboardHandler,
+    request_handler: *mut KestrelRequestHandler,
 }
 
 impl KestrelClient {
     fn new_raw(tab_id: String) -> *mut CefClient {
-        let life_span = KestrelLifeSpanHandler::new_raw(tab_id);
+        Self::new_raw_with_options(tab_id, false, true)
+    }
+
+    fn new_raw_with_options(
+        tab_id: String,
+        is_incognito: bool,
+        initially_visible: bool,
+    ) -> *mut CefClient {
+        let life_span = KestrelLifeSpanHandler::new_raw(tab_id, is_incognito, initially_visible);
         let display = KestrelDisplayHandler::new_raw();
         let load = KestrelLoadHandler::new_raw();
         let context_menu = KestrelContextMenuHandler::new_raw();
         let download_handler = KestrelDownloadHandler::new_raw();
         let find_handler = KestrelFindHandler::new_raw();
         let focus_handler = KestrelFocusHandler::new_raw();
+        let permission_handler = KestrelPermissionHandler::new_raw();
+        let jsdialog_handler = KestrelJSDialogHandler::new_raw();
         let keyboard_handler = KestrelKeyboardHandler::new_raw();
+        let request_handler = KestrelRequestHandler::new_raw();
         let boxed = Box::new(Self {
             raw: CefClient {
                 base: CefBaseRefCounted {
@@ -2306,14 +5761,14 @@ impl KestrelClient {
                 get_find_handler: Some(client_get_find_handler),
                 get_focus_handler: Some(client_get_focus_handler),
                 get_frame_handler: std::ptr::null(),
-                get_permission_handler: std::ptr::null(),
-                get_jsdialog_handler: std::ptr::null(),
+                get_permission_handler: Some(client_get_permission_handler),
+                get_jsdialog_handler: Some(client_get_jsdialog_handler),
                 get_keyboard_handler: Some(client_get_keyboard_handler),
                 get_life_span_handler: Some(client_get_life_span_handler),
                 get_load_handler: Some(client_get_load_handler),
                 get_print_handler: std::ptr::null(),
                 get_render_handler: std::ptr::null(),
-                get_request_handler: std::ptr::null(),
+                get_request_handler: Some(client_get_request_handler),
                 on_process_message_received: std::ptr::null(),
             },
             ref_count: AtomicUsize::new(1),
@@ -2324,7 +5779,10 @@ impl KestrelClient {
             download_handler,
             find_handler,
             focus_handler,
+            permission_handler,
+            jsdialog_handler,
             keyboard_handler,
+            request_handler,
         });
         Box::into_raw(boxed) as *mut CefClient
     }
@@ -2367,8 +5825,17 @@ unsafe extern "system" fn client_release(base: *mut CefBaseRefCounted) -> c_int 
         if !boxed.focus_handler.is_null() {
             fch_release(&mut (*boxed.focus_handler).raw.base);
         }
+        if !boxed.permission_handler.is_null() {
+            ph_release(&mut (*boxed.permission_handler).raw.base);
+        }
+        if !boxed.jsdialog_handler.is_null() {
+            jsd_release(&mut (*boxed.jsdialog_handler).raw.base);
+        }
         if !boxed.keyboard_handler.is_null() {
             kh_release(&mut (*boxed.keyboard_handler).raw.base);
+        }
+        if !boxed.request_handler.is_null() {
+            rh_release(&mut (*boxed.request_handler).raw.base);
         }
         return 1;
     }
@@ -2389,6 +5856,32 @@ unsafe extern "system" fn client_has_at_least_one_ref(base: *mut CefBaseRefCount
     }
     let this = &*(base as *const KestrelClient);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
+}
+
+unsafe extern "system" fn client_get_permission_handler(
+    self_: *mut CefClient,
+) -> *mut CefPermissionHandler {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelClient);
+    if !this.permission_handler.is_null() {
+        ph_add_ref(&mut (*this.permission_handler).raw.base);
+    }
+    this.permission_handler as *mut CefPermissionHandler
+}
+
+unsafe extern "system" fn client_get_jsdialog_handler(
+    self_: *mut CefClient,
+) -> *mut CefJSDialogHandler {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelClient);
+    if !this.jsdialog_handler.is_null() {
+        jsd_add_ref(&mut (*this.jsdialog_handler).raw.base);
+    }
+    this.jsdialog_handler as *mut CefJSDialogHandler
 }
 
 unsafe extern "system" fn client_get_focus_handler(self_: *mut CefClient) -> *mut CefFocusHandler {
@@ -2491,6 +5984,19 @@ unsafe extern "system" fn client_get_load_handler(
     this.load as *mut CefLoadHandler
 }
 
+unsafe extern "system" fn client_get_request_handler(
+    self_: *mut CefClient,
+) -> *mut CefRequestHandler {
+    if self_.is_null() {
+        return std::ptr::null_mut();
+    }
+    let this = &*(self_ as *const KestrelClient);
+    if !this.request_handler.is_null() {
+        rh_add_ref(&mut (*this.request_handler).raw.base);
+    }
+    this.request_handler as *mut CefRequestHandler
+}
+
 // ============================================================================
 // Win32 Child HWND Positioning & Clipping
 // ============================================================================
@@ -2531,74 +6037,169 @@ fn is_valid_win32_window(_hwnd: isize) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_hwnd_cutout(
+fn set_win32_window_title(hwnd: isize, title: &str) {
+    if hwnd == 0 || !is_valid_win32_window(hwnd) {
+        return;
+    }
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowTextW;
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        SetWindowTextW(
+            hwnd as windows_sys::Win32::Foundation::HWND,
+            wide.as_ptr(),
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_win32_window_title(_hwnd: isize, _title: &str) {}
+
+#[cfg(target_os = "windows")]
+fn set_popup_win32_fullscreen(
+    hwnd: isize,
+    enter: bool,
+    saved: &mut Option<(i32, i32, i32, i32, i32)>,
+) {
+    if hwnd == 0 || !is_valid_win32_window(hwnd) {
+        return;
+    }
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, GetWindowRect, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOZORDER, WS_CAPTION, WS_THICKFRAME,
+    };
+    unsafe {
+        let h = hwnd as HWND;
+        let frame_mask = (WS_CAPTION | WS_THICKFRAME) as i32;
+        if enter {
+            if saved.is_none() {
+                let style = GetWindowLongW(h, GWL_STYLE);
+                let mut rc: RECT = std::mem::zeroed();
+                if GetWindowRect(h, &mut rc) != 0 {
+                    *saved = Some((style, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top));
+                }
+            }
+            let hmon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if !hmon.is_null() && GetMonitorInfoW(hmon, &mut info) != 0 {
+                let cur_style = GetWindowLongW(h, GWL_STYLE);
+                SetWindowLongW(h, GWL_STYLE, cur_style & !frame_mask);
+                let mr = info.rcMonitor;
+                SetWindowPos(
+                    h,
+                    std::ptr::null_mut(),
+                    mr.left,
+                    mr.top,
+                    (mr.right - mr.left).max(320),
+                    (mr.bottom - mr.top).max(240),
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        } else if let Some((style, x, y, w, h_px)) = saved.take() {
+            SetWindowLongW(h, GWL_STYLE, style);
+            SetWindowPos(
+                h,
+                std::ptr::null_mut(),
+                x,
+                y,
+                w.max(320),
+                h_px.max(240),
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_popup_win32_fullscreen(
+    _hwnd: isize,
+    _enter: bool,
+    _saved: &mut Option<(i32, i32, i32, i32, i32)>,
+) {
+}
+
+#[cfg(target_os = "windows")]
+fn apply_hwnd_cutouts(
     child_hwnd: isize,
     child_x: i32,
     child_y: i32,
     child_w: i32,
     child_h: i32,
-    cutout: Option<(i32, i32, i32, i32)>,
+    cutouts: &[Option<(i32, i32, i32, i32)>],
 ) {
     use windows_sys::Win32::Graphics::Gdi::{
         CombineRgn, CreateRectRgn, DeleteObject, InvalidateRect, SetWindowRgn, HGDIOBJ, RGN_DIFF,
     };
     unsafe {
         let h = child_hwnd as windows_sys::Win32::Foundation::HWND;
-        let Some((px, py, pw, ph)) = cutout else {
-            SetWindowRgn(h, std::ptr::null_mut(), 0);
-            InvalidateRect(h, std::ptr::null(), 0);
-            return;
-        };
         let cw = child_w.max(1);
         let ch = child_h.max(1);
-        if px + pw <= child_x || px >= child_x + cw || py + ph <= child_y || py >= child_y + ch {
-            SetWindowRgn(h, std::ptr::null_mut(), 0);
-            InvalidateRect(h, std::ptr::null(), 0);
+        let mut cur_rgn = CreateRectRgn(0, 0, cw, ch);
+        if cur_rgn.is_null() {
             return;
         }
-        let left = (px - child_x - 2).clamp(0, cw);
-        let top = (py - child_y - 2).clamp(0, ch);
-        let right = (px + pw - child_x + 2).clamp(0, cw);
-        let bottom = (py + ph - child_y + 2).clamp(0, ch);
-        if right <= left || bottom <= top {
-            SetWindowRgn(h, std::ptr::null_mut(), 0);
-            InvalidateRect(h, std::ptr::null(), 0);
-            return;
+        let mut any_cutout = false;
+        for hole in cutouts.iter().flatten() {
+            let (px, py, pw, ph) = *hole;
+            if pw <= 0
+                || ph <= 0
+                || px + pw <= child_x
+                || px >= child_x + cw
+                || py + ph <= child_y
+                || py >= child_y + ch
+            {
+                continue;
+            }
+            let left = (px - child_x - 2).clamp(0, cw);
+            let top = (py - child_y - 2).clamp(0, ch);
+            let right = (px + pw - child_x + 2).clamp(0, cw);
+            let bottom = (py + ph - child_y + 2).clamp(0, ch);
+            if right <= left || bottom <= top {
+                continue;
+            }
+            let hole_rgn = CreateRectRgn(left, top, right, bottom);
+            let next_rgn = CreateRectRgn(0, 0, 0, 0);
+            if !hole_rgn.is_null() && !next_rgn.is_null() {
+                CombineRgn(next_rgn, cur_rgn, hole_rgn, RGN_DIFF);
+                DeleteObject(hole_rgn as HGDIOBJ);
+                DeleteObject(cur_rgn as HGDIOBJ);
+                cur_rgn = next_rgn;
+                any_cutout = true;
+            } else {
+                if !hole_rgn.is_null() {
+                    DeleteObject(hole_rgn as HGDIOBJ);
+                }
+                if !next_rgn.is_null() {
+                    DeleteObject(next_rgn as HGDIOBJ);
+                }
+            }
         }
-        let full_rgn = CreateRectRgn(0, 0, cw, ch);
-        let hole_rgn = CreateRectRgn(left, top, right, bottom);
-        let dest_rgn = CreateRectRgn(0, 0, 0, 0);
-        if !full_rgn.is_null() && !hole_rgn.is_null() && !dest_rgn.is_null() {
-            CombineRgn(dest_rgn, full_rgn, hole_rgn, RGN_DIFF);
-            DeleteObject(full_rgn as HGDIOBJ);
-            DeleteObject(hole_rgn as HGDIOBJ);
-            if SetWindowRgn(h, dest_rgn, 0) == 0 {
-                DeleteObject(dest_rgn as HGDIOBJ);
+        if any_cutout {
+            if SetWindowRgn(h, cur_rgn, 0) == 0 {
+                DeleteObject(cur_rgn as HGDIOBJ);
             } else {
                 InvalidateRect(h, std::ptr::null(), 0);
             }
         } else {
-            if !full_rgn.is_null() {
-                DeleteObject(full_rgn as HGDIOBJ);
-            }
-            if !hole_rgn.is_null() {
-                DeleteObject(hole_rgn as HGDIOBJ);
-            }
-            if !dest_rgn.is_null() {
-                DeleteObject(dest_rgn as HGDIOBJ);
-            }
+            DeleteObject(cur_rgn as HGDIOBJ);
+            SetWindowRgn(h, std::ptr::null_mut(), 0);
+            InvalidateRect(h, std::ptr::null(), 0);
         }
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-fn apply_hwnd_cutout(
+fn apply_hwnd_cutouts(
     _child_hwnd: isize,
     _child_x: i32,
     _child_y: i32,
     _child_w: i32,
     _child_h: i32,
-    _cutout: Option<(i32, i32, i32, i32)>,
+    _cutouts: &[Option<(i32, i32, i32, i32)>],
 ) {
 }
 
@@ -2610,7 +6211,7 @@ fn position_child_hwnd(
     y: i32,
     width: i32,
     height: i32,
-    cutout: Option<(i32, i32, i32, i32)>,
+    cutouts: &[Option<(i32, i32, i32, i32)>],
     update_cutout: bool,
     bring_to_top: bool,
 ) {
@@ -2630,12 +6231,12 @@ fn position_child_hwnd(
             };
             SetWindowPos(h, std::ptr::null_mut(), x, y, w, h_px, flags);
             if update_cutout {
-                apply_hwnd_cutout(child_hwnd, x, y, w, h_px, cutout);
+                apply_hwnd_cutouts(child_hwnd, x, y, w, h_px, cutouts);
             }
             ShowWindowAsync(h, SW_SHOWNA);
         } else {
             if update_cutout {
-                apply_hwnd_cutout(child_hwnd, x, y, w, h_px, None);
+                apply_hwnd_cutouts(child_hwnd, x, y, w, h_px, &[]);
             }
             ShowWindowAsync(h, SW_HIDE);
         }
@@ -2650,7 +6251,7 @@ fn position_child_hwnd(
     _y: i32,
     _width: i32,
     _height: i32,
-    _cutout: Option<(i32, i32, i32, i32)>,
+    _cutouts: &[Option<(i32, i32, i32, i32)>],
     _update_cutout: bool,
     _bring_to_top: bool,
 ) {
@@ -2663,7 +6264,7 @@ struct HwndLayoutState {
     y: i32,
     w: i32,
     h: i32,
-    cutout: Option<(i32, i32, i32, i32)>,
+    cutouts: [Option<(i32, i32, i32, i32)>; 3],
 }
 
 pub struct ViewportLayout {
@@ -2674,6 +6275,8 @@ pub struct ViewportLayout {
     pub split_visible: bool,
     pub split_rect: (i32, i32, i32, i32),
     pub popup_cutout: Option<(i32, i32, i32, i32)>,
+    pub status_cutout: Option<(i32, i32, i32, i32)>,
+    pub tooltip_cutout: Option<(i32, i32, i32, i32)>,
     pub ext_popup_visible: bool,
     pub ext_popup_rect: (i32, i32, i32, i32),
 }
@@ -3088,7 +6691,7 @@ impl BrowserEngineModule {
             .unwrap_or(false)
     }
 
-    pub fn drain_tab_updates(&self) -> (Vec<TabCefUpdate>, Vec<String>) {
+    pub fn drain_tab_updates(&self) -> (Vec<TabCefUpdate>, Vec<PendingPopupTab>) {
         let mut updates = Vec::new();
         let mut popups = Vec::new();
         if let Ok(mut shared) = shared_state().lock() {
@@ -3097,6 +6700,9 @@ impl BrowserEngineModule {
                     || entry.url.is_some()
                     || entry.favicon_url.is_some()
                     || entry.is_loading.is_some()
+                    || entry.loading_progress.is_some()
+                    || entry.zoom_percent.is_some()
+                    || entry.nav_history.is_some()
                 {
                     updates.push(TabCefUpdate {
                         tab_id: tab_id.clone(),
@@ -3104,8 +6710,11 @@ impl BrowserEngineModule {
                         url: entry.url.take(),
                         favicon_url: entry.favicon_url.take(),
                         is_loading: entry.is_loading.take(),
+                        loading_progress: entry.loading_progress.take(),
                         can_go_back: entry.can_go_back,
                         can_go_forward: entry.can_go_forward,
+                        zoom_percent: entry.zoom_percent.take(),
+                        nav_history: entry.nav_history.take(),
                     });
                 }
                 if let Some(ch) = entry.child_hwnd {
@@ -3117,9 +6726,63 @@ impl BrowserEngineModule {
                     }
                 }
             }
-            popups.extend(shared.pending_popup_urls.drain(..));
+            popups.extend(shared.pending_popup_tabs.drain(..));
         }
         (updates, popups)
+    }
+
+    pub fn active_display_overlays(
+        &self,
+        active_tab_id: &str,
+        main_active: bool,
+        split_active: bool,
+    ) -> (String, bool, String, i32, i32) {
+        if let Ok(shared) = shared_state().lock() {
+            let (status, status_in_split) = if main_active {
+                if let Some(s) = shared.status_messages.get(active_tab_id) {
+                    (s.clone(), false)
+                } else if split_active {
+                    if let Some(s) = shared.status_messages.get("__split_pane__") {
+                        (s.clone(), true)
+                    } else {
+                        (String::new(), false)
+                    }
+                } else {
+                    (String::new(), false)
+                }
+            } else if split_active {
+                if let Some(s) = shared.status_messages.get("__split_pane__") {
+                    (s.clone(), true)
+                } else {
+                    (String::new(), false)
+                }
+            } else {
+                (String::new(), false)
+            };
+            let (tip, tx, ty) = if main_active {
+                if let Some((t, x, y)) = shared.active_tooltips.get(active_tab_id) {
+                    (t.clone(), *x, *y)
+                } else if split_active {
+                    if let Some((t, x, y)) = shared.active_tooltips.get("__split_pane__") {
+                        (t.clone(), *x, *y)
+                    } else {
+                        (String::new(), 0, 0)
+                    }
+                } else {
+                    (String::new(), 0, 0)
+                }
+            } else if split_active {
+                if let Some((t, x, y)) = shared.active_tooltips.get("__split_pane__") {
+                    (t.clone(), *x, *y)
+                } else {
+                    (String::new(), 0, 0)
+                }
+            } else {
+                (String::new(), 0, 0)
+            };
+            return (status, status_in_split, tip, tx, ty);
+        }
+        (String::new(), false, String::new(), 0, 0)
     }
 
     pub fn drain_context_menu_events(&self) -> Vec<PageContextMenuEvent> {
@@ -3127,6 +6790,407 @@ impl BrowserEngineModule {
             .lock()
             .map(|mut s| s.pending_context_menus.drain(..).collect())
             .unwrap_or_default()
+    }
+
+    pub fn set_dark_mode(&self, dark: bool) {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.dark_mode = dark;
+        }
+    }
+
+    pub fn pop_next_cert_prompt(&self) -> Option<CertErrorPrompt> {
+        shared_state()
+            .lock()
+            .ok()
+            .and_then(|mut s| s.pending_cert_prompts.pop_front())
+    }
+
+    pub fn resolve_cert_prompt(&self, prompt_id: u64, allow: bool) -> Option<String> {
+        let (tab_id, cbs) = shared_state().lock().ok().and_then(|mut s| {
+            let primary = s.pending_cert_callbacks.remove(&prompt_id)?;
+            let host = primary.host.clone();
+            let tab_id = primary.tab_id;
+            let mut callbacks = vec![primary.callback_ptr];
+            if !host.is_empty() {
+                let same_host_ids: Vec<u64> = s
+                    .pending_cert_callbacks
+                    .iter()
+                    .filter(|(_, e)| e.host == host)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in same_host_ids {
+                    if let Some(extra) = s.pending_cert_callbacks.remove(&id) {
+                        callbacks.push(extra.callback_ptr);
+                    }
+                }
+                s.pending_cert_prompts.retain(|p| p.host != host);
+                if allow {
+                    s.allowed_insecure_hosts.insert(host);
+                }
+            }
+            Some((tab_id, callbacks))
+        })?;
+        for cb_ptr in cbs {
+            let cb = cb_ptr as *mut CefCallback;
+            if !cb.is_null() {
+                unsafe {
+                    if allow {
+                        if let Some(cont_fn) = (*cb).cont {
+                            cont_fn(cb);
+                        }
+                    } else if let Some(cancel_fn) = (*cb).cancel {
+                        cancel_fn(cb);
+                    }
+                    if let Some(rel) = (*cb).base.release {
+                        rel(&mut (*cb).base);
+                    }
+                }
+            }
+        }
+        Some(tab_id)
+    }
+
+    pub fn drain_fullscreen_events(&self) -> Vec<(String, bool)> {
+        shared_state()
+            .lock()
+            .map(|mut s| s.pending_fullscreen_events.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn pop_next_js_dialog(&self) -> Option<JsDialogPrompt> {
+        shared_state()
+            .lock()
+            .ok()
+            .and_then(|mut s| s.pending_js_dialogs.pop_front())
+    }
+
+    pub fn drain_cancelled_js_dialogs(&self) -> Vec<u64> {
+        shared_state()
+            .lock()
+            .map(|mut s| std::mem::take(&mut s.cancelled_js_dialog_ids))
+            .unwrap_or_default()
+    }
+
+    pub fn resolve_js_dialog(
+        &self,
+        prompt_id: u64,
+        accept: bool,
+        user_input: &str,
+        suppress_more: bool,
+    ) -> Option<String> {
+        let (tab_id, cb_ptr) = shared_state().lock().ok().and_then(|mut s| {
+            let entry = s.pending_js_callbacks.remove(&prompt_id)?;
+            s.pending_js_dialogs.retain(|p| p.id != prompt_id);
+            if suppress_more && entry.browser_ptr != 0 {
+                s.suppressed_js_browsers.insert(entry.browser_ptr);
+            }
+            Some((entry.tab_id, entry.callback_ptr))
+        })?;
+        let cb = cb_ptr as *mut CefJSDialogCallback;
+        if !cb.is_null() {
+            unsafe {
+                let input_s = OwnedCefString::from_str(user_input);
+                if let Some(cont_fn) = (*cb).cont {
+                    cont_fn(cb, if accept { 1 } else { 0 }, &input_s.raw);
+                }
+                if let Some(rel) = (*cb).base.release {
+                    rel(&mut (*cb).base);
+                }
+            }
+        }
+        Some(tab_id)
+    }
+
+    pub fn set_site_permissions(&self, perms: HashMap<String, HashMap<String, String>>) {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.persistent_site_permissions = perms;
+        }
+    }
+
+    pub fn pop_next_permission_prompt(&self) -> Option<SitePermissionPrompt> {
+        shared_state()
+            .lock()
+            .ok()
+            .and_then(|mut s| s.pending_permission_prompts.pop_front())
+    }
+
+    pub fn drain_cancelled_permission_prompts(&self) -> Vec<u64> {
+        shared_state()
+            .lock()
+            .map(|mut s| std::mem::take(&mut s.cancelled_permission_prompt_ids))
+            .unwrap_or_default()
+    }
+
+    pub fn resolve_permission_prompt(
+        &self,
+        prompt_id: u64,
+        action: &str,
+        remember: bool,
+    ) -> Option<(String, Option<(String, Vec<String>, String)>)> {
+        let decision = match action {
+            "allow" => Some("allow"),
+            "block" => Some("block"),
+            _ => None,
+        };
+        let (tab_id, kind, cb_ptr, persistent_update) =
+            shared_state().lock().ok().and_then(|mut s| {
+                let entry = s.pending_permission_callbacks.remove(&prompt_id)?;
+                s.pending_permission_prompts.retain(|p| p.id != prompt_id);
+                let mut persist = None;
+                if remember && !entry.origin.is_empty() && !entry.perm_keys.is_empty() {
+                    if let Some(val) = decision {
+                        if entry.is_incognito {
+                            let map = s
+                                .incognito_site_permissions
+                                .entry(entry.origin.clone())
+                                .or_default();
+                            for k in &entry.perm_keys {
+                                map.insert(k.clone(), val.to_string());
+                            }
+                        } else {
+                            let map = s
+                                .persistent_site_permissions
+                                .entry(entry.origin.clone())
+                                .or_default();
+                            for k in &entry.perm_keys {
+                                map.insert(k.clone(), val.to_string());
+                            }
+                            persist = Some((
+                                entry.origin.clone(),
+                                entry.perm_keys.clone(),
+                                val.to_string(),
+                            ));
+                        }
+                    }
+                }
+                Some((entry.tab_id, entry.kind, entry.callback_ptr, persist))
+            })?;
+
+        if cb_ptr != 0 {
+            unsafe {
+                match kind {
+                    PermissionCallbackKind::Media { requested_mask } => {
+                        let cb = cb_ptr as *mut CefMediaAccessCallback;
+                        if action == "allow" {
+                            if let Some(cont_fn) = (*cb).cont {
+                                cont_fn(cb, requested_mask);
+                            }
+                        } else if let Some(cancel_fn) = (*cb).cancel {
+                            cancel_fn(cb);
+                        }
+                        if let Some(rel) = (*cb).base.release {
+                            rel(&mut (*cb).base);
+                        }
+                    }
+                    PermissionCallbackKind::Prompt => {
+                        let cb = cb_ptr as *mut CefPermissionPromptCallback;
+                        let cef_res = match action {
+                            "allow" => CEF_PERMISSION_RESULT_ACCEPT,
+                            "block" => CEF_PERMISSION_RESULT_DENY,
+                            _ => CEF_PERMISSION_RESULT_DISMISS,
+                        };
+                        if let Some(cont_fn) = (*cb).cont {
+                            cont_fn(cb, cef_res);
+                        }
+                        if let Some(rel) = (*cb).base.release {
+                            rel(&mut (*cb).base);
+                        }
+                    }
+                }
+            }
+        }
+        Some((tab_id, persistent_update))
+    }
+
+    pub fn set_external_protocol_allowlist(&self, entries: Vec<String>) {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.persistent_external_protocols = entries
+                .into_iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| s.contains('|'))
+                .collect();
+        }
+    }
+
+    pub fn set_privacy_preferences(
+        &self,
+        tracking_prevention: &str,
+        do_not_track: bool,
+        block_third_party_cookies: bool,
+    ) {
+        let mode = match tracking_prevention.trim().to_ascii_lowercase().as_str() {
+            "basic" => "basic",
+            "strict" => "strict",
+            _ => "balanced",
+        };
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.privacy_initialized = true;
+            shared.tracking_prevention = mode.to_string();
+            shared.do_not_track = do_not_track;
+            shared.block_third_party_cookies = block_third_party_cookies;
+        }
+    }
+
+    pub fn clear_browsing_data(&self, clear_cookies: bool, clear_cache_and_storage: bool) {
+        if !clear_cookies && !clear_cache_and_storage {
+            return;
+        }
+        let cef_ready = self.is_cef_ready();
+        let browser_ptrs: Vec<usize> = if let Ok(mut shared) = shared_state().lock() {
+            if clear_cookies {
+                shared.allowed_insecure_hosts.clear();
+            }
+            if !cef_ready {
+                return;
+            }
+            let mut retained = Vec::new();
+            for (tab_id, entry) in shared.tabs.iter() {
+                if !shared.incognito_tabs.contains(tab_id) && entry.browser_ptr != 0 {
+                    let b = entry.browser_ptr as *mut CefBrowser;
+                    unsafe {
+                        if let Some(add_ref) = (*b).base.add_ref {
+                            add_ref(&mut (*b).base);
+                        }
+                    }
+                    retained.push(entry.browser_ptr);
+                }
+            }
+            retained
+        } else {
+            return;
+        };
+        unsafe {
+            let task = KestrelClearDataTask::new_raw(
+                browser_ptrs,
+                clear_cookies,
+                clear_cache_and_storage,
+            );
+            let raw_task = task as *mut CefTask;
+            let _posted = post_cef_ui_task(raw_task);
+            cdt_release(&mut (*task).raw.base);
+        }
+    }
+
+    pub fn pop_next_external_prompt(&self) -> Option<ExternalProtocolPrompt> {
+        shared_state()
+            .lock()
+            .ok()
+            .and_then(|mut s| s.pending_external_prompts.pop_front())
+    }
+
+    pub fn drain_cancelled_external_prompts(&self) -> Vec<u64> {
+        shared_state()
+            .lock()
+            .map(|mut s| std::mem::take(&mut s.cancelled_external_prompt_ids))
+            .unwrap_or_default()
+    }
+
+    pub fn drain_external_launches(&self) -> Vec<String> {
+        shared_state()
+            .lock()
+            .map(|mut s| std::mem::take(&mut s.pending_external_launches))
+            .unwrap_or_default()
+    }
+
+    pub fn queue_external_protocol_from_ui(
+        &self,
+        tab_id: &str,
+        page_origin_url: &str,
+        raw_url: &str,
+        is_incognito: bool,
+    ) -> bool {
+        match classify_external_protocol_url(raw_url) {
+            ExternalUrlAction::NotExternal => false,
+            ExternalUrlAction::BlockSilently => true,
+            ExternalUrlAction::External {
+                scheme,
+                url: clean_url,
+                app_label,
+            } => {
+                let origin = canonical_origin_key(page_origin_url);
+                let clean_origin = if origin.starts_with("http://") || origin.starts_with("https://")
+                {
+                    origin
+                } else {
+                    String::new()
+                };
+                if let Ok(mut shared) = shared_state().lock() {
+                    if let Some(allow_key) = external_protocol_allowlist_key(&clean_origin, &scheme)
+                    {
+                        let already_allowed = if is_incognito {
+                            shared.incognito_external_protocols.contains(&allow_key)
+                        } else {
+                            shared.persistent_external_protocols.contains(&allow_key)
+                        };
+                        if already_allowed {
+                            shared.pending_external_launches.push(clean_url);
+                            return true;
+                        }
+                    }
+                    if shared.pending_external_entries.len() < 8 {
+                        let id = NEXT_EXT_PROTOCOL_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+                        let bptr = shared
+                            .tabs
+                            .get(tab_id)
+                            .map(|t| t.browser_ptr)
+                            .unwrap_or(0);
+                        let can_remember = !is_incognito && !clean_origin.is_empty();
+                        shared.pending_external_entries.insert(
+                            id,
+                            PendingExternalProtocolEntry {
+                                tab_id: tab_id.to_string(),
+                                browser_ptr: bptr,
+                                origin: clean_origin.clone(),
+                                scheme: scheme.clone(),
+                                url: clean_url.clone(),
+                                is_incognito,
+                            },
+                        );
+                        shared
+                            .pending_external_prompts
+                            .push_back(ExternalProtocolPrompt {
+                                id,
+                                tab_id: tab_id.to_string(),
+                                scheme,
+                                app_label,
+                                origin: clean_origin,
+                                url: clean_url,
+                                is_incognito,
+                                can_remember,
+                            });
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    pub fn resolve_external_prompt(
+        &self,
+        prompt_id: u64,
+        allow: bool,
+        remember: bool,
+    ) -> Option<(String, Option<String>, Option<String>)> {
+        shared_state().lock().ok().and_then(|mut s| {
+            let entry = s.pending_external_entries.remove(&prompt_id)?;
+            s.pending_external_prompts.retain(|p| p.id != prompt_id);
+            let launch_url = if allow && is_safe_external_protocol_uri(&entry.url) {
+                Some(entry.url)
+            } else {
+                None
+            };
+            let mut new_allowlist_entry = None;
+            if allow && remember {
+                if let Some(key) = external_protocol_allowlist_key(&entry.origin, &entry.scheme) {
+                    if entry.is_incognito {
+                        s.incognito_external_protocols.insert(key);
+                    } else if s.persistent_external_protocols.insert(key.clone()) {
+                        new_allowlist_entry = Some(key);
+                    }
+                }
+            }
+            Some((entry.tab_id, launch_url, new_allowlist_entry))
+        })
     }
 
     pub fn drain_find_results(&self) -> HashMap<String, (i32, i32)> {
@@ -3546,31 +7610,87 @@ impl BrowserEngineModule {
         }
     }
 
-    pub fn zoom_tab(&self, tab_id: &str, command: i32) -> bool {
+    pub fn set_pending_zoom_percent(&self, tab_id: &str, percent: i32) {
+        let clamped = percent.clamp(25, 500);
+        if let Ok(mut shared) = shared_state().lock() {
+            if clamped == 100 {
+                shared.pending_initial_zooms.remove(tab_id);
+            } else {
+                shared.pending_initial_zooms.insert(tab_id.to_string(), clamped);
+            }
+        }
+    }
+
+    pub fn request_zoom_sync(&self, tab_id: &str) {
+        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+            return;
+        };
+        unsafe {
+            let task = KestrelZoomSyncTask::new_raw(browser);
+            let raw_task = &mut (*task).raw as *mut CefTask;
+            let _posted = post_cef_ui_task(raw_task);
+            zst_release(&mut (*task).raw.base);
+        }
+    }
+
+    pub fn set_tab_zoom_percent(&self, tab_id: &str, percent: i32) -> bool {
+        let clamped = percent.clamp(25, 500);
         let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
             return false;
         };
+        let level = percent_to_cef_zoom_level(clamped);
+        let mut applied = false;
         unsafe {
             if let Some(get_host) = (*browser).get_host {
                 let host = get_host(browser);
                 if !host.is_null() {
-                    if command == 1 {
-                        if let Some(set_z) = (*host).set_zoom_level {
-                            set_z(host, 0.0);
-                        } else if let Some(zoom_fn) = (*host).zoom {
-                            zoom_fn(host, command);
-                        }
+                    if let Some(set_z) = (*host).set_zoom_level {
+                        set_z(host, level);
+                        applied = true;
                     } else if let Some(zoom_fn) = (*host).zoom {
-                        zoom_fn(host, command);
+                        let cmd = if clamped == 100 {
+                            1
+                        } else if clamped > 100 {
+                            2
+                        } else {
+                            0
+                        };
+                        zoom_fn(host, cmd);
+                        applied = true;
                     }
                     if let Some(rel) = (*host).base.release {
                         rel(&mut (*host).base);
                     }
-                    return true;
                 }
             }
         }
-        false
+        if applied {
+            if let Ok(mut shared) = shared_state().lock() {
+                if let Some(entry) = shared.tabs.get_mut(tab_id) {
+                    entry.last_zoom_percent = Some(clamped);
+                    entry.zoom_percent = None;
+                    entry.zoom_sync_hold_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(160));
+                }
+            }
+            self.request_zoom_sync(tab_id);
+        }
+        applied
+    }
+
+    pub fn zoom_tab(&self, tab_id: &str, command: i32) -> bool {
+        let current = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(tab_id).and_then(|e| e.last_zoom_percent))
+            .unwrap_or(100);
+        let next = match command {
+            1 => 100,
+            2 => step_zoom_percent(current, 1),
+            0 => step_zoom_percent(current, -1),
+            _ => return false,
+        };
+        self.set_tab_zoom_percent(tab_id, next)
     }
 
     pub fn set_tab_audio_muted(&self, tab_id: &str, muted: bool) -> bool {
@@ -3618,6 +7738,37 @@ impl BrowserEngineModule {
         self.exec_frame_edit_cmd(tab_id, "print")
     }
 
+    unsafe fn show_devtools_on_host(
+        host: *mut CefBrowserHost,
+        already_open: bool,
+        inspect_at: CefPoint,
+    ) -> bool {
+        let Some(show_dt) = (*host).show_dev_tools else {
+            return false;
+        };
+        const WS_OVERLAPPEDWINDOW_VISIBLE: u32 = 0x00CF_0000 | 0x1000_0000 | 0x0200_0000;
+        const CEF_RUNTIME_STYLE_ALLOY: i32 = 2;
+        let title_str = OwnedCefString::from_str("Kestrel DevTools");
+        let mut win_info = CefWindowInfo::default();
+        win_info.style = WS_OVERLAPPEDWINDOW_VISIBLE;
+        win_info.window_name = title_str.raw;
+        win_info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
+        win_info.bounds = CefRect {
+            x: 110,
+            y: 90,
+            width: 980,
+            height: 680,
+        };
+        let browser_settings = CefBrowserSettings::default();
+        let dt_client = if already_open {
+            std::ptr::null_mut()
+        } else {
+            KestrelClient::new_raw("__devtools__".to_string())
+        };
+        show_dt(host, &win_info, dt_client, &browser_settings, &inspect_at);
+        true
+    }
+
     pub fn open_devtools(&self, tab_id: &str) -> bool {
         let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
             return false;
@@ -3634,25 +7785,8 @@ impl BrowserEngineModule {
                         if let Some(close_dt) = (*host).close_dev_tools {
                             close_dt(host);
                         }
-                    } else if let Some(show_dt) = (*host).show_dev_tools {
-                        const WS_OVERLAPPEDWINDOW_VISIBLE: u32 =
-                            0x00CF_0000 | 0x1000_0000 | 0x0200_0000;
-                        const CEF_RUNTIME_STYLE_ALLOY: i32 = 2;
-                        let title_str = OwnedCefString::from_str("Kestrel DevTools");
-                        let mut win_info = CefWindowInfo::default();
-                        win_info.style = WS_OVERLAPPEDWINDOW_VISIBLE;
-                        win_info.window_name = title_str.raw;
-                        win_info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
-                        win_info.bounds = CefRect {
-                            x: 110,
-                            y: 90,
-                            width: 980,
-                            height: 680,
-                        };
-                        let browser_settings = CefBrowserSettings::default();
-                        let dt_client = KestrelClient::new_raw("__devtools__".to_string());
-                        let pt = CefPoint { x: 0, y: 0 };
-                        show_dt(host, &win_info, dt_client, &browser_settings, &pt);
+                    } else {
+                        let _ = Self::show_devtools_on_host(host, false, CefPoint { x: 0, y: 0 });
                     }
                     if let Some(rel) = (*host).base.release {
                         rel(&mut (*host).base);
@@ -3660,6 +7794,67 @@ impl BrowserEngineModule {
                     return true;
                 }
             }
+        }
+        false
+    }
+
+    pub fn inspect_element_at(&self, tab_id: &str, x: i32, y: i32) -> bool {
+        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+            return false;
+        };
+        unsafe {
+            if let Some(get_host) = (*browser).get_host {
+                let host = get_host(browser);
+                if !host.is_null() {
+                    let already_open = (*host)
+                        .has_dev_tools
+                        .map(|f| f(host) != 0)
+                        .unwrap_or(false);
+                    let ok = Self::show_devtools_on_host(
+                        host,
+                        already_open,
+                        CefPoint {
+                            x: x.max(0),
+                            y: y.max(0),
+                        },
+                    );
+                    if let Some(rel) = (*host).base.release {
+                        rel(&mut (*host).base);
+                    }
+                    return ok;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn inspect_last_context_element(&self, fallback_tab_id: Option<&str>) -> bool {
+        let target = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.last_context_menu.clone());
+        if let Some((tab_id, x, y)) = target {
+            if self.inspect_element_at(&tab_id, x, y) {
+                return true;
+            }
+        }
+        if let Some(fid) = fallback_tab_id {
+            return self.inspect_element_at(fid, 0, 0);
+        }
+        false
+    }
+
+    pub fn exec_context_menu_edit_cmd(&self, fallback_tab_id: Option<&str>, cmd: &str) -> bool {
+        let target_tab_id = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.last_context_menu.as_ref().map(|(tid, _, _)| tid.clone()))
+            .filter(|tid| self.has_tab_browser(tid));
+        if let Some(tid) = target_tab_id {
+            return self.exec_frame_edit_cmd(&tid, cmd);
+        }
+        if let Some(fid) = fallback_tab_id {
+            return self.exec_frame_edit_cmd(fid, cmd);
         }
         false
     }
@@ -3676,88 +7871,111 @@ impl BrowserEngineModule {
         if browser.is_null() {
             return false;
         }
+        let is_edit_cmd = matches!(
+            cmd,
+            "undo" | "redo" | "cut" | "copy" | "paste" | "select_all"
+        );
         unsafe {
             let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
             if !valid {
                 return false;
             }
-            if let Some(get_frame) = (*browser).get_main_frame {
-                let frame = get_frame(browser);
-                if !frame.is_null() {
-                    let ok = match cmd {
-                        "undo" => {
-                            if let Some(f) = (*frame).undo {
-                                f(frame);
-                                true
-                            } else {
-                                false
-                            }
+            let mut frame: *mut CefFrame = std::ptr::null_mut();
+            if is_edit_cmd {
+                if let Some(get_focused) = (*browser).get_focused_frame {
+                    let focused = get_focused(browser);
+                    if !focused.is_null() {
+                        let f_valid = (*focused)
+                            .is_valid
+                            .map(|f| f(focused) != 0)
+                            .unwrap_or(false);
+                        if f_valid {
+                            frame = focused;
+                        } else if let Some(rel) = (*focused).base.release {
+                            rel(&mut (*focused).base);
                         }
-                        "redo" => {
-                            if let Some(f) = (*frame).redo {
-                                f(frame);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        "cut" => {
-                            if let Some(f) = (*frame).cut {
-                                f(frame);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        "copy" => {
-                            if let Some(f) = (*frame).copy {
-                                f(frame);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        "paste" => {
-                            if let Some(f) = (*frame).paste {
-                                f(frame);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        "select_all" => {
-                            if let Some(f) = (*frame).select_all {
-                                f(frame);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        "view_source" => {
-                            if let Some(f) = (*frame).view_source {
-                                f(frame);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        "print" => {
-                            if let Some(f) = (*frame).execute_java_script {
-                                let js = OwnedCefString::from_str("window.print();");
-                                let src = OwnedCefString::from_str("kestrel://page-action");
-                                f(frame, &js.raw, &src.raw, 0);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        _ => false,
-                    };
-                    if let Some(rel) = (*frame).base.release {
-                        rel(&mut (*frame).base);
                     }
-                    return ok;
                 }
+            }
+            if frame.is_null() {
+                if let Some(get_main) = (*browser).get_main_frame {
+                    frame = get_main(browser);
+                }
+            }
+            if !frame.is_null() {
+                let ok = match cmd {
+                    "undo" => {
+                        if let Some(f) = (*frame).undo {
+                            f(frame);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "redo" => {
+                        if let Some(f) = (*frame).redo {
+                            f(frame);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "cut" => {
+                        if let Some(f) = (*frame).cut {
+                            f(frame);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "copy" => {
+                        if let Some(f) = (*frame).copy {
+                            f(frame);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "paste" => {
+                        if let Some(f) = (*frame).paste {
+                            f(frame);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "select_all" => {
+                        if let Some(f) = (*frame).select_all {
+                            f(frame);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "view_source" => {
+                        if let Some(f) = (*frame).view_source {
+                            f(frame);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "print" => {
+                        if let Some(f) = (*frame).execute_java_script {
+                            let js = OwnedCefString::from_str("window.print();");
+                            let src = OwnedCefString::from_str("kestrel://page-action");
+                            f(frame, &js.raw, &src.raw, 0);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if let Some(rel) = (*frame).base.release {
+                    rel(&mut (*frame).base);
+                }
+                return ok;
             }
         }
         false
@@ -3767,7 +7985,12 @@ impl BrowserEngineModule {
         let bptr = shared_state()
             .lock()
             .ok()
-            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
+            .and_then(|mut s| {
+                if !url.starts_with("data:text/html") {
+                    s.error_tab_urls.remove(tab_id);
+                }
+                s.tabs.get(tab_id).map(|e| e.browser_ptr)
+            });
         let Some(ptr) = bptr else {
             return false;
         };
@@ -3798,6 +8021,20 @@ impl BrowserEngineModule {
     }
 
     pub fn reload_tab(&self, tab_id: &str) -> bool {
+        let failed_url = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.error_tab_urls.get(tab_id).cloned());
+        if let Some(ref url) = failed_url {
+            if !url.is_empty() && self.navigate_existing_tab(tab_id, url) {
+                return true;
+            }
+        }
+        if let Some(cur) = self.browser_current_url(tab_id) {
+            if cur.starts_with("data:text/html") {
+                return false;
+            }
+        }
         let bptr = shared_state()
             .lock()
             .ok()
@@ -3845,6 +8082,36 @@ impl BrowserEngineModule {
             }
         }
         false
+    }
+
+    pub fn exit_dom_fullscreen(&self, tab_id: &str) -> bool {
+        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+            return false;
+        };
+        unsafe {
+            let Some(get_host) = (*browser).get_host else {
+                return false;
+            };
+            let host = get_host(browser);
+            if host.is_null() {
+                return false;
+            }
+            let is_fs = (*host)
+                .is_fullscreen
+                .map(|f| f(host) != 0)
+                .unwrap_or(true);
+            let mut exited = false;
+            if is_fs {
+                if let Some(exit_fn) = (*host).exit_fullscreen {
+                    exit_fn(host, 1);
+                    exited = true;
+                }
+            }
+            if let Some(rel) = (*host).base.release {
+                rel(&mut (*host).base);
+            }
+            exited
+        }
     }
 
     pub fn go_back_in_browser(&self, tab_id: &str) -> bool {
@@ -4003,6 +8270,32 @@ impl BrowserEngineModule {
         height_px: i32,
         incognito: bool,
     ) {
+        self.mount_tab_in_hwnd_full(
+            tab_id,
+            hwnd,
+            url,
+            x_px,
+            y_px,
+            width_px,
+            height_px,
+            incognito,
+            true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mount_tab_in_hwnd_full(
+        &self,
+        tab_id: &str,
+        hwnd: isize,
+        url: &str,
+        x_px: i32,
+        y_px: i32,
+        width_px: i32,
+        height_px: i32,
+        incognito: bool,
+        initially_visible: bool,
+    ) {
         if let Ok(mut guard) = self.parent_hwnd.write() {
             *guard = Some(hwnd);
         }
@@ -4060,15 +8353,19 @@ impl BrowserEngineModule {
             .and_then(|guard| guard.as_ref().and_then(|api| api.create_browser));
 
         if let Some(create_fn) = create_fn {
-            const WS_CHILD_VISIBLE: u32 =
-                0x4000_0000 | 0x0200_0000 | 0x0400_0000 | 0x1000_0000;
+            const WS_CHILD_BASE: u32 = 0x4000_0000 | 0x0200_0000 | 0x0400_0000;
+            const WS_VISIBLE_FLAG: u32 = 0x1000_0000;
             const CEF_RUNTIME_STYLE_ALLOY: i32 = 2;
 
             let title_str = OwnedCefString::from_str("Kestrel Chromium Viewport");
             let url_str = OwnedCefString::from_str(url);
 
             let mut win_info = CefWindowInfo::default();
-            win_info.style = WS_CHILD_VISIBLE;
+            win_info.style = if initially_visible {
+                WS_CHILD_BASE | WS_VISIBLE_FLAG
+            } else {
+                WS_CHILD_BASE
+            };
             win_info.parent_window = hwnd;
             win_info.window_name = title_str.raw;
             win_info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
@@ -4080,7 +8377,8 @@ impl BrowserEngineModule {
             };
 
             let browser_settings = CefBrowserSettings::default();
-            let client_ptr = KestrelClient::new_raw(tab_id.to_string());
+            let client_ptr =
+                KestrelClient::new_raw_with_options(tab_id.to_string(), use_incognito, initially_visible);
             let created = unsafe {
                 create_fn(
                     &win_info,
@@ -4123,16 +8421,121 @@ impl BrowserEngineModule {
             if let Ok(mut layouts) = self.last_hwnd_layouts.lock() {
                 layouts.remove(&ch);
             }
-            position_child_hwnd(ch, false, 0, 0, 200, 160, None, false, false);
+            position_child_hwnd(ch, false, 0, 0, 200, 160, &[], false, false);
         }
-        let bptr = shared_state()
+        let (bptr, orphaned_cert_cbs, orphaned_js_cbs, orphaned_perm_cbs) = shared_state()
             .lock()
             .ok()
-            .and_then(|mut s| {
+            .map(|mut s| {
                 s.incognito_tabs.remove(tab_id);
                 s.pending_nav_urls.remove(tab_id);
-                s.tabs.remove(tab_id).map(|e| e.browser_ptr)
-            });
+                s.pending_initial_zooms.remove(tab_id);
+                s.error_tab_urls.remove(tab_id);
+                s.status_messages.remove(tab_id);
+                s.active_tooltips.remove(tab_id);
+                if s
+                    .last_context_menu
+                    .as_ref()
+                    .map(|(tid, _, _)| tid == tab_id)
+                    .unwrap_or(false)
+                {
+                    s.last_context_menu = None;
+                }
+                let mut cbs = Vec::new();
+                let drop_ids: Vec<u64> = s
+                    .pending_cert_callbacks
+                    .iter()
+                    .filter(|(_, e)| e.tab_id == tab_id)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in drop_ids {
+                    if let Some(entry) = s.pending_cert_callbacks.remove(&id) {
+                        cbs.push(entry.callback_ptr);
+                    }
+                }
+                s.pending_cert_prompts
+                    .retain(|p| s.pending_cert_callbacks.contains_key(&p.id));
+
+                let mut js_cbs = Vec::new();
+                let drop_js_ids: Vec<u64> = s
+                    .pending_js_callbacks
+                    .iter()
+                    .filter(|(_, e)| e.tab_id == tab_id)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in drop_js_ids {
+                    if let Some(entry) = s.pending_js_callbacks.remove(&id) {
+                        js_cbs.push(entry.callback_ptr);
+                    }
+                    s.cancelled_js_dialog_ids.push(id);
+                }
+                s.pending_js_dialogs
+                    .retain(|p| s.pending_js_callbacks.contains_key(&p.id));
+                let mut perm_cbs = Vec::new();
+                let drop_perm_ids: Vec<u64> = s
+                    .pending_permission_callbacks
+                    .iter()
+                    .filter(|(_, e)| e.tab_id == tab_id)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in drop_perm_ids {
+                    if let Some(entry) = s.pending_permission_callbacks.remove(&id) {
+                        perm_cbs.push((entry.kind, entry.callback_ptr));
+                    }
+                    s.cancelled_permission_prompt_ids.push(id);
+                }
+                s.pending_permission_prompts
+                    .retain(|p| s.pending_permission_callbacks.contains_key(&p.id));
+                let drop_ext_ids: Vec<u64> = s
+                    .pending_external_entries
+                    .iter()
+                    .filter(|(_, e)| e.tab_id == tab_id)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in drop_ext_ids {
+                    s.pending_external_entries.remove(&id);
+                    s.cancelled_external_prompt_ids.push(id);
+                }
+                s.pending_external_prompts
+                    .retain(|p| s.pending_external_entries.contains_key(&p.id));
+                s.pending_fullscreen_events.retain(|(tid, _)| tid != tab_id);
+                let ptr = s.tabs.remove(tab_id).map(|e| e.browser_ptr);
+                if let Some(p) = ptr {
+                    s.js_dialog_counts_by_browser.remove(&p);
+                    s.suppressed_js_browsers.remove(&p);
+                }
+                (ptr, cbs, js_cbs, perm_cbs)
+            })
+            .unwrap_or((None, Vec::new(), Vec::new(), Vec::new()));
+        for cb_ptr in orphaned_cert_cbs {
+            let cb = cb_ptr as *mut CefCallback;
+            if !cb.is_null() {
+                unsafe {
+                    if let Some(cancel_fn) = (*cb).cancel {
+                        cancel_fn(cb);
+                    }
+                    if let Some(rel) = (*cb).base.release {
+                        rel(&mut (*cb).base);
+                    }
+                }
+            }
+        }
+        for cb_ptr in orphaned_js_cbs {
+            let cb = cb_ptr as *mut CefJSDialogCallback;
+            if !cb.is_null() {
+                unsafe {
+                    if let Some(cont_fn) = (*cb).cont {
+                        cont_fn(cb, 0, std::ptr::null());
+                    }
+                    if let Some(rel) = (*cb).base.release {
+                        rel(&mut (*cb).base);
+                    }
+                }
+            }
+        }
+        for (kind, cb_ptr) in orphaned_perm_cbs {
+            unsafe { dismiss_and_release_permission_callback(kind, cb_ptr) };
+        }
         if let Some(ptr) = bptr {
             if let Ok(mut s) = shared_state().lock() {
                 s.browser_to_tab.remove(&ptr);
@@ -4192,7 +8595,8 @@ impl BrowserEngineModule {
         }
 
         // Sync real child HWNDs captured in `on_after_created` first.
-        if let Ok(shared) = shared_state().lock() {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.parent_hwnd = layout.hwnd;
             if let Ok(mut map) = self.tab_hwnds.lock() {
                 for (tid, entry) in shared.tabs.iter() {
                     if let Some(ch) = entry.child_hwnd {
@@ -4205,6 +8609,11 @@ impl BrowserEngineModule {
         // Prune any destroyed HWNDs directly via Win32 IsWindow without allocations.
         let mut updates: Vec<(isize, HwndLayoutState, bool, bool)> = Vec::new();
         let mut ext_popup_hwnd: Option<(isize, HwndLayoutState)> = None;
+        let combined_cutouts = [
+            layout.popup_cutout,
+            layout.status_cutout,
+            layout.tooltip_cutout,
+        ];
         if let Ok(mut map) = self.tab_hwnds.lock() {
             map.retain(|_, h| is_valid_win32_window(*h));
             let mut layouts = self.last_hwnd_layouts.lock().ok();
@@ -4223,7 +8632,7 @@ impl BrowserEngineModule {
                         y: epy,
                         w: epw.max(200),
                         h: eph.max(160),
-                        cutout: None,
+                        cutouts: [None, None, None],
                     }
                 } else if tid == "__split_pane__" {
                     HwndLayoutState {
@@ -4232,10 +8641,10 @@ impl BrowserEngineModule {
                         y: sy,
                         w: sw.max(200),
                         h: sh.max(160),
-                        cutout: if layout.split_visible {
-                            layout.popup_cutout
+                        cutouts: if layout.split_visible {
+                            combined_cutouts
                         } else {
-                            None
+                            [None, None, None]
                         },
                     }
                 } else if tid == &layout.active_tab_id && layout.main_visible {
@@ -4245,7 +8654,7 @@ impl BrowserEngineModule {
                         y: my,
                         w: mw.max(200),
                         h: mh.max(160),
-                        cutout: layout.popup_cutout,
+                        cutouts: combined_cutouts,
                     }
                 } else {
                     HwndLayoutState {
@@ -4254,7 +8663,7 @@ impl BrowserEngineModule {
                         y: my,
                         w: mw.max(200),
                         h: mh.max(160),
-                        cutout: None,
+                        cutouts: [None, None, None],
                     }
                 };
                 if is_ext_popup && desired.visible {
@@ -4265,16 +8674,17 @@ impl BrowserEngineModule {
                 if prev == Some(desired) {
                     continue;
                 }
+                let has_cutout = desired.cutouts.iter().any(|c| c.is_some());
                 let update_cutout = match prev {
                     Some(p) => {
-                        p.cutout != desired.cutout
-                            || (desired.cutout.is_some()
+                        p.cutouts != desired.cutouts
+                            || (has_cutout
                                 && (p.x != desired.x
                                     || p.y != desired.y
                                     || p.w != desired.w
                                     || p.h != desired.h))
                     }
-                    None => desired.cutout.is_some(),
+                    None => has_cutout,
                 };
                 if let Some(ref mut lmap) = layouts {
                     lmap.insert(*child_hwnd, desired);
@@ -4295,7 +8705,7 @@ impl BrowserEngineModule {
                 desired.y,
                 desired.w,
                 desired.h,
-                desired.cutout,
+                &desired.cutouts,
                 update_cutout,
                 is_ext_popup,
             );
@@ -4309,7 +8719,7 @@ impl BrowserEngineModule {
                     desired.y,
                     desired.w,
                     desired.h,
-                    desired.cutout,
+                    &desired.cutouts,
                     false,
                     true,
                 );
@@ -4338,12 +8748,104 @@ impl BrowserModule for BrowserEngineModule {
     }
 
     fn on_shutdown(&self) -> Result<(), String> {
+        let popup_ptrs: Vec<usize> = shared_state()
+            .lock()
+            .map(|mut s| {
+                s.popup_browsers
+                    .drain()
+                    .map(|(_, m)| m.browser_ptr)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for ptr in popup_ptrs {
+            let browser = ptr as *mut CefBrowser;
+            if !browser.is_null() {
+                unsafe {
+                    if let Some(get_host) = (*browser).get_host {
+                        let host = get_host(browser);
+                        if !host.is_null() {
+                            if let Some(close_fn) = (*host).close_browser {
+                                close_fn(host, 1);
+                            }
+                            if let Some(rel) = (*host).base.release {
+                                rel(&mut (*host).base);
+                            }
+                        }
+                    }
+                    if let Some(rel) = (*browser).base.release {
+                        rel(&mut (*browser).base);
+                    }
+                }
+            }
+        }
         let tab_ids: Vec<String> = shared_state()
             .lock()
             .map(|s| s.tabs.keys().cloned().collect())
             .unwrap_or_default();
         for tid in tab_ids {
             self.close_tab_browser(&tid);
+        }
+        let (leftover_cert_cbs, leftover_js_cbs, leftover_perm_cbs) = shared_state()
+            .lock()
+            .map(|mut s| {
+                s.pending_cert_prompts.clear();
+                let certs: Vec<usize> = s
+                    .pending_cert_callbacks
+                    .drain()
+                    .map(|(_, e)| e.callback_ptr)
+                    .collect();
+                s.pending_js_dialogs.clear();
+                let jss: Vec<usize> = s
+                    .pending_js_callbacks
+                    .drain()
+                    .map(|(_, e)| e.callback_ptr)
+                    .collect();
+                s.pending_permission_prompts.clear();
+                let perms: Vec<(PermissionCallbackKind, usize)> = s
+                    .pending_permission_callbacks
+                    .drain()
+                    .map(|(_, e)| (e.kind, e.callback_ptr))
+                    .collect();
+                s.incognito_site_permissions.clear();
+                s.pending_external_prompts.clear();
+                s.pending_external_entries.clear();
+                s.cancelled_external_prompt_ids.clear();
+                s.pending_external_launches.clear();
+                s.incognito_external_protocols.clear();
+                s.recent_external_triggers.clear();
+                s.status_messages.clear();
+                s.active_tooltips.clear();
+                (certs, jss, perms)
+            })
+            .unwrap_or_default();
+        for cb_ptr in leftover_cert_cbs {
+            let cb = cb_ptr as *mut CefCallback;
+            if !cb.is_null() {
+                unsafe {
+                    if let Some(cancel_fn) = (*cb).cancel {
+                        cancel_fn(cb);
+                    }
+                    if let Some(rel) = (*cb).base.release {
+                        rel(&mut (*cb).base);
+                    }
+                }
+            }
+        }
+        for cb_ptr in leftover_js_cbs {
+            let cb = cb_ptr as *mut CefJSDialogCallback;
+            if !cb.is_null() {
+                unsafe {
+                    if let Some(cont_fn) = (*cb).cont {
+                        cont_fn(cb, 0, std::ptr::null());
+                    }
+                    if let Some(rel) = (*cb).base.release {
+                        rel(&mut (*cb).base);
+                    }
+                }
+            }
+        }
+        for (kind, cb_ptr) in leftover_perm_cbs {
+            unsafe { dismiss_and_release_permission_callback(kind, cb_ptr) };
         }
         let leftover_cbs: Vec<usize> = shared_state()
             .lock()

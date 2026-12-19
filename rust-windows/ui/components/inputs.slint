@@ -130,6 +130,7 @@ export component OmniboxInput inherits Rectangle {
     out property <bool> has-focus: input.has-focus;
     callback edited(string);
     callback submitted(string);
+    callback shift-submitted();
     callback escaped();
     callback focused();
     callback context-menu-requested(length, length);
@@ -189,6 +190,10 @@ export component OmniboxInput inherits Rectangle {
         edited => { root.edited(self.text); }
         accepted => { root.submitted(self.text); }
         key-pressed(ev) => {
+            if (ev.text == Key.Return && ev.modifiers.shift) {
+                root.shift-submitted();
+                return EventResult.accept;
+            }
             if (ev.text == Key.Escape) {
                 root.escaped();
                 return EventResult.accept;
@@ -229,6 +234,10 @@ export component SearchPillInput inherits Rectangle {
     callback submitted(string);
     callback focused();
     callback escaped();
+
+    public function focus-input() {
+        field.focus-input();
+    }
 
     height: Theme.input-height-md;
     border-radius: root.pill-radius;

@@ -93,6 +93,9 @@ pub struct BrowserSettings {
     pub extension_prefs: HashMap<String, ExtensionPermissionPrefs>,
     pub disabled_extensions: Vec<String>,
     pub pinned_extensions: Vec<String>,
+    pub site_permissions: HashMap<String, HashMap<String, String>>,
+    #[serde(default)]
+    pub external_protocol_allowlist: Vec<String>,
 }
 
 impl Default for BrowserSettings {
@@ -116,6 +119,8 @@ impl Default for BrowserSettings {
             extension_prefs: HashMap::new(),
             disabled_extensions: Vec::new(),
             pinned_extensions: Vec::new(),
+            site_permissions: HashMap::new(),
+            external_protocol_allowlist: Vec::new(),
         }
     }
 }
@@ -159,6 +164,14 @@ impl SettingsStoreModule {
         };
         let _ = self.persist_value(&snapshot);
         snapshot
+    }
+
+    pub fn clear_site_permissions(&self) -> BrowserSettings {
+        self.update(|s| s.site_permissions.clear())
+    }
+
+    pub fn clear_external_protocols(&self) -> BrowserSettings {
+        self.update(|s| s.external_protocol_allowlist.clear())
     }
 
     pub fn add_shortcut(&self, raw_title: &str, raw_url: &str) -> BrowserSettings {
