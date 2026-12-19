@@ -7836,7 +7836,7 @@ impl BrowserEngineModule {
                                     attached_list.push(otid);
                                 }
                             }
-                            if is_valid_win32_window(parent)
+                            if is_valid_win32_window(hwnd)
                                 && (GetFocus() != parent_h || !attached_list.is_empty())
                             {
                                 SetFocus(parent_h);
