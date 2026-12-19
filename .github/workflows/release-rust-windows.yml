@@ -122,10 +122,8 @@ jobs:
           }
           Write-Host "CEF 131 runtime extracted and verified successfully."
 
-      - name: Check & Build Rust + Slint Browser
-        run: |
-          cargo check --all-targets
-          cargo build --release
+      - name: Build Optimized Rust + Slint Release Binary
+        run: cargo build --release
 
       - name: Package Portable Release Archive
         id: package
@@ -157,6 +155,9 @@ jobs:
           }
           Copy-Item (Join-Path $rootDir "cef_dist\Release\*") $outDir -Recurse -Force
           Copy-Item (Join-Path $rootDir "cef_dist\Resources\*") $outDir -Recurse -Force
+
+          # Strip non-runtime debug/linker artifacts from the portable bundle
+          Get-ChildItem -Path $outDir -Recurse -Include *.pdb,*.lib,*.exp,*.map -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
           if (-not (Test-Path (Join-Path $outDir "libcef.dll")) -or -not (Test-Path (Join-Path $outDir "icudtl.dat"))) {
             throw "Portable output directory missing libcef.dll or icudtl.dat."

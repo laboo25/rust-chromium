@@ -122,18 +122,20 @@ export component BrowserTabItem inherits HorizontalLayout {
                     }
                 } else if (ev.kind == PointerEventKind.up) {
                     if (ev.button == PointerEventButton.left && drag-armed) {
-                        if (is-dragging) {
-                            let dx = self.mouse-x - drag-start-x;
+                        let was-dragging = is-dragging;
+                        let dx = self.mouse-x - drag-start-x;
+                        let tab-id = tab.id;
+                        drag-armed = false;
+                        is-dragging = false;
+                        if (was-dragging) {
                             if (abs(dx) >= 48px) {
                                 let raw-slots = round(dx / 120px);
                                 let slots = dx > 0px ? max(1, raw-slots) : min(-1, raw-slots);
-                                root.drag-move-requested(tab.id, slots);
+                                root.drag-move-requested(tab-id, slots);
                             }
                         } else {
-                            root.select-tab(tab.id);
+                            root.select-tab(tab-id);
                         }
-                        drag-armed = false;
-                        is-dragging = false;
                     }
                 } else if (ev.kind == PointerEventKind.cancel) {
                     drag-armed = false;

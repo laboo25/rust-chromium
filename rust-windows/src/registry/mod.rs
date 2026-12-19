@@ -69,20 +69,6 @@ impl ModuleRegistry {
         Ok(())
     }
 
-    #[allow(dead_code)]
-    pub fn get<M: BrowserModule + 'static>(&self, id: &str) -> Option<Arc<M>> {
-        let map = self.modules.read().ok()?;
-        let module = map.get(id)?.clone();
-        // Downcast helper via raw trait object pointer pattern is avoided by storing concrete lookups
-        // or checking `as_any()`. Here we provide direct access via downcast on Arc wrapper.
-        if module.as_any().is::<M>() {
-            // Safe unchecked downcast avoided; modules expose typed methods via Arc clones in app context.
-            None
-        } else {
-            None
-        }
-    }
-
     pub fn init_all(&self) -> Result<(), String> {
         let ids: Vec<&'static str> = {
             let order = self.order.read().map_err(|_| "Order read lock poisoned")?;
@@ -113,19 +99,6 @@ impl ModuleRegistry {
             }
         }
         Ok(())
-    }
-
-    #[allow(dead_code)]
-    pub fn descriptors(&self) -> Vec<ModuleDescriptor> {
-        let order = self.order.read().map(|o| o.clone()).unwrap_or_default();
-        let map = match self.modules.read() {
-            Ok(m) => m,
-            Err(_) => return Vec::new(),
-        };
-        order
-            .iter()
-            .filter_map(|id| map.get(id).map(|m| m.descriptor()))
-            .collect()
     }
 
     pub fn shutdown_all(&self) -> Result<(), String> {

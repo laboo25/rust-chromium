@@ -346,6 +346,7 @@ struct CefRuntimeShared {
     pending_context_menus: Vec<PageContextMenuEvent>,
     last_context_menu: Option<(String, i32, i32)>,
     find_results: HashMap<String, (i32, i32)>,
+    active_find_tabs: HashSet<String>,
     download_dir: PathBuf,
     ask_where_to_save: bool,
     pending_downloads: HashMap<u32, CefDownloadSnapshot>,
@@ -1550,12 +1551,8 @@ struct KestrelZoomSyncTask {
 }
 
 impl KestrelZoomSyncTask {
-    unsafe fn new_raw(browser: *mut CefBrowser) -> *mut Self {
-        if !browser.is_null() {
-            if let Some(add_ref) = (*browser).base.add_ref {
-                add_ref(&mut (*browser).base);
-            }
-        }
+    /// `browser_ptr` must already be `add_ref`'d while holding `shared_state()`.
+    unsafe fn new_retained_raw(browser_ptr: usize) -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefTask {
                 base: CefBaseRefCounted {
@@ -1568,7 +1565,7 @@ impl KestrelZoomSyncTask {
                 execute: Some(zst_execute),
             },
             ref_count: AtomicUsize::new(1),
-            browser_ptr: browser as usize,
+            browser_ptr,
         }))
     }
 }
@@ -1635,6 +1632,274 @@ unsafe extern "system" fn zst_execute(self_: *mut CefTask) {
     let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
     if valid {
         sync_browser_zoom_on_ui(browser);
+    }
+}
+
+struct RetainedCefBrowser(*mut CefBrowser);
+
+impl RetainedCefBrowser {
+    fn as_ptr(&self) -> *mut CefBrowser {
+        self.0
+    }
+
+    fn into_raw_usize(self) -> usize {
+        let md = std::mem::ManuallyDrop::new(self);
+        md.0 as usize
+    }
+}
+
+impl Drop for RetainedCefBrowser {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                if let Some(rel) = (*self.0).base.release {
+                    rel(&mut (*self.0).base);
+                }
+            }
+        }
+    }
+}
+
+#[repr(C)]
+struct KestrelStopFindingTask {
+    raw: CefTask,
+    ref_count: AtomicUsize,
+    browser_ptr: usize,
+    clear_selection: bool,
+}
+
+impl KestrelStopFindingTask {
+    /// `browser_ptr` must already be `add_ref`'d while holding `shared_state()`.
+    unsafe fn new_retained_raw(browser_ptr: usize, clear_selection: bool) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefTask {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefTask>(),
+                    add_ref: Some(sft_add_ref),
+                    release: Some(sft_release),
+                    has_one_ref: Some(sft_has_one_ref),
+                    has_at_least_one_ref: Some(sft_has_at_least_one_ref),
+                },
+                execute: Some(sft_execute),
+            },
+            ref_count: AtomicUsize::new(1),
+            browser_ptr,
+            clear_selection,
+        }))
+    }
+}
+
+impl Drop for KestrelStopFindingTask {
+    fn drop(&mut self) {
+        let browser = self.browser_ptr as *mut CefBrowser;
+        if !browser.is_null() {
+            unsafe {
+                if let Some(rel) = (*browser).base.release {
+                    rel(&mut (*browser).base);
+                }
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn sft_add_ref(base: *mut CefBaseRefCounted) {
+    if !base.is_null() {
+        (*(base as *const KestrelStopFindingTask))
+            .ref_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn sft_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelStopFindingTask;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn sft_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelStopFindingTask))
+        .ref_count
+        .load(Ordering::Acquire)
+        == 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn sft_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelStopFindingTask))
+        .ref_count
+        .load(Ordering::Acquire)
+        > 0
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn sft_execute(self_: *mut CefTask) {
+    if self_.is_null() {
+        return;
+    }
+    let this = &*(self_ as *const KestrelStopFindingTask);
+    let browser = this.browser_ptr as *mut CefBrowser;
+    if browser.is_null() {
+        return;
+    }
+    let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+    if !valid {
+        return;
+    }
+    if let Some(get_host) = (*browser).get_host {
+        let host = get_host(browser);
+        if !host.is_null() {
+            if let Some(stop_fn) = (*host).stop_finding {
+                stop_fn(host, if this.clear_selection { 1 } else { 0 });
+            }
+            if let Some(rel) = (*host).base.release {
+                rel(&mut (*host).base);
+            }
+        }
+    }
+}
+
+#[repr(C)]
+struct KestrelFocusTask {
+    raw: CefTask,
+    ref_count: AtomicUsize,
+    browser_ptrs: Vec<usize>,
+    focus: bool,
+}
+
+impl KestrelFocusTask {
+    /// Each pointer in `browser_ptrs` must already be `add_ref`'d while holding `shared_state()`.
+    unsafe fn new_retained_raw(browser_ptrs: Vec<usize>, focus: bool) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefTask {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefTask>(),
+                    add_ref: Some(ft_add_ref),
+                    release: Some(ft_release),
+                    has_one_ref: Some(ft_has_one_ref),
+                    has_at_least_one_ref: Some(ft_has_at_least_one_ref),
+                },
+                execute: Some(ft_execute),
+            },
+            ref_count: AtomicUsize::new(1),
+            browser_ptrs,
+            focus,
+        }))
+    }
+}
+
+impl Drop for KestrelFocusTask {
+    fn drop(&mut self) {
+        for ptr in self.browser_ptrs.drain(..) {
+            let browser = ptr as *mut CefBrowser;
+            if !browser.is_null() {
+                unsafe {
+                    if let Some(rel) = (*browser).base.release {
+                        rel(&mut (*browser).base);
+                    }
+                }
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn ft_add_ref(base: *mut CefBaseRefCounted) {
+    if !base.is_null() {
+        (*(base as *const KestrelFocusTask))
+            .ref_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn ft_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelFocusTask;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn ft_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelFocusTask))
+        .ref_count
+        .load(Ordering::Acquire)
+        == 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn ft_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelFocusTask))
+        .ref_count
+        .load(Ordering::Acquire)
+        > 0
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn ft_execute(self_: *mut CefTask) {
+    if self_.is_null() {
+        return;
+    }
+    let this = &*(self_ as *const KestrelFocusTask);
+    let flag = if this.focus { 1 } else { 0 };
+    for &ptr in &this.browser_ptrs {
+        let browser = ptr as *mut CefBrowser;
+        if browser.is_null() {
+            continue;
+        }
+        let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+        if !valid {
+            continue;
+        }
+        if let Some(get_host) = (*browser).get_host {
+            let host = get_host(browser);
+            if !host.is_null() {
+                if let Some(set_focus) = (*host).set_focus {
+                    set_focus(host, flag);
+                }
+                if let Some(rel) = (*host).base.release {
+                    rel(&mut (*host).base);
+                }
+            }
+        }
     }
 }
 
@@ -7259,31 +7524,31 @@ impl BrowserEngineModule {
                 s.parent_focus_bounce_until =
                     Some(now + std::time::Duration::from_millis(110));
                 s.pending_cef_got_focus = false;
-                s.tabs
-                    .iter()
-                    .filter(|(tid, _)| tid.as_str() != "__ext_popup__")
-                    .map(|(_, e)| e.browser_ptr)
-                    .collect()
+                let mut retained = Vec::new();
+                for (tid, entry) in s.tabs.iter() {
+                    if tid.as_str() == "__ext_popup__" || entry.browser_ptr == 0 {
+                        continue;
+                    }
+                    let browser = entry.browser_ptr as *mut CefBrowser;
+                    if !browser.is_null() {
+                        unsafe {
+                            if let Some(add_ref) = (*browser).base.add_ref {
+                                add_ref(&mut (*browser).base);
+                            }
+                        }
+                        retained.push(entry.browser_ptr);
+                    }
+                }
+                retained
             })
             .unwrap_or_default();
 
-        for ptr in ptrs {
-            let browser = ptr as *mut CefBrowser;
-            if browser.is_null() {
-                continue;
-            }
+        if !ptrs.is_empty() {
             unsafe {
-                if let Some(get_host) = (*browser).get_host {
-                    let host = get_host(browser);
-                    if !host.is_null() {
-                        if let Some(set_focus) = (*host).set_focus {
-                            set_focus(host, 0);
-                        }
-                        if let Some(rel) = (*host).base.release {
-                            rel(&mut (*host).base);
-                        }
-                    }
-                }
+                let task = KestrelFocusTask::new_retained_raw(ptrs, false);
+                let raw_task = &mut (*task).raw as *mut CefTask;
+                let _posted = post_cef_ui_task(raw_task);
+                ft_release(&mut (*task).raw.base);
             }
         }
 
@@ -7351,19 +7616,12 @@ impl BrowserEngineModule {
             shared.parent_focus_grace_until = None;
             shared.parent_focus_bounce_until = None;
         }
-        if let Some(browser) = self.get_tab_browser_ptr(tab_id) {
+        if let Some(retained) = self.retain_tab_browser(tab_id) {
             unsafe {
-                if let Some(get_host) = (*browser).get_host {
-                    let host = get_host(browser);
-                    if !host.is_null() {
-                        if let Some(set_focus) = (*host).set_focus {
-                            set_focus(host, 1);
-                        }
-                        if let Some(rel) = (*host).base.release {
-                            rel(&mut (*host).base);
-                        }
-                    }
-                }
+                let task = KestrelFocusTask::new_retained_raw(vec![retained.into_raw_usize()], true);
+                let raw_task = &mut (*task).raw as *mut CefTask;
+                let _posted = post_cef_ui_task(raw_task);
+                ft_release(&mut (*task).raw.base);
             }
         }
     }
@@ -7445,9 +7703,10 @@ impl BrowserEngineModule {
     }
 
     pub fn start_download(&self, tab_id: &str, url: &str) -> bool {
-        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
+        let browser = retained.as_ptr();
         unsafe {
             if let Some(get_host) = (*browser).get_host {
                 let host = get_host(browser);
@@ -7538,22 +7797,32 @@ impl BrowserEngineModule {
         }
     }
 
-    fn get_tab_browser_ptr(&self, tab_id: &str) -> Option<*mut CefBrowser> {
-        let bptr = shared_state()
-            .lock()
-            .ok()
-            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr))?;
-        let browser = bptr as *mut CefBrowser;
-        if browser.is_null() {
-            return None;
-        }
-        unsafe {
-            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
-            if valid {
-                Some(browser)
-            } else {
-                None
+    fn retain_tab_browser(&self, tab_id: &str) -> Option<RetainedCefBrowser> {
+        let browser = {
+            let shared = shared_state().lock().ok()?;
+            let ptr = shared.tabs.get(tab_id)?.browser_ptr;
+            let b = ptr as *mut CefBrowser;
+            if b.is_null() {
+                return None;
             }
+            unsafe {
+                if let Some(add_ref) = (*b).base.add_ref {
+                    add_ref(&mut (*b).base);
+                }
+            }
+            b
+        };
+        let retained = RetainedCefBrowser(browser);
+        let valid = unsafe {
+            (*retained.as_ptr())
+                .is_valid
+                .map(|f| f(retained.as_ptr()) != 0)
+                .unwrap_or(false)
+        };
+        if valid {
+            Some(retained)
+        } else {
+            None
         }
     }
 
@@ -7569,9 +7838,13 @@ impl BrowserEngineModule {
             self.stop_finding(tab_id, true);
             return false;
         }
-        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
+        let browser = retained.as_ptr();
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.active_find_tabs.insert(tab_id.to_string());
+        }
         unsafe {
             if let Some(get_host) = (*browser).get_host {
                 let host = get_host(browser);
@@ -7597,24 +7870,28 @@ impl BrowserEngineModule {
     }
 
     pub fn stop_finding(&self, tab_id: &str, clear_selection: bool) {
-        if let Ok(mut shared) = shared_state().lock() {
-            shared.find_results.remove(tab_id);
+        let should_stop = shared_state()
+            .lock()
+            .map(|mut s| {
+                let had_result = s.find_results.remove(tab_id).is_some();
+                let was_active = s.active_find_tabs.remove(tab_id);
+                had_result || was_active
+            })
+            .unwrap_or(false);
+        if !should_stop {
+            return;
         }
-        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return;
         };
         unsafe {
-            if let Some(get_host) = (*browser).get_host {
-                let host = get_host(browser);
-                if !host.is_null() {
-                    if let Some(stop_fn) = (*host).stop_finding {
-                        stop_fn(host, if clear_selection { 1 } else { 0 });
-                    }
-                    if let Some(rel) = (*host).base.release {
-                        rel(&mut (*host).base);
-                    }
-                }
-            }
+            let task = KestrelStopFindingTask::new_retained_raw(
+                retained.into_raw_usize(),
+                clear_selection,
+            );
+            let raw_task = &mut (*task).raw as *mut CefTask;
+            let _posted = post_cef_ui_task(raw_task);
+            sft_release(&mut (*task).raw.base);
         }
     }
 
@@ -7630,11 +7907,11 @@ impl BrowserEngineModule {
     }
 
     pub fn request_zoom_sync(&self, tab_id: &str) {
-        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return;
         };
         unsafe {
-            let task = KestrelZoomSyncTask::new_raw(browser);
+            let task = KestrelZoomSyncTask::new_retained_raw(retained.into_raw_usize());
             let raw_task = &mut (*task).raw as *mut CefTask;
             let _posted = post_cef_ui_task(raw_task);
             zst_release(&mut (*task).raw.base);
@@ -7643,9 +7920,10 @@ impl BrowserEngineModule {
 
     pub fn set_tab_zoom_percent(&self, tab_id: &str, percent: i32) -> bool {
         let clamped = percent.clamp(25, 500);
-        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
+        let browser = retained.as_ptr();
         let level = percent_to_cef_zoom_level(clamped);
         let mut applied = false;
         unsafe {
@@ -7702,9 +7980,10 @@ impl BrowserEngineModule {
     }
 
     pub fn set_tab_audio_muted(&self, tab_id: &str, muted: bool) -> bool {
-        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
+        let browser = retained.as_ptr();
         unsafe {
             if let Some(get_host) = (*browser).get_host {
                 let host = get_host(browser);
@@ -7723,9 +8002,10 @@ impl BrowserEngineModule {
     }
 
     pub fn print_tab(&self, tab_id: &str) -> bool {
-        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
+        let browser = retained.as_ptr();
         unsafe {
             if let Some(get_host) = (*browser).get_host {
                 let host = get_host(browser);
@@ -7778,9 +8058,10 @@ impl BrowserEngineModule {
     }
 
     pub fn open_devtools(&self, tab_id: &str) -> bool {
-        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
+        let browser = retained.as_ptr();
         unsafe {
             if let Some(get_host) = (*browser).get_host {
                 let host = get_host(browser);
@@ -7807,9 +8088,10 @@ impl BrowserEngineModule {
     }
 
     pub fn inspect_element_at(&self, tab_id: &str, x: i32, y: i32) -> bool {
-        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
+        let browser = retained.as_ptr();
         unsafe {
             if let Some(get_host) = (*browser).get_host {
                 let host = get_host(browser);
@@ -8093,9 +8375,10 @@ impl BrowserEngineModule {
     }
 
     pub fn exit_dom_fullscreen(&self, tab_id: &str) -> bool {
-        let Some(browser) = self.get_tab_browser_ptr(tab_id) else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
+        let browser = retained.as_ptr();
         unsafe {
             let Some(get_host) = (*browser).get_host else {
                 return false;
@@ -8123,17 +8406,10 @@ impl BrowserEngineModule {
     }
 
     pub fn go_back_in_browser(&self, tab_id: &str) -> bool {
-        let bptr = shared_state()
-            .lock()
-            .ok()
-            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
-        let Some(ptr) = bptr else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = ptr as *mut CefBrowser;
-        if browser.is_null() {
-            return false;
-        }
+        let browser = retained.as_ptr();
         unsafe {
             let can = (*browser)
                 .can_go_back
@@ -8150,17 +8426,10 @@ impl BrowserEngineModule {
     }
 
     pub fn go_forward_in_browser(&self, tab_id: &str) -> bool {
-        let bptr = shared_state()
-            .lock()
-            .ok()
-            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
-        let Some(ptr) = bptr else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = ptr as *mut CefBrowser;
-        if browser.is_null() {
-            return false;
-        }
+        let browser = retained.as_ptr();
         unsafe {
             let can = (*browser)
                 .can_go_forward
@@ -8177,32 +8446,20 @@ impl BrowserEngineModule {
     }
 
     pub fn browser_nav_caps(&self, tab_id: &str) -> (bool, bool) {
-        let bptr = shared_state()
+        shared_state()
             .lock()
             .ok()
-            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
-        let Some(ptr) = bptr else {
-            return (false, false);
-        };
-        let browser = ptr as *mut CefBrowser;
-        if browser.is_null() {
-            return (false, false);
-        }
-        unsafe {
-            let back = (*browser)
-                .can_go_back
-                .map(|f| f(browser) != 0)
-                .unwrap_or(false);
-            let fwd = (*browser)
-                .can_go_forward
-                .map(|f| f(browser) != 0)
-                .unwrap_or(false);
-            (back, fwd)
-        }
+            .and_then(|s| {
+                s.tabs
+                    .get(tab_id)
+                    .map(|e| (e.can_go_back, e.can_go_forward))
+            })
+            .unwrap_or((false, false))
     }
 
     pub fn browser_current_url(&self, tab_id: &str) -> Option<String> {
-        let browser = self.get_tab_browser_ptr(tab_id)?;
+        let retained = self.retain_tab_browser(tab_id)?;
+        let browser = retained.as_ptr();
         unsafe {
             let get_frame = (*browser).get_main_frame?;
             let frame = get_frame(browser);
@@ -8441,6 +8698,8 @@ impl BrowserEngineModule {
                 s.error_tab_urls.remove(tab_id);
                 s.status_messages.remove(tab_id);
                 s.active_tooltips.remove(tab_id);
+                s.find_results.remove(tab_id);
+                s.active_find_tabs.remove(tab_id);
                 if s
                     .last_context_menu
                     .as_ref()

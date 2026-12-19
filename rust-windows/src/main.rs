@@ -1266,9 +1266,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         initial_settings.block_third_party_cookies,
     );
 
-    // Pre-initialize Chromium/CEF on the main thread before showing the window so
-    // clicking Quick Links or entering URLs never stalls the UI loop with cold DLL loading.
-    let _ = engine_arc.launch_cef();
+    // CEF initialization is deferred until right after the window is shown so
+    // cold DLL loading does not block first paint on startup.
 
     slint::BackendSelector::new()
         .backend_name("winit".into())
@@ -5273,6 +5272,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    {
+        let c = ctx.clone();
+        slint::Timer::single_shot(Duration::from_millis(16), move || {
+            let _ = c.eng.launch_cef();
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+            }
+        });
+    }
+
     app.run()?;
     ctx.persist_session();
     registry.shutdown_all()?;
@@ -5454,13 +5464,17 @@ fn sync_ui_from_state(
             }
         };
         if tab_changed && !prev_tab_id.is_empty() {
-            eng.stop_finding(&prev_tab_id, true);
-            if !ui.get_find_target_split() {
-                eng.stop_finding(&tab.id, true);
-                ui.set_find_match_label(SharedString::from(""));
-                if ui.get_find_bar_open() {
-                    ui.set_find_bar_open(false);
-                    ui.set_find_query(SharedString::from(""));
+            let find_was_active =
+                ui.get_find_bar_open() || !ui.get_find_query().is_empty();
+            if find_was_active {
+                eng.stop_finding(&prev_tab_id, true);
+                if !ui.get_find_target_split() {
+                    eng.stop_finding(&tab.id, true);
+                    ui.set_find_match_label(SharedString::from(""));
+                    if ui.get_find_bar_open() {
+                        ui.set_find_bar_open(false);
+                        ui.set_find_query(SharedString::from(""));
+                    }
                 }
             }
         }
