@@ -1,4 +1,4 @@
-# Kestrel Browser — Alpha Version Roadmap (`v0.1.0-alpha.57`)
+# Kestrel Browser — Alpha Version Roadmap (`v0.1.0-alpha.58`)
 
 Main Desktop Project: `rust-windows/` (Rust + Slint UI + Chromium Embedded Framework / CEF).
 React Simulator: `src/` (Interactive preview & architecture simulator only).
@@ -9,7 +9,7 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 - Central `ModuleRegistry` (`rust-windows/src/registry/mod.rs`) with dependency ordering, lifecycle hooks (`on_init`, `on_shutdown`), and central brand/internal URL scheme constants (`APP_NAME`, `APP_DISPLAY_NAME`, `INTERNAL_SCHEME`, `internal_url`).
 - Decoupled `CommandBusModule` for browser actions (`NewTab`, `Navigate`, `ToggleBookmark`, `TriggerExtensionAction`).
 - Persistent local stores: `BookmarkStoreModule`, `HistoryStoreModule` (`history.json` with range/filtered removal), `SettingsStoreModule` (`settings.json`), `DownloadStoreModule` (`downloads.json`, excluding incognito downloads), and `session.json` open/closed tab session snapshots under `%LOCALAPPDATA%\KestrelBrowser\`.
-- Version single source of truth via `rust-windows/VERSION` (`0.1.0-alpha.57`) injected at compile time via `build.rs`.
+- Version single source of truth via `rust-windows/VERSION` (`0.1.0-alpha.58`) injected at compile time via `build.rs`.
 
 ### Phase 2: Slint Global Styling, Tab Islands, Context Menus, System Pages & Window Chrome
 - Global design tokens & CSS variables in `rust-windows/ui/styles/theme.slint`, `rust-windows/assets/webui/theme.css`, and `src/styles/theme.css` (Light & Dark color palettes, typography scale, spacing, radii, borders, animation timings, start-page preset brushes, and `Theme.url-*` internal URL variables with zero hardcoded UI properties).
@@ -54,9 +54,9 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 
 ### Phase 5: Automated Windows Build & GitHub Release Pipeline
 - Free GitHub Actions workflow (`.github/workflows/release-rust-windows.yml`) targeting `windows-latest`.
-- Version-tagged portable build artifact (`kestrel-browser-windows-x64-v0.1.0-alpha.57.zip`) automatically published to GitHub Releases upon successful build.
+- Version-tagged portable build artifact (`kestrel-browser-windows-x64-v0.1.0-alpha.58.zip`) automatically published to GitHub Releases upon successful build.
 
 ---
 
 ## Transition Gate to Beta (`beta-version.md`)
-All 5 Alpha phases, all 12 site-browsing hardening steps (`alpha.42`–`alpha.53`), the `alpha.54`–`alpha.55` build-audit fixes, the `alpha.56` tab-switch safety & build-stripping updates (`RetainedCefBrowser` lock-safe retention, `KestrelStopFindingTask` & `KestrelFocusTask` marshaling onto CEF `TID_UI`, cached `browser_nav_caps`, Slint `BrowserTabItem` flag reset ordering, `[profile.release]` thin LTO + strip, unused `ModuleRegistry` stub removal, and CI debug/linker artifact stripping), and the `alpha.57` startup hang/crash fix (restoring `launch_cef()` strictly before `winit`/`Slint` window creation and removing `panic = "abort"` so `catch_unwind` remains active) are implemented in `v0.1.0-alpha.57`. Once you verify the Windows release build runs cleanly on live sites, update `rust-windows/VERSION` to `0.2.0-beta.1` and proceed to **`rust-windows/docs/beta-version.md`** to begin Beta hardening (multi-pane split Chromium viewports, automatic extension updates & hot-reload, hardware-accelerated WebGPU, and signed MSI/NSIS installer).
+All 5 Alpha phases, all 12 site-browsing hardening steps (`alpha.42`–`alpha.53`), the `alpha.54`–`alpha.57` build and startup fixes, and the `alpha.58` deep crash/hang root-cause fixes (adding missing `pack_loading_disabled` in `CefSettings` to match CEF 131 branch 6778 byte-for-byte, marshaling Win32 `SetWindowRgn`/`InvalidateRect` cutouts asynchronously onto CEF `TID_UI` via `KestrelHwndCutoutTask` with `hwnds_with_rgn` tracking to prevent cross-thread deadlocks, retaining all 7 remaining `browser_ptr` callers via `RetainedCefBrowser`, guarding Win32 `ensure_parent_clip_children` & same-process `AttachThreadInput`, adding native Windows `SetUnhandledExceptionFilter` crash logging to `kestrel-crash.log` + lifecycle breadcrumbs in `kestrel-trace.log`, and honoring `SLINT_BACKEND`) are implemented in `v0.1.0-alpha.58`. Once you verify the Windows release build runs cleanly on live sites, update `rust-windows/VERSION` to `0.2.0-beta.1` and proceed to **`rust-windows/docs/beta-version.md`** to begin Beta hardening (multi-pane split Chromium viewports, automatic extension updates & hot-reload, hardware-accelerated WebGPU, and signed MSI/NSIS installer).

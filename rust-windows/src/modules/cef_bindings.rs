@@ -104,6 +104,7 @@ pub struct CefSettings {
     pub javascript_flags: CefStringUtf16,
     pub resources_dir_path: CefStringUtf16,
     pub locales_dir_path: CefStringUtf16,
+    pub pack_loading_disabled: c_int,
     pub remote_debugging_port: c_int,
     pub uncaught_exception_stack_size: c_int,
     pub background_color: u32,

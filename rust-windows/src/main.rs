@@ -16,8 +16,8 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use modules::bookmark_store::BookmarkStoreModule;
 use modules::browser_engine::{
-    is_omnibox_external_protocol_input, is_safe_external_protocol_uri, step_zoom_percent,
-    BrowserEngineModule, ChromiumConfig, ViewportLayout,
+    is_omnibox_external_protocol_input, is_safe_external_protocol_uri, reset_trace_log,
+    step_zoom_percent, trace_log, BrowserEngineModule, ChromiumConfig, ViewportLayout,
 };
 use modules::command_bus::{BrowserCommand, CommandBusModule};
 use modules::download_store::{
@@ -1098,10 +1098,80 @@ fn install_panic_logger() {
             let _ = std::fs::create_dir_all(&log_dir);
             let msg = format!("Kestrel Panic ({}): {}\n", APP_VERSION, info);
             let _ = std::fs::write(log_dir.join("kestrel-panic.log"), msg);
+            trace_log(&format!("RUST_PANIC: {}", info));
         }
         default_hook(info);
     }));
 }
+
+#[cfg(target_os = "windows")]
+static CRASH_LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct WinExceptionRecord {
+    exception_code: u32,
+    exception_flags: u32,
+    exception_record: *mut WinExceptionRecord,
+    exception_address: *mut std::ffi::c_void,
+    number_parameters: u32,
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct WinExceptionPointers {
+    exception_record: *mut WinExceptionRecord,
+    context_record: *mut std::ffi::c_void,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetUnhandledExceptionFilter(
+        filter: Option<unsafe extern "system" fn(*mut WinExceptionPointers) -> i32>,
+    ) -> *mut std::ffi::c_void;
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn kestrel_unhandled_exception_filter(
+    info: *mut WinExceptionPointers,
+) -> i32 {
+    let (code, flags, addr) = if !info.is_null() && !(*info).exception_record.is_null() {
+        let rec = &*(*info).exception_record;
+        (
+            rec.exception_code,
+            rec.exception_flags,
+            rec.exception_address as usize,
+        )
+    } else {
+        (0, 0, 0)
+    };
+    let tid = windows_sys::Win32::System::Threading::GetCurrentThreadId();
+    let pid = std::process::id();
+    if let Some(path) = CRASH_LOG_PATH.get() {
+        let msg = format!(
+            "Kestrel Native Crash v{}\npid={}\ntid={}\nexception_code={:#010x}\nexception_flags={:#010x}\nfault_address={:#018x}\n",
+            APP_VERSION, pid, tid, code, flags, addr
+        );
+        let _ = std::fs::write(path, msg);
+    }
+    0 // EXCEPTION_CONTINUE_SEARCH
+}
+
+#[cfg(target_os = "windows")]
+fn install_native_crash_handler() {
+    if let Some(base) = dirs::data_local_dir() {
+        let log_dir = base.join("KestrelBrowser");
+        let _ = std::fs::create_dir_all(&log_dir);
+        let _ = CRASH_LOG_PATH.set(log_dir.join("kestrel-crash.log"));
+    }
+    unsafe {
+        let _ = SetUnhandledExceptionFilter(Some(kestrel_unhandled_exception_filter));
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_native_crash_handler() {}
 
 fn spawn_kestrel_window(flag: Option<&str>) {
     if let Ok(exe) = std::env::current_exe() {
@@ -1143,6 +1213,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(subprocess_exit);
     }
 
+    install_native_crash_handler();
+    reset_trace_log();
+    trace_log("main_start");
     install_panic_logger();
 
     tracing_subscriber::fmt()
@@ -1269,13 +1342,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize Chromium/CEF BEFORE Slint/winit creates the host window or starts
     // its Win32 event loop (required with multi_threaded_message_loop = 1 on Windows
     // to prevent Not Responding hangs and cross-thread initialization crashes).
+    trace_log("launch_cef_start");
     let _ = engine_arc.launch_cef();
+    trace_log(&format!("launch_cef_done ready={}", engine_arc.is_cef_ready()));
 
-    slint::BackendSelector::new()
-        .backend_name("winit".into())
-        .select()?;
+    trace_log("slint_backend_select_start");
+    let selector = slint::BackendSelector::new();
+    if std::env::var_os("SLINT_BACKEND").is_some() {
+        selector.select()?;
+    } else {
+        selector.backend_name("winit".into()).select()?;
+    }
+    trace_log("slint_backend_select_done");
 
+    trace_log("app_window_new_start");
     let app = AppWindow::new()?;
+    trace_log("app_window_new_done");
     app.set_app_version(SharedString::from(format!("v{}", APP_VERSION)));
     app.set_is_incognito_window(incognito_cli);
     app.global::<Theme>()
@@ -5274,9 +5356,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    trace_log("app_run_enter");
     app.run()?;
+    trace_log("app_run_exit");
     ctx.persist_session();
     registry.shutdown_all()?;
+    trace_log("shutdown_done");
     Ok(())
 }
 

@@ -106,6 +106,43 @@ impl ChromiumConfig {
     }
 }
 
+/// Appends a lightweight diagnostic breadcrumb to `%LOCALAPPDATA%\KestrelBrowser\kestrel-trace.log`.
+/// Never panics and ignores I/O failures so it is safe to invoke during launch and crash paths.
+pub fn trace_log(stage: &str) {
+    let Some(base) = dirs::data_local_dir() else {
+        return;
+    };
+    let log_dir = base.join("KestrelBrowser");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let path = log_dir.join("kestrel-trace.log");
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let tid = format!("{:?}", std::thread::current().id());
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        use std::io::Write;
+        let _ = writeln!(f, "[{ms}] [pid={pid}] [tid={tid}] {stage}");
+    }
+}
+
+pub fn reset_trace_log() {
+    let Some(base) = dirs::data_local_dir() else {
+        return;
+    };
+    let log_dir = base.join("KestrelBrowser");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let _ = std::fs::write(
+        log_dir.join("kestrel-trace.log"),
+        format!("=== Kestrel Browser v{} trace ===\n", APP_VERSION),
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
 pub enum EngineStatus {
@@ -953,6 +990,7 @@ unsafe extern "system" fn lsh_on_after_created(
     let handler_incognito = this.is_incognito;
     let initially_visible = this.initially_visible;
     let is_popup_window = tab_id.starts_with("__popup_");
+    trace_log(&format!("on_after_created tab={} popup={}", tab_id, is_popup_window));
 
     if let Some(add_ref) = (*browser).base.add_ref {
         add_ref(&mut (*browser).base);
@@ -1134,6 +1172,7 @@ unsafe extern "system" fn lsh_on_before_close(
         return;
     }
     let bptr = browser as usize;
+    trace_log(&format!("on_before_close bptr={:#x}", bptr));
     let (removed_ptr, orphaned_cert_cbs, orphaned_js_cbs, orphaned_perm_cbs) =
         if let Ok(mut shared) = shared_state().lock() {
             let mut cbs = Vec::new();
@@ -1901,6 +1940,118 @@ unsafe extern "system" fn ft_execute(self_: *mut CefTask) {
             }
         }
     }
+}
+
+#[repr(C)]
+struct KestrelHwndCutoutTask {
+    raw: CefTask,
+    ref_count: AtomicUsize,
+    child_hwnd: isize,
+    child_x: i32,
+    child_y: i32,
+    child_w: i32,
+    child_h: i32,
+    cutouts: [Option<(i32, i32, i32, i32)>; 3],
+}
+
+impl KestrelHwndCutoutTask {
+    fn new_raw(
+        child_hwnd: isize,
+        child_x: i32,
+        child_y: i32,
+        child_w: i32,
+        child_h: i32,
+        cutouts: [Option<(i32, i32, i32, i32)>; 3],
+    ) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefTask {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefTask>(),
+                    add_ref: Some(hct_add_ref),
+                    release: Some(hct_release),
+                    has_one_ref: Some(hct_has_one_ref),
+                    has_at_least_one_ref: Some(hct_has_at_least_one_ref),
+                },
+                execute: Some(hct_execute),
+            },
+            ref_count: AtomicUsize::new(1),
+            child_hwnd,
+            child_x,
+            child_y,
+            child_w,
+            child_h,
+            cutouts,
+        }))
+    }
+}
+
+unsafe extern "system" fn hct_add_ref(base: *mut CefBaseRefCounted) {
+    if !base.is_null() {
+        (*(base as *const KestrelHwndCutoutTask))
+            .ref_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn hct_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelHwndCutoutTask;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn hct_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelHwndCutoutTask))
+        .ref_count
+        .load(Ordering::Acquire)
+        == 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn hct_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelHwndCutoutTask))
+        .ref_count
+        .load(Ordering::Acquire)
+        > 0
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
+    if self_.is_null() {
+        return;
+    }
+    let this = &*(self_ as *const KestrelHwndCutoutTask);
+    if !is_valid_win32_window(this.child_hwnd) {
+        return;
+    }
+    apply_hwnd_cutouts(
+        this.child_hwnd,
+        this.child_x,
+        this.child_y,
+        this.child_w,
+        this.child_h,
+        &this.cutouts,
+    );
 }
 
 unsafe extern "system" fn lh_on_load_start(
@@ -6276,6 +6427,9 @@ unsafe extern "system" fn client_get_request_handler(
 
 #[cfg(target_os = "windows")]
 fn ensure_parent_clip_children(parent_hwnd: isize) {
+    if parent_hwnd == 0 || !is_valid_win32_window(parent_hwnd) {
+        return;
+    }
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW, SetWindowLongW, GWL_STYLE, WS_CLIPCHILDREN,
     };
@@ -6477,6 +6631,29 @@ fn apply_hwnd_cutouts(
 }
 
 #[cfg(target_os = "windows")]
+fn post_hwnd_cutouts_async(
+    child_hwnd: isize,
+    child_x: i32,
+    child_y: i32,
+    child_w: i32,
+    child_h: i32,
+    cutouts: &[Option<(i32, i32, i32, i32)>],
+) {
+    let mut fixed = [None; 3];
+    for (idx, item) in cutouts.iter().take(3).enumerate() {
+        fixed[idx] = *item;
+    }
+    unsafe {
+        let task = KestrelHwndCutoutTask::new_raw(
+            child_hwnd, child_x, child_y, child_w, child_h, fixed,
+        );
+        let raw_task = &mut (*task).raw as *mut CefTask;
+        let _posted = post_cef_ui_task(raw_task);
+        hct_release(&mut (*task).raw.base);
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn position_child_hwnd(
     child_hwnd: isize,
     visible: bool,
@@ -6492,6 +6669,9 @@ fn position_child_hwnd(
         SetWindowPos, ShowWindowAsync, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
         SW_SHOWNA,
     };
+    if !is_valid_win32_window(child_hwnd) {
+        return;
+    }
     let w = width.max(200);
     let h_px = height.max(160);
     unsafe {
@@ -6504,12 +6684,14 @@ fn position_child_hwnd(
             };
             SetWindowPos(h, std::ptr::null_mut(), x, y, w, h_px, flags);
             if update_cutout {
-                apply_hwnd_cutouts(child_hwnd, x, y, w, h_px, cutouts);
+                // Marshal SetWindowRgn onto CEF TID_UI so the Slint main thread never
+                // deadlocks waiting on a synchronous cross-thread region update.
+                post_hwnd_cutouts_async(child_hwnd, x, y, w, h_px, cutouts);
             }
             ShowWindowAsync(h, SW_SHOWNA);
         } else {
             if update_cutout {
-                apply_hwnd_cutouts(child_hwnd, x, y, w, h_px, &[]);
+                post_hwnd_cutouts_async(child_hwnd, x, y, w, h_px, &[]);
             }
             ShowWindowAsync(h, SW_HIDE);
         }
@@ -6571,6 +6753,7 @@ pub struct BrowserEngineModule {
     parent_hwnd: RwLock<Option<isize>>,
     tab_hwnds: Mutex<HashMap<String, isize>>,
     last_hwnd_layouts: Mutex<HashMap<isize, HwndLayoutState>>,
+    hwnds_with_rgn: Mutex<HashSet<isize>>,
     pending_tabs: Mutex<HashSet<String>>,
     app_ptr: Mutex<usize>,
     incognito_ctx_ptr: Mutex<usize>,
@@ -6589,6 +6772,7 @@ impl BrowserEngineModule {
             parent_hwnd: RwLock::new(None),
             tab_hwnds: Mutex::new(HashMap::new()),
             last_hwnd_layouts: Mutex::new(HashMap::new()),
+            hwnds_with_rgn: Mutex::new(HashSet::new()),
             pending_tabs: Mutex::new(HashSet::new()),
             app_ptr: Mutex::new(0),
             incognito_ctx_ptr: Mutex::new(0),
@@ -6650,26 +6834,36 @@ impl BrowserEngineModule {
     }
 
     pub fn notify_webstore_tabs_installed(&self) {
-        let (ptrs, ids_json) = match shared_state().lock() {
-            Ok(s) => (
-                s.tabs
-                    .iter()
-                    .filter(|(tid, _)| tid.as_str() != "__ext_popup__")
-                    .map(|(_, e)| e.browser_ptr)
-                    .collect::<Vec<_>>(),
-                serde_json::to_string(&s.installed_ext_ids).unwrap_or_else(|_| "[]".to_string()),
-            ),
+        let (browsers, ids_json) = match shared_state().lock() {
+            Ok(s) => {
+                let mut retained = Vec::new();
+                for (tid, e) in s.tabs.iter() {
+                    if tid.as_str() == "__ext_popup__" {
+                        continue;
+                    }
+                    let b = e.browser_ptr as *mut CefBrowser;
+                    if !b.is_null() {
+                        unsafe {
+                            if let Some(add_ref) = (*b).base.add_ref {
+                                add_ref(&mut (*b).base);
+                            }
+                        }
+                        retained.push(RetainedCefBrowser(b));
+                    }
+                }
+                (
+                    retained,
+                    serde_json::to_string(&s.installed_ext_ids).unwrap_or_else(|_| "[]".to_string()),
+                )
+            }
             Err(_) => return,
         };
         let js = format!(
             "if (window.__kestrelRefreshWebstoreButtons) window.__kestrelRefreshWebstoreButtons({});",
             ids_json
         );
-        for ptr in ptrs {
-            let browser = ptr as *mut CefBrowser;
-            if browser.is_null() {
-                continue;
-            }
+        for retained in browsers {
+            let browser = retained.as_ptr();
             unsafe {
                 let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
                 if !valid {
@@ -6723,27 +6917,39 @@ impl BrowserEngineModule {
         if !current_url.starts_with("http://") && !current_url.starts_with("https://") {
             return;
         }
-        let (bptr_opt, rules) = match shared_state().lock() {
-            Ok(s) => (
-                s.tabs.get(tab_id).map(|e| e.browser_ptr),
-                s.live_scripts
-                    .iter()
-                    .filter(|r| r.ext_id == ext_id && rule_matches_url(r, current_url))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            ),
+        let (retained_opt, rules) = match shared_state().lock() {
+            Ok(s) => {
+                let ret = s.tabs.get(tab_id).and_then(|e| {
+                    let b = e.browser_ptr as *mut CefBrowser;
+                    if b.is_null() {
+                        None
+                    } else {
+                        unsafe {
+                            if let Some(add_ref) = (*b).base.add_ref {
+                                add_ref(&mut (*b).base);
+                            }
+                        }
+                        Some(RetainedCefBrowser(b))
+                    }
+                });
+                (
+                    ret,
+                    s.live_scripts
+                        .iter()
+                        .filter(|r| r.ext_id == ext_id && rule_matches_url(r, current_url))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                )
+            }
             Err(_) => return,
         };
-        let Some(ptr) = bptr_opt else {
+        let Some(retained) = retained_opt else {
             return;
         };
         if rules.is_empty() {
             return;
         }
-        let browser = ptr as *mut CefBrowser;
-        if browser.is_null() {
-            return;
-        }
+        let browser = retained.as_ptr();
         unsafe {
             let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
             if !valid {
@@ -6773,13 +6979,25 @@ impl BrowserEngineModule {
     }
 
     pub fn remove_extension_effects_from_all_tabs(&self, ext_id: &str) {
-        let ptrs: Vec<usize> = match shared_state().lock() {
-            Ok(s) => s
-                .tabs
-                .iter()
-                .filter(|(tid, _)| tid.as_str() != "__ext_popup__")
-                .map(|(_, e)| e.browser_ptr)
-                .collect(),
+        let browsers: Vec<RetainedCefBrowser> = match shared_state().lock() {
+            Ok(s) => {
+                let mut retained = Vec::new();
+                for (tid, e) in s.tabs.iter() {
+                    if tid.as_str() == "__ext_popup__" {
+                        continue;
+                    }
+                    let b = e.browser_ptr as *mut CefBrowser;
+                    if !b.is_null() {
+                        unsafe {
+                            if let Some(add_ref) = (*b).base.add_ref {
+                                add_ref(&mut (*b).base);
+                            }
+                        }
+                        retained.push(RetainedCefBrowser(b));
+                    }
+                }
+                retained
+            }
             Err(_) => return,
         };
         let ext_id_json = serde_json::to_string(ext_id).unwrap_or_else(|_| "\"\"".to_string());
@@ -6787,11 +7005,8 @@ impl BrowserEngineModule {
             "(function(){{try{{document.querySelectorAll('style[data-kestrel-ext=\"'+{}+'\"]').forEach(function(n){{n.remove();}});}}catch(e){{}}}})();",
             ext_id_json
         );
-        for ptr in ptrs {
-            let browser = ptr as *mut CefBrowser;
-            if browser.is_null() {
-                continue;
-            }
+        for retained in browsers {
+            let browser = retained.as_ptr();
             unsafe {
                 let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
                 if !valid {
@@ -6853,8 +7068,10 @@ impl BrowserEngineModule {
         }
 
         if let Ok(mut guard) = self.cef_api.lock() {
+            trace_log("cef_load_start");
             Self::ensure_cef_loaded(&mut guard);
             let Some(api) = guard.as_ref() else {
+                trace_log("cef_load_missing_libcef");
                 let msg = "libcef.dll not found next to kestrel-browser.exe".to_string();
                 if let Ok(mut err) = self.cef_error.write() {
                     *err = Some(msg.clone());
@@ -6864,6 +7081,7 @@ impl BrowserEngineModule {
             };
 
             let cef_major = api.chromium_major_version();
+            trace_log(&format!("cef_loaded major={:?}", cef_major));
             if cef_major != Some(131) {
                 let msg = format!(
                     "Loaded libcef.dll version {:?} differs from CEF 131 ABI",
@@ -6897,6 +7115,7 @@ impl BrowserEngineModule {
                 settings.no_sandbox = 1;
                 settings.multi_threaded_message_loop = 1;
                 settings.external_message_pump = 0;
+                settings.pack_loading_disabled = 0;
                 settings.remote_debugging_port = self.config.remote_debugging_port as i32;
                 settings.cache_path = cache_str.raw;
                 settings.root_cache_path = root_cache_str.raw;
@@ -6928,7 +7147,12 @@ impl BrowserEngineModule {
                     instance: hinstance,
                 };
 
+                trace_log(&format!(
+                    "cef_init_start settings_size={}",
+                    settings.size
+                ));
                 let ok = unsafe { init_fn(&main_args, &settings, app_raw, std::ptr::null_mut()) };
+                trace_log(&format!("cef_init_done ok={}", ok));
                 if ok != 0 {
                     if let Ok(mut init_flag) = self.cef_initialized.write() {
                         *init_flag = true;
@@ -7572,22 +7796,36 @@ impl BrowserEngineModule {
                                 return;
                             }
                             let cur_tid = GetCurrentThreadId();
+                            let cur_pid = std::process::id();
                             let mut attach_tids: Vec<u32> = Vec::new();
                             let mut gui: GUITHREADINFO = std::mem::zeroed();
                             gui.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
                             if GetGUIThreadInfo(0, &mut gui) != 0 && !gui.hwndFocus.is_null() {
-                                let ftid = GetWindowThreadProcessId(gui.hwndFocus, std::ptr::null_mut());
-                                if ftid != 0 && ftid != cur_tid && !attach_tids.contains(&ftid) {
+                                let mut fpid: u32 = 0;
+                                let ftid = GetWindowThreadProcessId(gui.hwndFocus, &mut fpid);
+                                if ftid != 0
+                                    && ftid != cur_tid
+                                    && fpid == cur_pid
+                                    && !attach_tids.contains(&ftid)
+                                {
                                     attach_tids.push(ftid);
                                 }
                             }
                             if let Ok(map) = self.tab_hwnds.lock() {
                                 for (tid_key, &ch) in map.iter() {
-                                    if tid_key == "__ext_popup__" || ch == 0 {
+                                    if tid_key == "__ext_popup__"
+                                        || ch == 0
+                                        || !is_valid_win32_window(ch)
+                                    {
                                         continue;
                                     }
-                                    let ctid = GetWindowThreadProcessId(ch as HWND, std::ptr::null_mut());
-                                    if ctid != 0 && ctid != cur_tid && !attach_tids.contains(&ctid) {
+                                    let mut cpid: u32 = 0;
+                                    let ctid = GetWindowThreadProcessId(ch as HWND, &mut cpid);
+                                    if ctid != 0
+                                        && ctid != cur_tid
+                                        && cpid == cur_pid
+                                        && !attach_tids.contains(&ctid)
+                                    {
                                         attach_tids.push(ctid);
                                     }
                                 }
@@ -7598,7 +7836,9 @@ impl BrowserEngineModule {
                                     attached_list.push(otid);
                                 }
                             }
-                            if GetFocus() != parent_h || !attached_list.is_empty() {
+                            if is_valid_win32_window(parent)
+                                && (GetFocus() != parent_h || !attached_list.is_empty())
+                            {
                                 SetFocus(parent_h);
                             }
                             for otid in attached_list {
@@ -8150,26 +8390,15 @@ impl BrowserEngineModule {
     }
 
     pub fn exec_frame_edit_cmd(&self, tab_id: &str, cmd: &str) -> bool {
-        let bptr = shared_state()
-            .lock()
-            .ok()
-            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
-        let Some(ptr) = bptr else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = ptr as *mut CefBrowser;
-        if browser.is_null() {
-            return false;
-        }
+        let browser = retained.as_ptr();
         let is_edit_cmd = matches!(
             cmd,
             "undo" | "redo" | "cut" | "copy" | "paste" | "select_all"
         );
         unsafe {
-            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
-            if !valid {
-                return false;
-            }
             let mut frame: *mut CefFrame = std::ptr::null_mut();
             if is_edit_cmd {
                 if let Some(get_focused) = (*browser).get_focused_frame {
@@ -8272,27 +8501,16 @@ impl BrowserEngineModule {
     }
 
     pub fn navigate_existing_tab(&self, tab_id: &str, url: &str) -> bool {
-        let bptr = shared_state()
-            .lock()
-            .ok()
-            .and_then(|mut s| {
-                if !url.starts_with("data:text/html") {
-                    s.error_tab_urls.remove(tab_id);
-                }
-                s.tabs.get(tab_id).map(|e| e.browser_ptr)
-            });
-        let Some(ptr) = bptr else {
+        if !url.starts_with("data:text/html") {
+            if let Ok(mut s) = shared_state().lock() {
+                s.error_tab_urls.remove(tab_id);
+            }
+        }
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = ptr as *mut CefBrowser;
-        if browser.is_null() {
-            return false;
-        }
+        let browser = retained.as_ptr();
         unsafe {
-            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
-            if !valid {
-                return false;
-            }
             if let Some(get_frame) = (*browser).get_main_frame {
                 let frame = get_frame(browser);
                 if !frame.is_null() {
@@ -8325,22 +8543,11 @@ impl BrowserEngineModule {
                 return false;
             }
         }
-        let bptr = shared_state()
-            .lock()
-            .ok()
-            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
-        let Some(ptr) = bptr else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = ptr as *mut CefBrowser;
-        if browser.is_null() {
-            return false;
-        }
+        let browser = retained.as_ptr();
         unsafe {
-            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
-            if !valid {
-                return false;
-            }
             if let Some(reload) = (*browser).reload {
                 reload(browser);
                 return true;
@@ -8350,22 +8557,11 @@ impl BrowserEngineModule {
     }
 
     pub fn stop_tab_load(&self, tab_id: &str) -> bool {
-        let bptr = shared_state()
-            .lock()
-            .ok()
-            .and_then(|s| s.tabs.get(tab_id).map(|e| e.browser_ptr));
-        let Some(ptr) = bptr else {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = ptr as *mut CefBrowser;
-        if browser.is_null() {
-            return false;
-        }
+        let browser = retained.as_ptr();
         unsafe {
-            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
-            if !valid {
-                return false;
-            }
             if let Some(stop_fn) = (*browser).stop_load {
                 stop_fn(browser);
                 return true;
@@ -8686,6 +8882,9 @@ impl BrowserEngineModule {
             if let Ok(mut layouts) = self.last_hwnd_layouts.lock() {
                 layouts.remove(&ch);
             }
+            if let Ok(mut rgns) = self.hwnds_with_rgn.lock() {
+                rgns.remove(&ch);
+            }
             position_child_hwnd(ch, false, 0, 0, 200, 160, &[], false, false);
         }
         let (bptr, orphaned_cert_cbs, orphaned_js_cbs, orphaned_perm_cbs) = shared_state()
@@ -8895,6 +9094,10 @@ impl BrowserEngineModule {
             if let Some(ref mut lmap) = layouts {
                 lmap.retain(|h, _| is_valid_win32_window(*h));
             }
+            let mut rgn_set = self.hwnds_with_rgn.lock().ok();
+            if let Some(ref mut rset) = rgn_set {
+                rset.retain(|h| is_valid_win32_window(*h));
+            }
             let (mx, my, mw, mh) = layout.main_rect;
             let (sx, sy, sw, sh) = layout.split_rect;
             let (epx, epy, epw, eph) = layout.ext_popup_rect;
@@ -8950,17 +9153,34 @@ impl BrowserEngineModule {
                     continue;
                 }
                 let has_cutout = desired.cutouts.iter().any(|c| c.is_some());
-                let update_cutout = match prev {
-                    Some(p) => {
-                        p.cutouts != desired.cutouts
-                            || (has_cutout
-                                && (p.x != desired.x
-                                    || p.y != desired.y
-                                    || p.w != desired.w
-                                    || p.h != desired.h))
+                let had_rgn = rgn_set
+                    .as_ref()
+                    .map(|s| s.contains(child_hwnd))
+                    .unwrap_or(false);
+                let update_cutout = if has_cutout {
+                    match prev {
+                        Some(p) => {
+                            p.cutouts != desired.cutouts
+                                || p.x != desired.x
+                                || p.y != desired.y
+                                || p.w != desired.w
+                                || p.h != desired.h
+                        }
+                        None => true,
                     }
-                    None => has_cutout,
+                } else {
+                    // Only post a region-clear task when this HWND actually had a region set.
+                    had_rgn
                 };
+                if update_cutout {
+                    if let Some(ref mut rset) = rgn_set {
+                        if has_cutout {
+                            rset.insert(*child_hwnd);
+                        } else {
+                            rset.remove(child_hwnd);
+                        }
+                    }
+                }
                 if let Some(ref mut lmap) = layouts {
                     lmap.insert(*child_hwnd, desired);
                 }
