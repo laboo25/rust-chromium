@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use crate::modules::cef_bindings::{
     assign_cef_string_utf16, cef_string_to_rust, consume_cef_userfree_string,
     extract_cef_string_list, CefApp, CefBaseRefCounted, CefBeforeDownloadCallback, CefBrowser,
-    CefBrowserSettings, CefCallback, CefClient, CefCommandLine, CefContextMenuHandler,
+    CefBrowserHost, CefBrowserSettings, CefCallback, CefClient, CefCommandLine, CefContextMenuHandler,
     CefContextMenuParams, CefDisplayHandler, CefDownloadHandler, CefDownloadItem,
     CefDownloadItemCallback, CefFindHandler, CefFocusHandler, CefFrame, CefJSDialogCallback,
     CefJSDialogHandler, CefKeyEvent, CefKeyboardHandler, CefLifeSpanHandler, CefLoadHandler,
@@ -1147,9 +1147,10 @@ unsafe extern "system" fn lsh_on_before_close(
                     cbs.push(entry.callback_ptr);
                 }
             }
-            shared
-                .pending_cert_prompts
-                .retain(|p| shared.pending_cert_callbacks.contains_key(&p.id));
+            let st = &mut *shared;
+            let keep = &st.pending_cert_callbacks;
+            st.pending_cert_prompts
+                .retain(|p| keep.contains_key(&p.id));
 
             let mut js_cbs = Vec::new();
             let drop_js_ids: Vec<u64> = shared
@@ -1164,9 +1165,10 @@ unsafe extern "system" fn lsh_on_before_close(
                 }
                 shared.cancelled_js_dialog_ids.push(id);
             }
-            shared
-                .pending_js_dialogs
-                .retain(|p| shared.pending_js_callbacks.contains_key(&p.id));
+            let st = &mut *shared;
+            let keep = &st.pending_js_callbacks;
+            st.pending_js_dialogs
+                .retain(|p| keep.contains_key(&p.id));
             shared.js_dialog_counts_by_browser.remove(&bptr);
             shared.suppressed_js_browsers.remove(&bptr);
 
@@ -1183,9 +1185,10 @@ unsafe extern "system" fn lsh_on_before_close(
                 }
                 shared.cancelled_permission_prompt_ids.push(id);
             }
-            shared
-                .pending_permission_prompts
-                .retain(|p| shared.pending_permission_callbacks.contains_key(&p.id));
+            let st = &mut *shared;
+            let keep = &st.pending_permission_callbacks;
+            st.pending_permission_prompts
+                .retain(|p| keep.contains_key(&p.id));
 
             let drop_ext_ids: Vec<u64> = shared
                 .pending_external_entries
@@ -1197,9 +1200,10 @@ unsafe extern "system" fn lsh_on_before_close(
                 shared.pending_external_entries.remove(&id);
                 shared.cancelled_external_prompt_ids.push(id);
             }
-            shared
-                .pending_external_prompts
-                .retain(|p| shared.pending_external_entries.contains_key(&p.id));
+            let st = &mut *shared;
+            let keep = &st.pending_external_entries;
+            st.pending_external_prompts
+                .retain(|p| keep.contains_key(&p.id));
             shared.recent_external_triggers.retain(|&(ptr, _), _| ptr != bptr);
 
             let ptr = if let Some(popup) = shared.popup_browsers.remove(&bptr) {
@@ -1697,8 +1701,10 @@ unsafe extern "system" fn lh_on_load_start(
                     s.cancelled_permission_prompt_ids.push(id);
                 }
                 if !stale_media_cbs.is_empty() {
-                    s.pending_permission_prompts
-                        .retain(|p| s.pending_permission_callbacks.contains_key(&p.id));
+                    let st = &mut *s;
+                    let keep = &st.pending_permission_callbacks;
+                    st.pending_permission_prompts
+                        .retain(|p| keep.contains_key(&p.id));
                 }
             }
             (
@@ -5157,9 +5163,10 @@ unsafe extern "system" fn jsd_on_reset_dialog_state(
             }
             shared.cancelled_js_dialog_ids.push(id);
         }
-        shared
-            .pending_js_dialogs
-            .retain(|p| shared.pending_js_callbacks.contains_key(&p.id));
+        let st = &mut *shared;
+        let keep = &st.pending_js_callbacks;
+        st.pending_js_dialogs
+            .retain(|p| keep.contains_key(&p.id));
         cbs
     } else {
         Vec::new()
@@ -5687,9 +5694,10 @@ unsafe extern "system" fn ph_on_dismiss_permission_prompt(
             }
             shared.cancelled_permission_prompt_ids.push(id);
         }
-        shared
-            .pending_permission_prompts
-            .retain(|p| shared.pending_permission_callbacks.contains_key(&p.id));
+        let st = &mut *shared;
+        let keep = &st.pending_permission_callbacks;
+        st.pending_permission_prompts
+            .retain(|p| keep.contains_key(&p.id));
         cbs
     } else {
         Vec::new()
@@ -8453,8 +8461,10 @@ impl BrowserEngineModule {
                         cbs.push(entry.callback_ptr);
                     }
                 }
-                s.pending_cert_prompts
-                    .retain(|p| s.pending_cert_callbacks.contains_key(&p.id));
+                let st = &mut *s;
+                let keep = &st.pending_cert_callbacks;
+                st.pending_cert_prompts
+                    .retain(|p| keep.contains_key(&p.id));
 
                 let mut js_cbs = Vec::new();
                 let drop_js_ids: Vec<u64> = s
@@ -8469,8 +8479,10 @@ impl BrowserEngineModule {
                     }
                     s.cancelled_js_dialog_ids.push(id);
                 }
-                s.pending_js_dialogs
-                    .retain(|p| s.pending_js_callbacks.contains_key(&p.id));
+                let st = &mut *s;
+                let keep = &st.pending_js_callbacks;
+                st.pending_js_dialogs
+                    .retain(|p| keep.contains_key(&p.id));
                 let mut perm_cbs = Vec::new();
                 let drop_perm_ids: Vec<u64> = s
                     .pending_permission_callbacks
@@ -8484,8 +8496,10 @@ impl BrowserEngineModule {
                     }
                     s.cancelled_permission_prompt_ids.push(id);
                 }
-                s.pending_permission_prompts
-                    .retain(|p| s.pending_permission_callbacks.contains_key(&p.id));
+                let st = &mut *s;
+                let keep = &st.pending_permission_callbacks;
+                st.pending_permission_prompts
+                    .retain(|p| keep.contains_key(&p.id));
                 let drop_ext_ids: Vec<u64> = s
                     .pending_external_entries
                     .iter()
@@ -8496,8 +8510,10 @@ impl BrowserEngineModule {
                     s.pending_external_entries.remove(&id);
                     s.cancelled_external_prompt_ids.push(id);
                 }
-                s.pending_external_prompts
-                    .retain(|p| s.pending_external_entries.contains_key(&p.id));
+                let st = &mut *s;
+                let keep = &st.pending_external_entries;
+                st.pending_external_prompts
+                    .retain(|p| keep.contains_key(&p.id));
                 s.pending_fullscreen_events.retain(|(tid, _)| tid != tab_id);
                 let ptr = s.tabs.remove(tab_id).map(|e| e.browser_ptr);
                 if let Some(p) = ptr {
