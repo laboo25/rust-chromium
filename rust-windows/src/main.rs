@@ -20,6 +20,7 @@ use modules::browser_engine::{
     step_zoom_percent, trace_log, BrowserEngineModule, ChromiumConfig, ViewportLayout,
 };
 use modules::command_bus::{BrowserCommand, CommandBusModule};
+use modules::crash_reporter::{self, CrashReporterModule};
 use modules::download_store::{
     filename_from_url, format_bytes, format_eta, format_speed, now_unix, sanitize_filename,
     unique_download_path, DownloadRecord, DownloadStoreModule,
@@ -1090,88 +1091,6 @@ fn format_relative_time(unix_secs: u64) -> String {
     }
 }
 
-fn install_panic_logger() {
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if let Some(base) = dirs::data_local_dir() {
-            let log_dir = base.join("KestrelBrowser");
-            let _ = std::fs::create_dir_all(&log_dir);
-            let msg = format!("Kestrel Panic ({}): {}\n", APP_VERSION, info);
-            let _ = std::fs::write(log_dir.join("kestrel-panic.log"), msg);
-            trace_log(&format!("RUST_PANIC: {}", info));
-        }
-        default_hook(info);
-    }));
-}
-
-#[cfg(target_os = "windows")]
-static CRASH_LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-#[cfg(target_os = "windows")]
-#[repr(C)]
-struct WinExceptionRecord {
-    exception_code: u32,
-    exception_flags: u32,
-    exception_record: *mut WinExceptionRecord,
-    exception_address: *mut std::ffi::c_void,
-    number_parameters: u32,
-}
-
-#[cfg(target_os = "windows")]
-#[repr(C)]
-struct WinExceptionPointers {
-    exception_record: *mut WinExceptionRecord,
-    context_record: *mut std::ffi::c_void,
-}
-
-#[cfg(target_os = "windows")]
-#[link(name = "kernel32")]
-extern "system" {
-    fn SetUnhandledExceptionFilter(
-        filter: Option<unsafe extern "system" fn(*mut WinExceptionPointers) -> i32>,
-    ) -> *mut std::ffi::c_void;
-}
-
-#[cfg(target_os = "windows")]
-unsafe extern "system" fn kestrel_unhandled_exception_filter(
-    info: *mut WinExceptionPointers,
-) -> i32 {
-    let (code, flags, addr) = if !info.is_null() && !(*info).exception_record.is_null() {
-        let rec = &*(*info).exception_record;
-        (
-            rec.exception_code,
-            rec.exception_flags,
-            rec.exception_address as usize,
-        )
-    } else {
-        (0, 0, 0)
-    };
-    let tid = windows_sys::Win32::System::Threading::GetCurrentThreadId();
-    let pid = std::process::id();
-    if let Some(path) = CRASH_LOG_PATH.get() {
-        let msg = format!(
-            "Kestrel Native Crash v{}\npid={}\ntid={}\nexception_code={:#010x}\nexception_flags={:#010x}\nfault_address={:#018x}\n",
-            APP_VERSION, pid, tid, code, flags, addr
-        );
-        let _ = std::fs::write(path, msg);
-    }
-    0 // EXCEPTION_CONTINUE_SEARCH
-}
-
-#[cfg(target_os = "windows")]
-fn install_native_crash_handler() {
-    if let Some(base) = dirs::data_local_dir() {
-        let log_dir = base.join("KestrelBrowser");
-        let _ = std::fs::create_dir_all(&log_dir);
-        let _ = CRASH_LOG_PATH.set(log_dir.join("kestrel-crash.log"));
-    }
-    unsafe {
-        let _ = SetUnhandledExceptionFilter(Some(kestrel_unhandled_exception_filter));
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn install_native_crash_handler() {}
 
 fn spawn_kestrel_window(flag: Option<&str>) {
     if let Ok(exe) = std::env::current_exe() {
@@ -1210,6 +1129,9 @@ fn is_win32_lbutton_down() -> bool {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Handle Chromium child subprocesses before creating any Slint UI window.
     let cli_args: Vec<String> = std::env::args().collect();
+    if crash_reporter::handle_cli_show_report(&cli_args, APP_VERSION) {
+        return Ok(());
+    }
     let incognito_cli = cli_args.iter().any(|a| a == "--incognito");
     let new_window_cli = cli_args.iter().any(|a| a == "--new-window");
     let is_cef_subprocess = cli_args.iter().any(|a| a.starts_with("--type="));
@@ -1223,10 +1145,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(subprocess_exit);
     }
 
-    install_native_crash_handler();
+    let primary_window = !incognito_cli && !new_window_cli;
+    crash_reporter::install_handlers(APP_VERSION);
+    let previous_crash_report =
+        crash_reporter::collect_previous_crash_report(APP_VERSION, primary_window);
+    crash_reporter::mark_session_started(APP_VERSION, primary_window);
     reset_trace_log();
     trace_log("main_start");
-    install_panic_logger();
+    if let Some(ref report) = previous_crash_report {
+        trace_log(&format!("previous_crash_detected: {}", report.summary));
+    }
 
     tracing_subscriber::fmt()
         .with_env_filter("kestrel_browser=info")
@@ -1292,6 +1220,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?);
     let engine_arc = Arc::new(engine);
 
+    let crash_reporter_arc = Arc::new(CrashReporterModule::new(primary_window));
+    registry.register(ArcModuleBridge(crash_reporter_arc))?;
     registry.register(ArcModuleBridge(command_bus_arc.clone()))?;
     registry.register(ArcModuleBridge(tab_manager_arc.clone()))?;
     registry.register(ArcModuleBridge(extension_host_arc.clone()))?;
@@ -1354,6 +1284,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // to prevent Not Responding hangs and cross-thread initialization crashes).
     trace_log("launch_cef_start");
     let _ = engine_arc.launch_cef();
+    crash_reporter::reinstall_unhandled_filter();
     trace_log(&format!("launch_cef_done ready={}", engine_arc.is_cef_ready()));
 
     trace_log("slint_backend_select_start");
@@ -1370,6 +1301,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     trace_log("app_window_new_done");
     app.set_app_version(SharedString::from(format!("v{}", APP_VERSION)));
     app.set_is_incognito_window(incognito_cli);
+    if let Some(ref report) = previous_crash_report {
+        app.set_has_crash_report(report.is_crash);
+        app.set_crash_report_title(SharedString::from(report.title.as_str()));
+        app.set_crash_report_summary(SharedString::from(report.summary.as_str()));
+        app.set_crash_report_body(SharedString::from(report.body.as_str()));
+        app.set_crash_report_path(SharedString::from(report.path.display().to_string()));
+    }
     app.global::<Theme>()
         .set_dark_mode(initial_settings.dark_mode);
     engine_arc.set_dark_mode(initial_settings.dark_mode);
@@ -4546,6 +4484,63 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let c = ctx.clone();
+        app.on_open_crash_report_panel_requested(move || {
+            let report = crash_reporter::load_latest_or_live_report(APP_VERSION);
+            if let Some(ui) = c.ui() {
+                ui.set_has_crash_report(report.is_crash);
+                ui.set_crash_report_copied(false);
+                ui.set_crash_report_title(SharedString::from(report.title.as_str()));
+                ui.set_crash_report_summary(SharedString::from(report.summary.as_str()));
+                ui.set_crash_report_body(SharedString::from(report.body.as_str()));
+                ui.set_crash_report_path(SharedString::from(report.path.display().to_string()));
+                ui.set_active_panel(SharedString::from("crash-report"));
+                ui.invoke_panel_changed(SharedString::from("crash-report"));
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_copy_crash_report_requested(move || {
+            if let Some(ui) = c.ui() {
+                let text = ui.get_crash_report_body();
+                crash_reporter::copy_report_text(text.as_str());
+                ui.set_crash_report_copied(true);
+                let weak = c.app_weak.clone();
+                slint::Timer::single_shot(Duration::from_millis(1600), move || {
+                    if let Some(u) = weak.upgrade() {
+                        u.set_crash_report_copied(false);
+                    }
+                });
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_open_crash_reports_folder_requested(move || {
+            if let Some(ui) = c.ui() {
+                let path_str = ui.get_crash_report_path();
+                crash_reporter::open_report_location(std::path::Path::new(path_str.as_str()));
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_dismiss_crash_report_requested(move || {
+            if let Some(ui) = c.ui() {
+                ui.set_crash_report_copied(false);
+                if ui.get_active_panel() == "crash-report" {
+                    ui.set_active_panel(SharedString::from(""));
+                    ui.invoke_panel_changed(SharedString::from(""));
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
         app.on_allow_cert_error_requested(move |prompt_id| {
             let pid = prompt_id.as_str().trim().parse::<u64>().unwrap_or(0);
             if let Some(ui) = c.ui() {
@@ -5514,11 +5509,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    if previous_crash_report.is_some() {
+        let weak = app.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(120), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_active_panel(SharedString::from("crash-report"));
+                ui.invoke_panel_changed(SharedString::from("crash-report"));
+            }
+        });
+    }
+
     trace_log("app_run_enter");
     app.run()?;
     trace_log("app_run_exit");
     ctx.persist_session();
     registry.shutdown_all()?;
+    crash_reporter::mark_clean_exit(primary_window);
     trace_log("shutdown_done");
     Ok(())
 }

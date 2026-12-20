@@ -1643,6 +1643,8 @@ unsafe fn sync_browser_nav_history_on_ui(browser: *mut CefBrowser) {
     let mut snapshot: Option<(Vec<String>, usize)> = None;
     if let Some(get_nav_fn) = (*host).get_navigation_entries {
         let visitor = KestrelNavEntryVisitor::new_raw(error_tab_url);
+        // Retain one ref for reading results below; CEF's get_navigation_entries adopts one ref.
+        nev_add_ref(&mut (*visitor).raw.base);
         get_nav_fn(host, &mut (*visitor).raw, 0);
         if let Some(cur_idx) = (*visitor).current_index {
             if !(*visitor).entries.is_empty() && cur_idx < (*visitor).entries.len() {
@@ -4963,11 +4965,11 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
     if this.clear_cookies {
         let cm = get_global_cookie_manager();
         if !cm.is_null() {
-            let cb = KestrelDeleteCookiesCallback::new_raw();
             if let Some(del_fn) = (*cm).delete_cookies {
+                // `delete_cookies` adopts the callback's initial reference via CefCToCpp::Wrap.
+                let cb = KestrelDeleteCookiesCallback::new_raw();
                 del_fn(cm, std::ptr::null(), std::ptr::null(), cb as *mut CefDeleteCookiesCallback);
             }
-            dcc_release(&mut (*cb).raw.base);
             if let Some(flush_fn) = (*cm).flush_store {
                 flush_fn(cm, std::ptr::null_mut());
             }
@@ -6818,8 +6820,8 @@ fn post_hwnd_cutouts_async(
             child_hwnd, child_x, child_y, child_w, child_h, fixed,
         );
         let raw_task = &mut (*task).raw as *mut CefTask;
+        // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
         let _posted = post_cef_ui_task(raw_task);
-        hct_release(&mut (*task).raw.base);
     }
 }
 
@@ -7746,8 +7748,8 @@ impl BrowserEngineModule {
                 clear_cache_and_storage,
             );
             let raw_task = task as *mut CefTask;
+            // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
             let _posted = post_cef_ui_task(raw_task);
-            cdt_release(&mut (*task).raw.base);
         }
     }
 
@@ -7960,8 +7962,8 @@ impl BrowserEngineModule {
             unsafe {
                 let task = KestrelFocusTask::new_retained_raw(ptrs, false);
                 let raw_task = &mut (*task).raw as *mut CefTask;
+                // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
                 let _posted = post_cef_ui_task(raw_task);
-                ft_release(&mut (*task).raw.base);
             }
         }
     }
@@ -8010,8 +8012,8 @@ impl BrowserEngineModule {
             unsafe {
                 let task = KestrelFocusTask::new_retained_raw(vec![retained.into_raw_usize()], true);
                 let raw_task = &mut (*task).raw as *mut CefTask;
+                // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
                 let _posted = post_cef_ui_task(raw_task);
-                ft_release(&mut (*task).raw.base);
             }
         }
     }
@@ -8280,8 +8282,8 @@ impl BrowserEngineModule {
                 clear_selection,
             );
             let raw_task = &mut (*task).raw as *mut CefTask;
+            // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
             let _posted = post_cef_ui_task(raw_task);
-            sft_release(&mut (*task).raw.base);
         }
     }
 
@@ -8303,8 +8305,8 @@ impl BrowserEngineModule {
         unsafe {
             let task = KestrelZoomSyncTask::new_retained_raw(retained.into_raw_usize());
             let raw_task = &mut (*task).raw as *mut CefTask;
+            // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
             let _posted = post_cef_ui_task(raw_task);
-            zst_release(&mut (*task).raw.base);
         }
     }
 

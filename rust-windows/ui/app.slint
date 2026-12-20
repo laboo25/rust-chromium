@@ -64,7 +64,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.62";
+    in-out property <string> app-version: "v0.1.0-alpha.64";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -220,6 +220,12 @@ export component AppWindow inherits Window {
     in-out property <bool> ext-proto-can-remember: false;
     in-out property <bool> ext-proto-remember: false;
     in-out property <int> external-protocols-count: 0;
+    in-out property <bool> has-crash-report: false;
+    in-out property <bool> crash-report-copied: false;
+    in-out property <string> crash-report-title: "";
+    in-out property <string> crash-report-summary: "";
+    in-out property <string> crash-report-body: "";
+    in-out property <string> crash-report-path: "";
     in-out property <string> context-tab-id: "";
     in-out property <string> context-tab-title: "";
     in-out property <bool> context-tab-pinned: false;
@@ -436,6 +442,10 @@ export component AppWindow inherits Window {
     callback reset-site-permissions-requested();
     callback respond-external-protocol-requested(string, bool, bool);
     callback reset-external-protocols-requested();
+    callback open-crash-report-panel-requested();
+    callback copy-crash-report-requested();
+    callback open-crash-reports-folder-requested();
+    callback dismiss-crash-report-requested();
 
     callback start-window-drag();
     callback start-window-resize(string);
@@ -2035,6 +2045,7 @@ export component AppWindow inherits Window {
                    root.active-panel == "js-dialog" ? 420px :
                    root.active-panel == "site-permission" ? 420px :
                    root.active-panel == "external-protocol" ? 430px :
+                   root.active-panel == "crash-report" ? min(560px, root.width - 32px) :
                    root.active-panel == "menu" ? 330px :
                                                    320px;
             height: min(
@@ -2055,7 +2066,7 @@ export component AppWindow inherits Window {
                     ? max(8px, min(root.width - 290px - 8px, root.group-menu-anchor-x - 16px))
                     : (root.active-panel == "tab-manager"
                         ? max(8px, min(root.width - 390px - 8px, root.width - 520px))
-                        : ((root.active-panel == "cert-warning" || root.active-panel == "js-dialog" || root.active-panel == "site-permission" || root.active-panel == "external-protocol")
+                        : ((root.active-panel == "cert-warning" || root.active-panel == "js-dialog" || root.active-panel == "site-permission" || root.active-panel == "external-protocol" || root.active-panel == "crash-report")
                             ? max(8px, (root.width - self.width) / 2)
                             : (root.active-panel == "url-menu"
                                 ? max(8px, min(root.width - 268px - 8px, root.url-menu-anchor-x - 16px))
@@ -4741,6 +4752,14 @@ export component AppWindow inherits Window {
                             }
                             MenuRowButton {
                                 compact: true;
+                                title: root.has-crash-report ? "Crash Report / Error Log (!)" : "Crash Report / Error Log";
+                                danger: root.has-crash-report;
+                                clicked => {
+                                    root.open-crash-report-panel-requested();
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
                                 title: "Settings";
                                 shortcut: "Ctrl+,";
                                 clicked => {
@@ -5165,6 +5184,80 @@ export component AppWindow inherits Window {
                             clicked => {
                                 root.respond-external-protocol-requested(root.ext-proto-prompt-id, true, root.ext-proto-remember);
                             }
+                        }
+                    }
+                }
+
+                // CRASH REPORT & DIAGNOSTIC ERROR LOG VIEWER
+                if root.active-panel == "crash-report" : VerticalLayout {
+                    spacing: Theme.space-md;
+
+                    DrawerHeader {
+                        title: root.crash-report-title != "" ? root.crash-report-title : "Crash Report / Error Log";
+                        close-requested => { root.dismiss-crash-report-requested(); }
+                    }
+
+                    if root.crash-report-summary != "" : StatusBanner {
+                        icon-commands: RemixIcons.error-warning-line;
+                        message: root.crash-report-summary;
+                    }
+
+                    if root.crash-report-path != "" : Text {
+                        text: root.crash-report-path;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        overflow: elide;
+                    }
+
+                    SurfaceCard {
+                        card-radius: Theme.radius-md;
+                        card-bg: Theme.bg-input;
+                        card-border: Theme.border-hairline;
+                        clip: true;
+                        preferred-height: 280px;
+
+                        ScrollView {
+                            x: Theme.border-thin;
+                            y: Theme.border-thin;
+                            width: parent.width - Theme.border-thin * 2;
+                            height: parent.height - Theme.border-thin * 2;
+
+                            VerticalLayout {
+                                padding: Theme.space-md;
+
+                                Text {
+                                    text: root.crash-report-body != ""
+                                        ? root.crash-report-body
+                                        : "No crash report details recorded yet.";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.font-xs;
+                                    font-family: "Consolas";
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-md;
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: root.crash-report-copied ? "Copied!" : "Copy Report";
+                            primary: true;
+                            clicked => { root.copy-crash-report-requested(); }
+                        }
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: "Open Folder";
+                            clicked => { root.open-crash-reports-folder-requested(); }
+                        }
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: "Close";
+                            clicked => { root.dismiss-crash-report-requested(); }
                         }
                     }
                 }

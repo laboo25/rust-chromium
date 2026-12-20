@@ -1296,6 +1296,11 @@ pub fn get_global_cookie_manager() -> *mut CefCookieManager {
     }
 }
 
+/// Transfers ownership of `task`'s single caller reference to CEF's UI thread.
+/// In CEF's C API, `cef_post_task` wraps `task` via `CefTaskCToCpp::Wrap`, which
+/// adopts the caller's reference even when posting returns 0 (e.g. during shutdown).
+/// If `cef_post_task` is unavailable, this function releases `task` directly, so
+/// callers must never call `release()` after `post_cef_ui_task`.
 pub fn post_cef_ui_task(task: *mut CefTask) -> bool {
     if task.is_null() {
         return false;
@@ -1303,6 +1308,11 @@ pub fn post_cef_ui_task(task: *mut CefTask) -> bool {
     if let Some(f) = CEF_POST_TASK_FN.get() {
         unsafe { f(TID_UI, task) != 0 }
     } else {
+        unsafe {
+            if let Some(rel) = (*task).base.release {
+                rel(&mut (*task).base);
+            }
+        }
         false
     }
 }
