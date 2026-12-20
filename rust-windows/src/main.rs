@@ -5521,6 +5521,7 @@ fn sync_ui_from_state(
         })
         .collect();
 
+    ui.set_pinned_tab_count(raw_tabs.iter().filter(|t| t.is_pinned).count() as i32);
     ui.set_tabs(ModelRc::from(Rc::new(VecModel::from(tab_items))));
     ui.set_manager_tabs(ModelRc::from(Rc::new(VecModel::from(manager_tab_items))));
     ui.set_tab_groups(ModelRc::from(Rc::new(VecModel::from(tab_group_items))));

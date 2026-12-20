@@ -26,6 +26,7 @@ import {
     DownloadProgressBar,
     WindowControlButton,
     BrowserTabItem,
+    FloatingTabGhost,
     DrawerHeader,
     PopupCard,
     StatusBanner,
@@ -63,7 +64,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.59";
+    in-out property <string> app-version: "v0.1.0-alpha.60";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -80,6 +81,14 @@ export component AppWindow inherits Window {
     in-out property <[TabGroupData]> tab-groups: [];
     in-out property <[ClosedTabData]> closed-tabs: [];
     in-out property <string> tab-manager-search: "";
+    in-out property <TabItemData> dragging-tab;
+    in-out property <string> dragging-tab-id: "";
+    in-out property <int> dragging-tab-index: -1;
+    in-out property <int> drag-target-index: -1;
+    in-out property <length> drag-slot-width: 154px;
+    in-out property <length> drag-offset-x: 0px;
+    in-out property <length> dragging-origin-x: 0px;
+    in-out property <int> pinned-tab-count: 0;
     in-out property <[OmniboxSuggestionData]> omnibox-suggestions: [];
     in-out property <[OmniboxSuggestionData]> start-search-suggestions: [];
     in-out property <[ExtensionItemData]> extensions: [];
@@ -745,7 +754,7 @@ export component AppWindow inherits Window {
                             Flickable {
                                 horizontal-stretch: 1;
                                 height: 26px;
-                                interactive: true;
+                                interactive: root.dragging-tab-id == "";
                                 content-width: tabs-row.preferred-width;
 
                                 tabs-row := HorizontalLayout {
@@ -753,8 +762,15 @@ export component AppWindow inherits Window {
                                     spacing: 0px;
                                     alignment: start;
 
-                                    for tab in root.tabs : BrowserTabItem {
+                                    for tab[idx] in root.tabs : BrowserTabItem {
                                         tab: tab;
+                                        tab-index: idx;
+                                        total-tab-count: root.tabs.length;
+                                        pinned-tab-count: root.pinned-tab-count;
+                                        dragging-tab-id: root.dragging-tab-id;
+                                        dragging-tab-index: root.dragging-tab-index;
+                                        drag-target-index: root.drag-target-index;
+                                        drag-slot-width: root.drag-slot-width;
                                         select-tab(id) => {
                                             if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
                                                 root.toggle-panel("");
@@ -785,10 +801,44 @@ export component AppWindow inherits Window {
                                         group-context-menu-requested(gid, anchor-x) => {
                                             root.open-tab-group-menu(gid, anchor-x);
                                         }
-                                        drag-move-requested(id, delta) => {
-                                            root.drag-move-tab-requested(id, delta);
+                                        drag-started(t, start-idx, slot-w, slot-abs-x) => {
+                                            if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
+                                                root.toggle-panel("");
+                                            }
+                                            root.dragging-tab = t;
+                                            root.dragging-tab-id = t.id;
+                                            root.dragging-tab-index = start-idx;
+                                            root.drag-target-index = start-idx;
+                                            root.drag-slot-width = max(44px, slot-w);
+                                            root.drag-offset-x = 0px;
+                                            root.dragging-origin-x = slot-abs-x - tabs-row.absolute-position.x;
+                                        }
+                                        drag-updated(target-idx, clamped-dx) => {
+                                            root.drag-target-index = target-idx;
+                                            root.drag-offset-x = clamped-dx;
+                                        }
+                                        drag-ended(id, delta) => {
+                                            root.dragging-tab-id = "";
+                                            root.dragging-tab-index = -1;
+                                            root.drag-target-index = -1;
+                                            root.drag-offset-x = 0px;
+                                            if (delta != 0) {
+                                                root.drag-move-tab-requested(id, delta);
+                                            }
+                                        }
+                                        drag-canceled => {
+                                            root.dragging-tab-id = "";
+                                            root.dragging-tab-index = -1;
+                                            root.drag-target-index = -1;
+                                            root.drag-offset-x = 0px;
                                         }
                                     }
+                                }
+
+                                if root.dragging-tab-id != "" : FloatingTabGhost {
+                                    tab: root.dragging-tab;
+                                    ghost-width: max(44px, root.drag-slot-width - Theme.space-2xs);
+                                    ghost-x: root.dragging-origin-x + root.drag-offset-x;
                                 }
                             }
 

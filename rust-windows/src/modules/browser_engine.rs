@@ -168,6 +168,7 @@ pub struct TabCefUpdate {
 
 struct TabCefEntry {
     browser_ptr: usize,
+    browser_id: Option<i32>,
     child_hwnd: Option<isize>,
     title: Option<String>,
     url: Option<String>,
@@ -235,6 +236,7 @@ pub struct PendingPopupTab {
 
 struct PopupBrowserMeta {
     browser_ptr: usize,
+    browser_id: Option<i32>,
     hwnd: isize,
     title: String,
     origin: String,
@@ -342,7 +344,9 @@ pub enum ExternalUrlAction {
 struct CefRuntimeShared {
     tabs: HashMap<String, TabCefEntry>,
     browser_to_tab: HashMap<usize, String>,
+    browser_id_to_tab: HashMap<i32, String>,
     popup_browsers: HashMap<usize, PopupBrowserMeta>,
+    popup_id_to_ptr: HashMap<i32, usize>,
     incognito_tabs: HashSet<String>,
     is_incognito_window: bool,
     dark_mode: bool,
@@ -411,6 +415,109 @@ static NEXT_EXT_PROTOCOL_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn shared_state() -> &'static Mutex<CefRuntimeShared> {
     CEF_SHARED.get_or_init(|| Mutex::new(CefRuntimeShared::default()))
+}
+
+unsafe fn cef_browser_id(browser: *mut CefBrowser) -> Option<i32> {
+    if browser.is_null() {
+        return None;
+    }
+    (*browser)
+        .get_identifier
+        .map(|f| f(browser))
+        .filter(|&id| id > 0)
+}
+
+fn lookup_tab_id(
+    shared: &CefRuntimeShared,
+    bid: Option<i32>,
+    bptr: usize,
+) -> Option<String> {
+    if let Some(id) = bid {
+        if let Some(tid) = shared.browser_id_to_tab.get(&id) {
+            return Some(tid.clone());
+        }
+    }
+    shared.browser_to_tab.get(&bptr).cloned()
+}
+
+fn lookup_popup_ptr(
+    shared: &CefRuntimeShared,
+    bid: Option<i32>,
+    bptr: usize,
+) -> Option<usize> {
+    if let Some(id) = bid {
+        if let Some(&ptr) = shared.popup_id_to_ptr.get(&id) {
+            if shared.popup_browsers.contains_key(&ptr) {
+                return Some(ptr);
+            }
+        }
+    }
+    if shared.popup_browsers.contains_key(&bptr) {
+        Some(bptr)
+    } else {
+        None
+    }
+}
+
+fn is_popup_browser(shared: &CefRuntimeShared, bid: Option<i32>, bptr: usize) -> bool {
+    lookup_popup_ptr(shared, bid, bptr).is_some()
+}
+
+fn canonical_browser_ptr(shared: &CefRuntimeShared, bid: Option<i32>, bptr: usize) -> usize {
+    if let Some(tid) = lookup_tab_id(shared, bid, bptr) {
+        if let Some(entry) = shared.tabs.get(&tid) {
+            return entry.browser_ptr;
+        }
+    }
+    if let Some(pptr) = lookup_popup_ptr(shared, bid, bptr) {
+        return pptr;
+    }
+    bptr
+}
+
+fn remove_tab_browser_mapping(
+    shared: &mut CefRuntimeShared,
+    bid: Option<i32>,
+    bptr: usize,
+) -> Option<String> {
+    let from_id = bid.and_then(|id| shared.browser_id_to_tab.remove(&id));
+    let from_ptr = shared.browser_to_tab.remove(&bptr);
+    let tab_id = from_id.or(from_ptr)?;
+    let extra = shared
+        .tabs
+        .get(&tab_id)
+        .map(|entry| (entry.browser_ptr, entry.browser_id));
+    if let Some((eptr, eid)) = extra {
+        if eptr != bptr {
+            shared.browser_to_tab.remove(&eptr);
+        }
+        if let Some(id) = eid {
+            if Some(id) != bid {
+                shared.browser_id_to_tab.remove(&id);
+            }
+        }
+    }
+    Some(tab_id)
+}
+
+fn remove_popup_browser_mapping(
+    shared: &mut CefRuntimeShared,
+    bid: Option<i32>,
+    bptr: usize,
+) -> Option<PopupBrowserMeta> {
+    let canonical_ptr = bid
+        .and_then(|id| shared.popup_id_to_ptr.remove(&id))
+        .unwrap_or(bptr);
+    let removed = shared
+        .popup_browsers
+        .remove(&canonical_ptr)
+        .or_else(|| shared.popup_browsers.remove(&bptr));
+    if let Some(ref meta) = removed {
+        if let Some(mid) = meta.browser_id {
+            shared.popup_id_to_ptr.remove(&mid);
+        }
+    }
+    removed
 }
 
 fn extract_origin_label(url: &str) -> String {
@@ -909,19 +1016,17 @@ unsafe extern "system" fn lsh_on_before_popup(
     if wants_popup_window && !window_info.is_null() && !client.is_null() {
         let popup_seq = NEXT_POPUP_SEQ.fetch_add(1, Ordering::Relaxed);
         let popup_tab_id = format!("__popup_{}_{}", popup_id, popup_seq);
+        let opener_id = cef_browser_id(browser);
         let opener_ptr = browser as usize;
         let inc = shared_state()
             .lock()
             .map(|shared| {
                 shared.is_incognito_window
-                    || shared
-                        .browser_to_tab
-                        .get(&opener_ptr)
-                        .map(|tid| shared.incognito_tabs.contains(tid))
+                    || lookup_tab_id(&shared, opener_id, opener_ptr)
+                        .map(|tid| shared.incognito_tabs.contains(&tid))
                         .unwrap_or(false)
-                    || shared
-                        .popup_browsers
-                        .get(&opener_ptr)
+                    || lookup_popup_ptr(&shared, opener_id, opener_ptr)
+                        .and_then(|pptr| shared.popup_browsers.get(&pptr))
                         .map(|p| p.is_incognito)
                         .unwrap_or(false)
             })
@@ -1033,13 +1138,18 @@ unsafe extern "system" fn lsh_on_after_created(
     };
 
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     if is_popup_window {
         if let Ok(mut shared) = shared_state().lock() {
             let is_incog = shared.is_incognito_window || handler_incognito;
+            if let Some(id) = bid {
+                shared.popup_id_to_ptr.insert(id, bptr);
+            }
             shared.popup_browsers.insert(
                 bptr,
                 PopupBrowserMeta {
                     browser_ptr: bptr,
+                    browser_id: bid,
                     hwnd: child_hwnd.unwrap_or(0),
                     title: String::new(),
                     origin: String::new(),
@@ -1054,6 +1164,9 @@ unsafe extern "system" fn lsh_on_after_created(
     let (old_to_release, queued_nav_url, initial_zoom) = if let Ok(mut shared) = shared_state().lock() {
         let old = shared.tabs.remove(&tab_id).map(|o| {
             shared.browser_to_tab.remove(&o.browser_ptr);
+            if let Some(oid) = o.browser_id {
+                shared.browser_id_to_tab.remove(&oid);
+            }
             o.browser_ptr
         });
         let queued = shared.pending_nav_urls.remove(&tab_id);
@@ -1061,10 +1174,14 @@ unsafe extern "system" fn lsh_on_after_created(
         shared.status_messages.remove(&tab_id);
         shared.active_tooltips.remove(&tab_id);
         shared.browser_to_tab.insert(bptr, tab_id.clone());
+        if let Some(id) = bid {
+            shared.browser_id_to_tab.insert(id, tab_id.clone());
+        }
         shared.tabs.insert(
             tab_id,
             TabCefEntry {
                 browser_ptr: bptr,
+                browser_id: bid,
                 child_hwnd,
                 title: None,
                 url: None,
@@ -1172,14 +1289,16 @@ unsafe extern "system" fn lsh_on_before_close(
         return;
     }
     let bptr = browser as usize;
-    trace_log(&format!("on_before_close bptr={:#x}", bptr));
+    let bid = cef_browser_id(browser);
+    trace_log(&format!("on_before_close bptr={:#x} id={:?}", bptr, bid));
     let (removed_ptr, orphaned_cert_cbs, orphaned_js_cbs, orphaned_perm_cbs) =
         if let Ok(mut shared) = shared_state().lock() {
+            let match_ptr = canonical_browser_ptr(&shared, bid, bptr);
             let mut cbs = Vec::new();
             let drop_ids: Vec<u64> = shared
                 .pending_cert_callbacks
                 .iter()
-                .filter(|(_, e)| e.browser_ptr == bptr)
+                .filter(|(_, e)| e.browser_ptr == bptr || e.browser_ptr == match_ptr)
                 .map(|(&id, _)| id)
                 .collect();
             for id in drop_ids {
@@ -1196,7 +1315,7 @@ unsafe extern "system" fn lsh_on_before_close(
             let drop_js_ids: Vec<u64> = shared
                 .pending_js_callbacks
                 .iter()
-                .filter(|(_, e)| e.browser_ptr == bptr)
+                .filter(|(_, e)| e.browser_ptr == bptr || e.browser_ptr == match_ptr)
                 .map(|(&id, _)| id)
                 .collect();
             for id in drop_js_ids {
@@ -1210,13 +1329,15 @@ unsafe extern "system" fn lsh_on_before_close(
             st.pending_js_dialogs
                 .retain(|p| keep.contains_key(&p.id));
             shared.js_dialog_counts_by_browser.remove(&bptr);
+            shared.js_dialog_counts_by_browser.remove(&match_ptr);
             shared.suppressed_js_browsers.remove(&bptr);
+            shared.suppressed_js_browsers.remove(&match_ptr);
 
             let mut perm_cbs = Vec::new();
             let drop_perm_ids: Vec<u64> = shared
                 .pending_permission_callbacks
                 .iter()
-                .filter(|(_, e)| e.browser_ptr == bptr)
+                .filter(|(_, e)| e.browser_ptr == bptr || e.browser_ptr == match_ptr)
                 .map(|(&id, _)| id)
                 .collect();
             for id in drop_perm_ids {
@@ -1233,7 +1354,7 @@ unsafe extern "system" fn lsh_on_before_close(
             let drop_ext_ids: Vec<u64> = shared
                 .pending_external_entries
                 .iter()
-                .filter(|(_, e)| e.browser_ptr == bptr)
+                .filter(|(_, e)| e.browser_ptr == bptr || e.browser_ptr == match_ptr)
                 .map(|(&id, _)| id)
                 .collect();
             for id in drop_ext_ids {
@@ -1244,11 +1365,13 @@ unsafe extern "system" fn lsh_on_before_close(
             let keep = &st.pending_external_entries;
             st.pending_external_prompts
                 .retain(|p| keep.contains_key(&p.id));
-            shared.recent_external_triggers.retain(|&(ptr, _), _| ptr != bptr);
+            shared
+                .recent_external_triggers
+                .retain(|&(ptr, _), _| ptr != bptr && ptr != match_ptr);
 
-            let ptr = if let Some(popup) = shared.popup_browsers.remove(&bptr) {
+            let ptr = if let Some(popup) = remove_popup_browser_mapping(&mut shared, bid, bptr) {
                 Some(popup.browser_ptr)
-            } else if let Some(tab_id) = shared.browser_to_tab.remove(&bptr) {
+            } else if let Some(tab_id) = remove_tab_browser_mapping(&mut shared, bid, bptr) {
                 shared.incognito_tabs.remove(&tab_id);
                 shared.error_tab_urls.remove(&tab_id);
                 shared.status_messages.remove(&tab_id);
@@ -1371,8 +1494,9 @@ unsafe extern "system" fn lh_on_loading_state_change(
         return;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     if let Ok(mut shared) = shared_state().lock() {
-        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
             if let Some(entry) = shared.tabs.get_mut(&tab_id) {
                 let loading = is_loading != 0;
                 entry.is_loading = Some(loading);
@@ -1495,9 +1619,10 @@ unsafe fn sync_browser_nav_history_on_ui(browser: *mut CefBrowser) {
         return;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let (tab_id, error_tab_url) = match shared_state().lock() {
         Ok(s) => {
-            let Some(tid) = s.browser_to_tab.get(&bptr).cloned() else {
+            let Some(tid) = lookup_tab_id(&s, bid, bptr) else {
                 return;
             };
             if tid == "__split_pane__" || tid == "__ext_popup__" {
@@ -1562,9 +1687,10 @@ unsafe fn sync_browser_zoom_on_ui(browser: *mut CefBrowser) {
     };
     let pct = cef_zoom_level_to_percent(level);
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let now = std::time::Instant::now();
     if let Ok(mut shared) = shared_state().lock() {
-        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
             if let Some(entry) = shared.tabs.get_mut(&tab_id) {
                 if entry
                     .zoom_sync_hold_until
@@ -2079,6 +2205,10 @@ unsafe extern "system" fn lh_on_load_start(
     };
 
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
+    let frame_url_low = frame_url.trim().to_ascii_lowercase();
+    let is_real_doc_nav =
+        !frame_url_low.starts_with("data:") && !frame_url_low.starts_with("about:");
     let nav_origin = if frame_url.starts_with("http://") || frame_url.starts_with("https://") {
         canonical_origin_key(&extract_origin_label(&frame_url))
     } else {
@@ -2087,15 +2217,19 @@ unsafe extern "system" fn lh_on_load_start(
     let mut stale_media_cbs: Vec<(PermissionCallbackKind, usize)> = Vec::new();
     let (tab_id, scripts, installed_ids, active_url, active_title) = match shared_state().lock() {
         Ok(mut s) => {
-            let tid = s.browser_to_tab.get(&bptr).cloned().unwrap_or_default();
+            let match_ptr = canonical_browser_ptr(&s, bid, bptr);
+            let tid = lookup_tab_id(&s, bid, bptr).unwrap_or_default();
             if !tid.is_empty() {
-                if !frame_url.starts_with("data:text/html") {
+                if !frame_url_low.starts_with("data:text/html") {
                     s.error_tab_urls.remove(&tid);
                 }
                 s.status_messages.remove(&tid);
                 s.active_tooltips.remove(&tid);
-                if let Some(entry) = s.tabs.get_mut(&tid) {
-                    entry.loading_progress = Some(0.05);
+                if is_real_doc_nav {
+                    if let Some(entry) = s.tabs.get_mut(&tid) {
+                        entry.is_loading = Some(true);
+                        entry.loading_progress = Some(0.05);
+                    }
                 }
             }
             if !nav_origin.is_empty() {
@@ -2103,7 +2237,7 @@ unsafe extern "system" fn lh_on_load_start(
                     .pending_permission_callbacks
                     .iter()
                     .filter(|(_, e)| {
-                        e.browser_ptr == bptr
+                        (e.browser_ptr == bptr || e.browser_ptr == match_ptr)
                             && matches!(e.kind, PermissionCallbackKind::Media { .. })
                             && !e.origin.is_empty()
                             && e.origin != nav_origin
@@ -2180,6 +2314,27 @@ unsafe extern "system" fn lh_on_load_end(
     if !is_main {
         return;
     }
+    let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
+    let (tab_id, scripts, installed_ids, active_url, active_title) = match shared_state().lock() {
+        Ok(mut s) => {
+            let tid = lookup_tab_id(&s, bid, bptr).unwrap_or_default();
+            if !tid.is_empty() {
+                if let Some(entry) = s.tabs.get_mut(&tid) {
+                    entry.is_loading = Some(false);
+                    entry.loading_progress = Some(1.0);
+                }
+            }
+            (
+                tid,
+                s.live_scripts.clone(),
+                s.installed_ext_ids.clone(),
+                s.active_tab_url.clone(),
+                s.active_tab_title.clone(),
+            )
+        }
+        Err(_) => return,
+    };
     sync_browser_zoom_on_ui(browser);
     sync_browser_nav_history_on_ui(browser);
     let frame_url = (*frame)
@@ -2191,18 +2346,6 @@ unsafe extern "system" fn lh_on_load_end(
     }
     let Some(exec_js) = (*frame).execute_java_script else {
         return;
-    };
-
-    let bptr = browser as usize;
-    let (tab_id, scripts, installed_ids, active_url, active_title) = match shared_state().lock() {
-        Ok(s) => (
-            s.browser_to_tab.get(&bptr).cloned().unwrap_or_default(),
-            s.live_scripts.clone(),
-            s.installed_ext_ids.clone(),
-            s.active_tab_url.clone(),
-            s.active_tab_title.clone(),
-        ),
-        Err(_) => return,
     };
 
     if tab_id == "__ext_popup__" || frame_url.starts_with("file:///") {
@@ -2274,12 +2417,14 @@ unsafe extern "system" fn lh_on_load_error(
     }
     let err_str = cef_string_to_rust(error_text);
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let dark_mode = if let Ok(mut shared) = shared_state().lock() {
-        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
             shared.error_tab_urls.insert(tab_id.clone(), url.clone());
             if let Some(entry) = shared.tabs.get_mut(&tab_id) {
                 entry.url = Some(url.clone());
                 entry.is_loading = Some(false);
+                entry.loading_progress = Some(1.0);
                 if entry.title.is_none() {
                     let host = extract_host_from_url(&url);
                     entry.title = Some(if host.is_empty() {
@@ -2814,22 +2959,25 @@ unsafe extern "system" fn dh_on_address_change(
         .map(|f| f(browser) != 0)
         .unwrap_or(false);
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let mut is_popup = false;
     let mut popup_title_update: Option<(isize, String)> = None;
     if let Ok(mut shared) = shared_state().lock() {
-        if let Some(popup) = shared.popup_browsers.get_mut(&bptr) {
-            is_popup = true;
-            let origin = extract_origin_label(&new_url);
-            if !origin.is_empty() {
-                popup.origin = origin;
+        if let Some(pptr) = lookup_popup_ptr(&shared, bid, bptr) {
+            if let Some(popup) = shared.popup_browsers.get_mut(&pptr) {
+                is_popup = true;
+                let origin = extract_origin_label(&new_url);
+                if !origin.is_empty() {
+                    popup.origin = origin;
+                }
+                if popup.hwnd != 0 {
+                    popup_title_update = Some((
+                        popup.hwnd,
+                        format_popup_window_title(&popup.title, &popup.origin),
+                    ));
+                }
             }
-            if popup.hwnd != 0 {
-                popup_title_update = Some((
-                    popup.hwnd,
-                    format_popup_window_title(&popup.title, &popup.origin),
-                ));
-            }
-        } else if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        } else if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
             if !new_url.is_empty() {
                 shared.error_tab_urls.remove(&tab_id);
             }
@@ -2862,17 +3010,20 @@ unsafe extern "system" fn dh_on_title_change(
         return;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let mut popup_title_update: Option<(isize, String)> = None;
     if let Ok(mut shared) = shared_state().lock() {
-        if let Some(popup) = shared.popup_browsers.get_mut(&bptr) {
-            popup.title = new_title;
-            if popup.hwnd != 0 {
-                popup_title_update = Some((
-                    popup.hwnd,
-                    format_popup_window_title(&popup.title, &popup.origin),
-                ));
+        if let Some(pptr) = lookup_popup_ptr(&shared, bid, bptr) {
+            if let Some(popup) = shared.popup_browsers.get_mut(&pptr) {
+                popup.title = new_title;
+                if popup.hwnd != 0 {
+                    popup_title_update = Some((
+                        popup.hwnd,
+                        format_popup_window_title(&popup.title, &popup.origin),
+                    ));
+                }
             }
-        } else if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        } else if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
             if let Some(entry) = shared.tabs.get_mut(&tab_id) {
                 entry.title = Some(new_title);
             }
@@ -2911,8 +3062,9 @@ unsafe extern "system" fn dh_on_favicon_urlchange(
         return;
     };
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     if let Ok(mut shared) = shared_state().lock() {
-        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
             if let Some(entry) = shared.tabs.get_mut(&tab_id) {
                 entry.favicon_url = Some(fav_url);
             }
@@ -2929,16 +3081,19 @@ unsafe extern "system" fn dh_on_fullscreen_mode_change(
         return;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let enter = fullscreen != 0;
     let mut popup_fs_target: Option<(isize, Option<(i32, i32, i32, i32, i32)>)> = None;
     let mut popup_to_update = false;
     if let Ok(mut shared) = shared_state().lock() {
-        if let Some(popup) = shared.popup_browsers.get_mut(&bptr) {
-            if popup.hwnd != 0 {
-                popup_fs_target = Some((popup.hwnd, popup.saved_fs));
-                popup_to_update = true;
+        if let Some(pptr) = lookup_popup_ptr(&shared, bid, bptr) {
+            if let Some(popup) = shared.popup_browsers.get_mut(&pptr) {
+                if popup.hwnd != 0 {
+                    popup_fs_target = Some((popup.hwnd, popup.saved_fs));
+                    popup_to_update = true;
+                }
             }
-        } else if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        } else if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
             if tab_id != "__ext_popup__" {
                 shared.pending_fullscreen_events.push_back((tab_id, enter));
             }
@@ -2948,8 +3103,10 @@ unsafe extern "system" fn dh_on_fullscreen_mode_change(
         if let Some((hwnd, mut saved)) = popup_fs_target {
             set_popup_win32_fullscreen(hwnd, enter, &mut saved);
             if let Ok(mut shared) = shared_state().lock() {
-                if let Some(popup) = shared.popup_browsers.get_mut(&bptr) {
-                    popup.saved_fs = saved;
+                if let Some(pptr) = lookup_popup_ptr(&shared, bid, bptr) {
+                    if let Some(popup) = shared.popup_browsers.get_mut(&pptr) {
+                        popup.saved_fs = saved;
+                    }
                 }
             }
         }
@@ -3001,12 +3158,13 @@ unsafe extern "system" fn dh_on_tooltip(
         return 0;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let tip = normalize_tooltip_text(&cef_string_to_rust(text as *const CefStringUtf16));
     if let Ok(mut shared) = shared_state().lock() {
-        if shared.popup_browsers.contains_key(&bptr) {
+        if is_popup_browser(&shared, bid, bptr) {
             return 0;
         }
-        let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() else {
+        let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) else {
             return 0;
         };
         if tab_id == "__ext_popup__" {
@@ -3033,12 +3191,13 @@ unsafe extern "system" fn dh_on_status_message(
         return;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let msg = cef_string_to_rust(value).trim().to_string();
     if let Ok(mut shared) = shared_state().lock() {
-        if shared.popup_browsers.contains_key(&bptr) {
+        if is_popup_browser(&shared, bid, bptr) {
             return;
         }
-        let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() else {
+        let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) else {
             return;
         };
         if tab_id == "__ext_popup__" {
@@ -3061,12 +3220,13 @@ unsafe extern "system" fn dh_on_loading_progress_change(
         return;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let clamped = progress.clamp(0.0, 1.0) as f32;
     if let Ok(mut shared) = shared_state().lock() {
-        if shared.popup_browsers.contains_key(&bptr) {
+        if is_popup_browser(&shared, bid, bptr) {
             return;
         }
-        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
             if let Some(entry) = shared.tabs.get_mut(&tab_id) {
                 entry.loading_progress = Some(clamped);
             }
@@ -3150,9 +3310,10 @@ unsafe extern "system" fn cmh_on_before_context_menu(
 ) {
     if !browser.is_null() {
         let bptr = browser as usize;
+        let bid = cef_browser_id(browser);
         let use_native_menu = shared_state()
             .lock()
-            .map(|s| s.popup_browsers.contains_key(&bptr) || !s.browser_to_tab.contains_key(&bptr))
+            .map(|s| is_popup_browser(&s, bid, bptr) || lookup_tab_id(&s, bid, bptr).is_none())
             .unwrap_or(false);
         if use_native_menu {
             return;
@@ -3175,9 +3336,10 @@ unsafe extern "system" fn cmh_run_context_menu(
 ) -> c_int {
     if !browser.is_null() {
         let bptr = browser as usize;
+        let bid = cef_browser_id(browser);
         let use_native_menu = shared_state()
             .lock()
-            .map(|s| s.popup_browsers.contains_key(&bptr) || !s.browser_to_tab.contains_key(&bptr))
+            .map(|s| is_popup_browser(&s, bid, bptr) || lookup_tab_id(&s, bid, bptr).is_none())
             .unwrap_or(false);
         if use_native_menu {
             return 0;
@@ -3226,8 +3388,9 @@ unsafe extern "system" fn cmh_run_context_menu(
     let is_image = has_img || media_type == 1;
 
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     if let Ok(mut shared) = shared_state().lock() {
-        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
             shared.last_context_menu = Some((tab_id.clone(), x, y));
             shared.pending_context_menus.push(PageContextMenuEvent {
                 tab_id,
@@ -3319,8 +3482,9 @@ unsafe extern "system" fn fh_on_find_result(
         return;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     if let Ok(mut shared) = shared_state().lock() {
-        if let Some(tab_id) = shared.browser_to_tab.get(&bptr).cloned() {
+        if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
             shared
                 .find_results
                 .insert(tab_id, (count.max(0), active_match_ordinal.max(0)));
@@ -3475,6 +3639,7 @@ unsafe extern "system" fn dlh_on_before_download(
     }
 
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let (dl_dir, ask_where, is_incognito) = match shared_state().lock() {
         Ok(s) => {
             let dir = if s.download_dir.as_os_str().is_empty() {
@@ -3484,13 +3649,11 @@ unsafe extern "system" fn dlh_on_before_download(
             } else {
                 s.download_dir.clone()
             };
-            let tab_incog = s
-                .browser_to_tab
-                .get(&bptr)
-                .map(|tid| s.incognito_tabs.contains(tid))
+            let tab_incog = lookup_tab_id(&s, bid, bptr)
+                .map(|tid| s.incognito_tabs.contains(&tid))
                 .unwrap_or(false)
-                || s.popup_browsers
-                    .get(&bptr)
+                || lookup_popup_ptr(&s, bid, bptr)
+                    .and_then(|pptr| s.popup_browsers.get(&pptr))
                     .map(|p| p.is_incognito)
                     .unwrap_or(false);
             (dir, s.ask_where_to_save, s.is_incognito_window || tab_incog)
@@ -3645,18 +3808,16 @@ unsafe extern "system" fn dlh_on_download_updated(
     }
 
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let is_finished = is_complete || is_canceled || is_interrupted;
     let mut old_cb_to_release: Option<usize> = None;
 
     if let Ok(mut shared) = shared_state().lock() {
-        let tab_incog = shared
-            .browser_to_tab
-            .get(&bptr)
-            .map(|tid| shared.incognito_tabs.contains(tid))
+        let tab_incog = lookup_tab_id(&shared, bid, bptr)
+            .map(|tid| shared.incognito_tabs.contains(&tid))
             .unwrap_or(false)
-            || shared
-                .popup_browsers
-                .get(&bptr)
+            || lookup_popup_ptr(&shared, bid, bptr)
+                .and_then(|pptr| shared.popup_browsers.get(&pptr))
                 .map(|p| p.is_incognito)
                 .unwrap_or(false);
         let is_incognito = shared.is_incognito_window || tab_incog;
@@ -3790,9 +3951,10 @@ unsafe extern "system" fn kh_on_pre_key_event(
 
     if !browser.is_null() {
         let bptr = browser as usize;
+        let bid = cef_browser_id(browser);
         let is_popup_window = shared_state()
             .lock()
-            .map(|s| s.popup_browsers.contains_key(&bptr))
+            .map(|s| is_popup_browser(&s, bid, bptr))
             .unwrap_or(false);
         if is_popup_window {
             let handled = if ctrl && !shift && !alt {
@@ -4059,9 +4221,10 @@ unsafe extern "system" fn fch_on_take_focus(
         return;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     if let Ok(mut shared) = shared_state().lock() {
-        if shared.popup_browsers.contains_key(&bptr)
-            || shared.browser_to_tab.get(&bptr).map(|s| s.as_str()) == Some("__ext_popup__")
+        if is_popup_browser(&shared, bid, bptr)
+            || lookup_tab_id(&shared, bid, bptr).as_deref() == Some("__ext_popup__")
         {
             return;
         }
@@ -4078,9 +4241,10 @@ unsafe extern "system" fn fch_on_set_focus(
         return 0;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     if let Ok(shared) = shared_state().lock() {
-        if shared.popup_browsers.contains_key(&bptr)
-            || shared.browser_to_tab.get(&bptr).map(|s| s.as_str()) == Some("__ext_popup__")
+        if is_popup_browser(&shared, bid, bptr)
+            || lookup_tab_id(&shared, bid, bptr).as_deref() == Some("__ext_popup__")
         {
             return 0;
         }
@@ -4110,9 +4274,10 @@ unsafe extern "system" fn fch_on_got_focus(
         return;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     if let Ok(mut shared) = shared_state().lock() {
-        if shared.popup_browsers.contains_key(&bptr)
-            || shared.browser_to_tab.get(&bptr).map(|s| s.as_str()) == Some("__ext_popup__")
+        if is_popup_browser(&shared, bid, bptr)
+            || lookup_tab_id(&shared, bid, bptr).as_deref() == Some("__ext_popup__")
         {
             return;
         }
@@ -5131,7 +5296,9 @@ unsafe fn handle_external_protocol_attempt(
         shared
             .recent_external_triggers
             .retain(|_, ts| now.duration_since(*ts) < std::time::Duration::from_secs(3));
-        let dedup_key = (bptr, clean_url.to_string());
+        let bid = cef_browser_id(browser);
+        let match_ptr = canonical_browser_ptr(&shared, bid, bptr);
+        let dedup_key = (match_ptr, clean_url.to_string());
         if let Some(prev) = shared.recent_external_triggers.get(&dedup_key) {
             if now.duration_since(*prev) < std::time::Duration::from_millis(1200) {
                 return;
@@ -5139,16 +5306,11 @@ unsafe fn handle_external_protocol_attempt(
         }
         shared.recent_external_triggers.insert(dedup_key, now);
 
-        let tab_id = shared
-            .browser_to_tab
-            .get(&bptr)
-            .cloned()
-            .unwrap_or_else(|| "popup".to_string());
+        let tab_id = lookup_tab_id(&shared, bid, bptr).unwrap_or_else(|| "popup".to_string());
         let is_incognito = shared.is_incognito_window
             || shared.incognito_tabs.contains(&tab_id)
-            || shared
-                .popup_browsers
-                .get(&bptr)
+            || lookup_popup_ptr(&shared, bid, bptr)
+                .and_then(|pptr| shared.popup_browsers.get(&pptr))
                 .map(|p| p.is_incognito)
                 .unwrap_or(false);
 
@@ -5294,11 +5456,8 @@ unsafe extern "system" fn rh_on_certificate_error(
         if !is_loading_now && !main_host.is_empty() && main_host != host {
             return 0;
         }
-        let tab_id = shared
-            .browser_to_tab
-            .get(&bptr)
-            .cloned()
-            .unwrap_or_else(|| "popup".to_string());
+        let bid = cef_browser_id(browser);
+        let tab_id = lookup_tab_id(&shared, bid, bptr).unwrap_or_else(|| "popup".to_string());
         let already_prompting_host = shared
             .pending_cert_callbacks
             .values()
@@ -5450,20 +5609,23 @@ unsafe extern "system" fn jsd_on_jsdialog(
     };
 
     if let Ok(mut shared) = shared_state().lock() {
-        if shared.suppressed_js_browsers.contains(&bptr) {
+        let bid = cef_browser_id(browser);
+        let match_ptr = canonical_browser_ptr(&shared, bid, bptr);
+        if shared.suppressed_js_browsers.contains(&bptr)
+            || shared.suppressed_js_browsers.contains(&match_ptr)
+        {
             if !suppress_message.is_null() {
                 *suppress_message = 1;
             }
             return 0;
         }
-        let count_entry = shared.js_dialog_counts_by_browser.entry(bptr).or_insert(0);
+        let count_entry = shared
+            .js_dialog_counts_by_browser
+            .entry(match_ptr)
+            .or_insert(0);
         *count_entry = count_entry.saturating_add(1);
         let can_suppress = *count_entry >= 2;
-        let tab_id = shared
-            .browser_to_tab
-            .get(&bptr)
-            .cloned()
-            .unwrap_or_else(|| "popup".to_string());
+        let tab_id = lookup_tab_id(&shared, bid, bptr).unwrap_or_else(|| "popup".to_string());
         if let Some(add_ref) = (*callback).base.add_ref {
             add_ref(&mut (*callback).base);
         }
@@ -5523,11 +5685,8 @@ unsafe extern "system" fn jsd_on_before_unload_dialog(
         "Leave site?".to_string()
     };
     if let Ok(mut shared) = shared_state().lock() {
-        let tab_id = shared
-            .browser_to_tab
-            .get(&bptr)
-            .cloned()
-            .unwrap_or_else(|| "popup".to_string());
+        let bid = cef_browser_id(browser);
+        let tab_id = lookup_tab_id(&shared, bid, bptr).unwrap_or_else(|| "popup".to_string());
         if let Some(add_ref) = (*callback).base.add_ref {
             add_ref(&mut (*callback).base);
         }
@@ -5563,13 +5722,17 @@ unsafe extern "system" fn jsd_on_reset_dialog_state(
         return;
     }
     let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
     let orphaned_cbs: Vec<usize> = if let Ok(mut shared) = shared_state().lock() {
+        let match_ptr = canonical_browser_ptr(&shared, bid, bptr);
         shared.js_dialog_counts_by_browser.remove(&bptr);
+        shared.js_dialog_counts_by_browser.remove(&match_ptr);
         shared.suppressed_js_browsers.remove(&bptr);
+        shared.suppressed_js_browsers.remove(&match_ptr);
         let drop_ids: Vec<u64> = shared
             .pending_js_callbacks
             .iter()
-            .filter(|(_, e)| e.browser_ptr == bptr)
+            .filter(|(_, e)| e.browser_ptr == bptr || e.browser_ptr == match_ptr)
             .map(|(&id, _)| id)
             .collect();
         let mut cbs = Vec::with_capacity(drop_ids.len());
@@ -5929,16 +6092,12 @@ unsafe extern "system" fn ph_on_request_media_access_permission(
         describe_media_permissions(requested_permissions);
 
     let immediate_decision = if let Ok(mut shared) = shared_state().lock() {
-        let tab_id = shared
-            .browser_to_tab
-            .get(&bptr)
-            .cloned()
-            .unwrap_or_else(|| "popup".to_string());
+        let bid = cef_browser_id(browser);
+        let tab_id = lookup_tab_id(&shared, bid, bptr).unwrap_or_else(|| "popup".to_string());
         let is_incognito = shared.is_incognito_window
             || shared.incognito_tabs.contains(&tab_id)
-            || shared
-                .popup_browsers
-                .get(&bptr)
+            || lookup_popup_ptr(&shared, bid, bptr)
+                .and_then(|pptr| shared.popup_browsers.get(&pptr))
                 .map(|p| p.is_incognito)
                 .unwrap_or(false);
 
@@ -6020,16 +6179,12 @@ unsafe extern "system" fn ph_on_show_permission_prompt(
         describe_prompt_permissions(requested_permissions);
 
     let immediate_decision = if let Ok(mut shared) = shared_state().lock() {
-        let tab_id = shared
-            .browser_to_tab
-            .get(&bptr)
-            .cloned()
-            .unwrap_or_else(|| "popup".to_string());
+        let bid = cef_browser_id(browser);
+        let tab_id = lookup_tab_id(&shared, bid, bptr).unwrap_or_else(|| "popup".to_string());
         let is_incognito = shared.is_incognito_window
             || shared.incognito_tabs.contains(&tab_id)
-            || shared
-                .popup_browsers
-                .get(&bptr)
+            || lookup_popup_ptr(&shared, bid, bptr)
+                .and_then(|pptr| shared.popup_browsers.get(&pptr))
                 .map(|p| p.is_incognito)
                 .unwrap_or(false);
 
@@ -8973,10 +9128,15 @@ impl BrowserEngineModule {
                 st.pending_external_prompts
                     .retain(|p| keep.contains_key(&p.id));
                 s.pending_fullscreen_events.retain(|(tid, _)| tid != tab_id);
-                let ptr = s.tabs.remove(tab_id).map(|e| e.browser_ptr);
-                if let Some(p) = ptr {
-                    s.js_dialog_counts_by_browser.remove(&p);
-                    s.suppressed_js_browsers.remove(&p);
+                let removed = s.tabs.remove(tab_id);
+                let ptr = removed.as_ref().map(|e| e.browser_ptr);
+                if let Some(entry) = removed {
+                    s.browser_to_tab.remove(&entry.browser_ptr);
+                    if let Some(id) = entry.browser_id {
+                        s.browser_id_to_tab.remove(&id);
+                    }
+                    s.js_dialog_counts_by_browser.remove(&entry.browser_ptr);
+                    s.suppressed_js_browsers.remove(&entry.browser_ptr);
                 }
                 (ptr, cbs, js_cbs, perm_cbs)
             })
@@ -9246,6 +9406,7 @@ impl BrowserModule for BrowserEngineModule {
         let popup_ptrs: Vec<usize> = shared_state()
             .lock()
             .map(|mut s| {
+                s.popup_id_to_ptr.clear();
                 s.popup_browsers
                     .drain()
                     .map(|(_, m)| m.browser_ptr)

@@ -5,19 +5,51 @@ import { SvgIconButton, ToggleSwitch } from "./inputs.slint";
 
 export component BrowserTabItem inherits HorizontalLayout {
     in property <TabItemData> tab;
+    in property <int> tab-index: 0;
+    in property <int> total-tab-count: 1;
+    in property <int> pinned-tab-count: 0;
+    in property <string> dragging-tab-id: "";
+    in property <int> dragging-tab-index: -1;
+    in property <int> drag-target-index: -1;
+    in property <length> drag-slot-width: 154px;
+
     callback select-tab(string);
     callback close-tab(string);
     callback middle-clicked(string);
     callback context-menu-requested(string, length);
     callback toggle-group-collapsed(string);
     callback group-context-menu-requested(string, length);
-    callback drag-move-requested(string, int);
+    callback drag-started(TabItemData, int, length, length);
+    callback drag-updated(int, length);
+    callback drag-ended(string, int);
+    callback drag-canceled();
 
     private property <bool> in-group: tab.group_id != "";
     private property <bool> show-island-chip: root.in-group && tab.is_group_start;
     private property <bool> show-tab-body: !root.in-group || !tab.group_collapsed || tab.active;
     private property <color> island-color: Theme.island-accent(tab.group_color);
     private property <color> island-bg: Theme.island-tint(tab.group_color);
+
+    private property <bool> is-any-dragging: root.dragging-tab-id != "";
+    private property <bool> is-this-dragging: root.is-any-dragging && root.dragging-tab-id == tab.id;
+    private property <length> slide-offset-x:
+        (!root.is-any-dragging || root.is-this-dragging) ? 0px :
+        ((root.dragging-tab-index < root.drag-target-index
+            && root.tab-index > root.dragging-tab-index
+            && root.tab-index <= root.drag-target-index) ? -root.drag-slot-width :
+        ((root.dragging-tab-index > root.drag-target-index
+            && root.tab-index >= root.drag-target-index
+            && root.tab-index < root.dragging-tab-index) ? root.drag-slot-width : 0px));
+    private property <bool> show-drop-left:
+        root.is-any-dragging
+        && !root.is-this-dragging
+        && root.dragging-tab-index > root.drag-target-index
+        && root.tab-index == root.drag-target-index;
+    private property <bool> show-drop-right:
+        root.is-any-dragging
+        && !root.is-this-dragging
+        && root.dragging-tab-index < root.drag-target-index
+        && root.tab-index == root.drag-target-index;
 
     spacing: (root.show-island-chip && root.show-tab-body) ? Theme.space-2xs : 0px;
     height: Theme.tab-height;
@@ -79,28 +111,23 @@ export component BrowserTabItem inherits HorizontalLayout {
         }
     }
 
-    if root.show-tab-body : Rectangle {
+    if root.show-tab-body : tab-slot := Rectangle {
         private property <bool> drag-armed: false;
         private property <bool> is-dragging: false;
-        private property <length> drag-start-x: 0px;
+        private property <length> drag-start-abs-x: 0px;
+        private property <length> active-slot-step: 154px;
+        private property <int> min-slot-idx: tab.pinned ? 0 : root.pinned-tab-count;
+        private property <int> max-slot-idx: tab.pinned
+            ? max(0, root.pinned-tab-count - 1)
+            : max(root.pinned-tab-count, root.total-tab-count - 1);
 
         min-width: tab.pinned ? 44px : 114px;
         preferred-width: tab.pinned ? 46px : 154px;
         max-width: tab.pinned ? 50px : 196px;
         height: Theme.tab-height;
-        border-radius: Theme.radius-tab;
-        background: tab.active
-            ? (tab.incognito ? Theme.incognito-subtle : Theme.bg-surface)
-            : (touch.has-hover ? Theme.bg-surface-hover : (root.in-group ? root.island-bg : (tab.incognito ? Theme.incognito-subtle : transparent)));
-        border-width: is-dragging ? Theme.border-focus : (tab.active || root.in-group || tab.incognito ? Theme.border-thin : 0px);
-        border-color: is-dragging
-            ? Theme.accent-primary
-            : (tab.incognito ? Theme.incognito-accent : (root.in-group ? root.island-color : (tab.active ? Theme.border-hairline : transparent)));
-        drop-shadow-blur: tab.active ? 5px : 0px;
-        drop-shadow-offset-y: tab.active ? 1px : 0px;
-        drop-shadow-color: tab.active ? Theme.shadow-tab : transparent;
-        animate background { duration: Theme.anim-fast; }
+        background: transparent;
 
+        // Stationary pointer capture layer so sliding visuals never jitter mouse-x.
         touch := TouchArea {
             width: 100%;
             height: 100%;
@@ -110,224 +137,429 @@ export component BrowserTabItem inherits HorizontalLayout {
                     if (ev.button == PointerEventButton.left) {
                         drag-armed = true;
                         is-dragging = false;
-                        drag-start-x = self.mouse-x;
+                        drag-start-abs-x = self.absolute-position.x + self.mouse-x;
+                        active-slot-step = max(44px, tab-slot.width + Theme.space-2xs);
                     } else if (ev.button == PointerEventButton.middle) {
                         root.middle-clicked(tab.id);
                     } else if (ev.button == PointerEventButton.right) {
                         root.context-menu-requested(tab.id, self.absolute-position.x + self.mouse-x);
                     }
                 } else if (ev.kind == PointerEventKind.move) {
-                    if (drag-armed && abs(self.mouse-x - drag-start-x) > 12px) {
-                        is-dragging = true;
+                    if (drag-armed) {
+                        let dx = (self.absolute-position.x + self.mouse-x) - drag-start-abs-x;
+                        if (!is-dragging && abs(dx) > 8px) {
+                            is-dragging = true;
+                            active-slot-step = max(44px, tab-slot.width + Theme.space-2xs);
+                            root.drag-started(tab, root.tab-index, active-slot-step, tab-slot.absolute-position.x);
+                        }
+                        if (is-dragging) {
+                            let raw-delta = round(dx / active-slot-step);
+                            let raw-target = root.tab-index + raw-delta;
+                            let target = max(min-slot-idx, min(max-slot-idx, raw-target));
+                            let min-dx = (min-slot-idx - root.tab-index) * active-slot-step - 8px;
+                            let max-dx = (max-slot-idx - root.tab-index) * active-slot-step + 8px;
+                            let clamped-dx = max(min-dx, min(max-dx, dx));
+                            root.drag-updated(target, clamped-dx);
+                        }
                     }
                 } else if (ev.kind == PointerEventKind.up) {
                     if (ev.button == PointerEventButton.left && drag-armed) {
                         let was-dragging = is-dragging;
-                        let dx = self.mouse-x - drag-start-x;
-                        let tab-id = tab.id;
+                        let tid = tab.id;
+                        let final-delta = root.drag-target-index - root.dragging-tab-index;
                         drag-armed = false;
                         is-dragging = false;
                         if (was-dragging) {
-                            if (abs(dx) >= 48px) {
-                                let raw-slots = round(dx / 120px);
-                                let slots = dx > 0px ? max(1, raw-slots) : min(-1, raw-slots);
-                                root.drag-move-requested(tab-id, slots);
-                            }
+                            root.drag-ended(tid, final-delta);
                         } else {
-                            root.select-tab(tab-id);
+                            root.drag-canceled();
+                            root.select-tab(tid);
                         }
                     }
                 } else if (ev.kind == PointerEventKind.cancel) {
-                    drag-armed = false;
-                    is-dragging = false;
-                }
-            }
-        }
-
-        if root.in-group : Rectangle {
-            x: 10px;
-            y: parent.height - 2.5px;
-            width: parent.width - 20px;
-            height: 2px;
-            border-radius: 1px;
-            background: root.island-color;
-        }
-
-        if tab.pinned : HorizontalLayout {
-            padding-left: 7px;
-            padding-right: 7px;
-            spacing: Theme.space-xs;
-            alignment: center;
-
-            VerticalLayout {
-                alignment: center;
-                Path {
-                    width: 9px;
-                    height: 9px;
-                    viewbox-x: 0;
-                    viewbox-y: 0;
-                    viewbox-width: 24;
-                    viewbox-height: 24;
-                    commands: RemixIcons.pushpin-2-fill;
-                    fill: tab.active ? Theme.accent-primary : Theme.text-secondary;
-                    stroke: transparent;
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: Theme.icon-sm;
-                    height: Theme.icon-sm;
-                    background: transparent;
-
-                    if tab.has_favicon : Image {
-                        width: Theme.icon-sm;
-                        height: Theme.icon-sm;
-                        source: tab.favicon;
-                        image-fit: contain;
-                    }
-
-                    if !tab.has_favicon : Path {
-                        width: 13px;
-                        height: 13px;
-                        x: 0.5px;
-                        y: 0.5px;
-                        viewbox-x: 0;
-                        viewbox-y: 0;
-                        viewbox-width: 24;
-                        viewbox-height: 24;
-                        commands: tab.incognito ? RemixIcons.spy-line : RemixIcons.global-line;
-                        fill: tab.incognito ? Theme.incognito-accent : Theme.text-muted;
-                        stroke: transparent;
-                    }
-
-                    if tab.is_loading : Rectangle {
-                        width: 5px;
-                        height: 5px;
-                        x: 9px;
-                        y: 9px;
-                        border-radius: 2.5px;
-                        background: Theme.accent-primary;
+                    if (drag-armed || is-dragging) {
+                        drag-armed = false;
+                        is-dragging = false;
+                        root.drag-canceled();
                     }
                 }
             }
         }
 
-        if !tab.pinned : HorizontalLayout {
-            padding-left: 9px;
-            padding-right: Theme.space-sm;
-            spacing: Theme.space-sm;
+        // Subtle drop slot indicator on the exact edge where the dragged tab will land.
+        if root.show-drop-left : Rectangle {
+            x: -2px;
+            y: 3px;
+            width: 2.5px;
+            height: parent.height - 6px;
+            border-radius: 1.25px;
+            background: Theme.accent-primary;
+        }
 
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: Theme.icon-sm;
-                    height: Theme.icon-sm;
-                    background: transparent;
+        if root.show-drop-right : Rectangle {
+            x: parent.width - 0.5px;
+            y: 3px;
+            width: 2.5px;
+            height: parent.height - 6px;
+            border-radius: 1.25px;
+            background: Theme.accent-primary;
+        }
 
-                    if tab.has_favicon : Image {
-                        width: Theme.icon-sm;
-                        height: Theme.icon-sm;
-                        source: tab.favicon;
-                        image-fit: contain;
-                    }
+        // Subtle placeholder outline left behind in the origin slot while floating ghost moves.
+        if root.is-this-dragging : Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: Theme.radius-tab;
+            background: root.in-group ? root.island-bg : Theme.bg-hover-subtle;
+            border-width: Theme.border-thin;
+            border-color: Theme.accent-primary;
+            opacity: 0.45;
+        }
 
-                    if !tab.has_favicon : Path {
-                        width: 13.5px;
-                        height: 13.5px;
-                        x: 0.25px;
-                        y: 0.25px;
-                        viewbox-x: 0;
-                        viewbox-y: 0;
-                        viewbox-width: 24;
-                        viewbox-height: 24;
-                        commands: tab.incognito ? RemixIcons.spy-line : RemixIcons.global-line;
-                        fill: tab.incognito ? Theme.incognito-accent : Theme.text-muted;
-                        stroke: transparent;
-                    }
+        // Animated visual tab card (slides smoothly out of the way of dragged tab).
+        Rectangle {
+            x: root.slide-offset-x;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            opacity: root.is-this-dragging ? 0.0 : 1.0;
+            border-radius: Theme.radius-tab;
+            background: tab.active
+                ? (tab.incognito ? Theme.incognito-subtle : Theme.bg-surface)
+                : ((!root.is-any-dragging && touch.has-hover) ? Theme.bg-surface-hover : (root.in-group ? root.island-bg : (tab.incognito ? Theme.incognito-subtle : transparent)));
+            border-width: (tab.active || root.in-group || tab.incognito) ? Theme.border-thin : 0px;
+            border-color: tab.incognito
+                ? Theme.incognito-accent
+                : (root.in-group ? root.island-color : (tab.active ? Theme.border-hairline : transparent));
+            drop-shadow-blur: tab.active && !root.is-this-dragging ? 5px : 0px;
+            drop-shadow-offset-y: tab.active && !root.is-this-dragging ? 1px : 0px;
+            drop-shadow-color: tab.active && !root.is-this-dragging ? Theme.shadow-tab : transparent;
 
-                    if tab.is_loading : Rectangle {
-                        width: 5px;
-                        height: 5px;
-                        x: 9.5px;
-                        y: 9.5px;
-                        border-radius: 2.5px;
-                        background: Theme.accent-primary;
-                    }
-                }
+            animate x {
+                duration: root.is-any-dragging ? Theme.anim-tab-slide : 0ms;
+                easing: ease-out;
+            }
+            animate background { duration: Theme.anim-fast; }
+
+            if root.in-group : Rectangle {
+                x: 10px;
+                y: parent.height - 2.5px;
+                width: parent.width - 20px;
+                height: 2px;
+                border-radius: 1px;
+                background: root.island-color;
             }
 
-            if tab.incognito && tab.has_favicon : VerticalLayout {
+            if tab.pinned : HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                spacing: Theme.space-xs;
                 alignment: center;
-                Path {
-                    width: Theme.icon-xs;
-                    height: Theme.icon-xs;
-                    viewbox-x: 0;
-                    viewbox-y: 0;
-                    viewbox-width: 24;
-                    viewbox-height: 24;
-                    commands: RemixIcons.spy-fill;
-                    fill: Theme.incognito-accent;
-                    stroke: transparent;
-                }
-            }
 
-            Text {
-                horizontal-stretch: 1;
-                text: tab.title;
-                color: tab.incognito ? Theme.incognito-text : (tab.active ? Theme.text-primary : Theme.text-secondary);
-                font-size: Theme.font-ui-sm;
-                font-weight: tab.active ? Theme.weight-semibold : Theme.weight-medium;
-                horizontal-alignment: left;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-
-            if tab.muted : VerticalLayout {
-                alignment: center;
-                Path {
-                    width: 11px;
-                    height: 11px;
-                    viewbox-x: 0;
-                    viewbox-y: 0;
-                    viewbox-width: 24;
-                    viewbox-height: 24;
-                    commands: RemixIcons.volume-mute-line;
-                    fill: Theme.text-muted;
-                    stroke: transparent;
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: Theme.icon-md;
-                    height: Theme.icon-md;
-                    border-radius: Theme.radius-btn;
-                    background: close-touch.has-hover ? Theme.bg-hover-subtle : transparent;
-
-                    close-touch := TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        mouse-cursor: pointer;
-                        clicked => { root.close-tab(tab.id); }
-                    }
-
+                VerticalLayout {
+                    alignment: center;
                     Path {
-                        width: 10px;
-                        height: 10px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
+                        width: 9px;
+                        height: 9px;
                         viewbox-x: 0;
                         viewbox-y: 0;
                         viewbox-width: 24;
                         viewbox-height: 24;
-                        commands: RemixIcons.close-line;
-                        fill: close-touch.has-hover ? Theme.status-danger : Theme.text-secondary;
+                        commands: RemixIcons.pushpin-2-fill;
+                        fill: tab.active ? Theme.accent-primary : Theme.text-secondary;
                         stroke: transparent;
                     }
                 }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: Theme.icon-sm;
+                        height: Theme.icon-sm;
+                        background: transparent;
+
+                        if tab.has_favicon : Image {
+                            width: Theme.icon-sm;
+                            height: Theme.icon-sm;
+                            source: tab.favicon;
+                            image-fit: contain;
+                        }
+
+                        if !tab.has_favicon : Path {
+                            width: 13px;
+                            height: 13px;
+                            x: 0.5px;
+                            y: 0.5px;
+                            viewbox-x: 0;
+                            viewbox-y: 0;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: tab.incognito ? RemixIcons.spy-line : RemixIcons.global-line;
+                            fill: tab.incognito ? Theme.incognito-accent : Theme.text-muted;
+                            stroke: transparent;
+                        }
+
+                        if tab.is_loading : Rectangle {
+                            width: 5px;
+                            height: 5px;
+                            x: 9px;
+                            y: 9px;
+                            border-radius: 2.5px;
+                            background: Theme.accent-primary;
+                        }
+                    }
+                }
+            }
+
+            if !tab.pinned : HorizontalLayout {
+                padding-left: 9px;
+                padding-right: Theme.space-sm;
+                spacing: Theme.space-sm;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: Theme.icon-sm;
+                        height: Theme.icon-sm;
+                        background: transparent;
+
+                        if tab.has_favicon : Image {
+                            width: Theme.icon-sm;
+                            height: Theme.icon-sm;
+                            source: tab.favicon;
+                            image-fit: contain;
+                        }
+
+                        if !tab.has_favicon : Path {
+                            width: 13.5px;
+                            height: 13.5px;
+                            x: 0.25px;
+                            y: 0.25px;
+                            viewbox-x: 0;
+                            viewbox-y: 0;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: tab.incognito ? RemixIcons.spy-line : RemixIcons.global-line;
+                            fill: tab.incognito ? Theme.incognito-accent : Theme.text-muted;
+                            stroke: transparent;
+                        }
+
+                        if tab.is_loading : Rectangle {
+                            width: 5px;
+                            height: 5px;
+                            x: 9.5px;
+                            y: 9.5px;
+                            border-radius: 2.5px;
+                            background: Theme.accent-primary;
+                        }
+                    }
+                }
+
+                if tab.incognito && tab.has_favicon : VerticalLayout {
+                    alignment: center;
+                    Path {
+                        width: Theme.icon-xs;
+                        height: Theme.icon-xs;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: RemixIcons.spy-fill;
+                        fill: Theme.incognito-accent;
+                        stroke: transparent;
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: tab.title;
+                    color: tab.incognito ? Theme.incognito-text : (tab.active ? Theme.text-primary : Theme.text-secondary);
+                    font-size: Theme.font-ui-sm;
+                    font-weight: tab.active ? Theme.weight-semibold : Theme.weight-medium;
+                    horizontal-alignment: left;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if tab.muted : VerticalLayout {
+                    alignment: center;
+                    Path {
+                        width: 11px;
+                        height: 11px;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: RemixIcons.volume-mute-line;
+                        fill: Theme.text-muted;
+                        stroke: transparent;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: Theme.icon-md;
+                        height: Theme.icon-md;
+                        border-radius: Theme.radius-btn;
+                        background: close-touch.has-hover ? Theme.bg-hover-subtle : transparent;
+
+                        close-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            enabled: !root.is-any-dragging;
+                            mouse-cursor: pointer;
+                            clicked => { root.close-tab(tab.id); }
+                        }
+
+                        Path {
+                            width: 10px;
+                            height: 10px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-x: 0;
+                            viewbox-y: 0;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: RemixIcons.close-line;
+                            fill: close-touch.has-hover ? Theme.status-danger : Theme.text-secondary;
+                            stroke: transparent;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component FloatingTabGhost inherits Rectangle {
+    in property <TabItemData> tab;
+    in property <length> ghost-width: 154px;
+    in property <length> ghost-x: 0px;
+
+    x: root.ghost-x;
+    y: 0px;
+    width: root.ghost-width;
+    height: Theme.tab-height;
+    border-radius: Theme.radius-tab;
+    background: tab.incognito ? Theme.incognito-subtle : Theme.bg-surface;
+    border-width: Theme.border-focus;
+    border-color: Theme.accent-primary;
+    drop-shadow-blur: 10px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: Theme.shadow-tab;
+    opacity: 0.96;
+
+    if tab.pinned : HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: Theme.space-xs;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 9px;
+                height: 9px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: RemixIcons.pushpin-2-fill;
+                fill: Theme.accent-primary;
+                stroke: transparent;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: Theme.icon-sm;
+                height: Theme.icon-sm;
+                background: transparent;
+
+                if tab.has_favicon : Image {
+                    width: Theme.icon-sm;
+                    height: Theme.icon-sm;
+                    source: tab.favicon;
+                    image-fit: contain;
+                }
+
+                if !tab.has_favicon : Path {
+                    width: 13px;
+                    height: 13px;
+                    x: 0.5px;
+                    y: 0.5px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: tab.incognito ? RemixIcons.spy-line : RemixIcons.global-line;
+                    fill: tab.incognito ? Theme.incognito-accent : Theme.text-muted;
+                    stroke: transparent;
+                }
+            }
+        }
+    }
+
+    if !tab.pinned : HorizontalLayout {
+        padding-left: 9px;
+        padding-right: Theme.space-sm;
+        spacing: Theme.space-sm;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: Theme.icon-sm;
+                height: Theme.icon-sm;
+                background: transparent;
+
+                if tab.has_favicon : Image {
+                    width: Theme.icon-sm;
+                    height: Theme.icon-sm;
+                    source: tab.favicon;
+                    image-fit: contain;
+                }
+
+                if !tab.has_favicon : Path {
+                    width: 13.5px;
+                    height: 13.5px;
+                    x: 0.25px;
+                    y: 0.25px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: tab.incognito ? RemixIcons.spy-line : RemixIcons.global-line;
+                    fill: tab.incognito ? Theme.incognito-accent : Theme.text-muted;
+                    stroke: transparent;
+                }
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: tab.title;
+            color: tab.incognito ? Theme.incognito-text : Theme.text-primary;
+            font-size: Theme.font-ui-sm;
+            font-weight: Theme.weight-semibold;
+            horizontal-alignment: left;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 10px;
+                height: 10px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: RemixIcons.close-line;
+                fill: Theme.text-secondary;
+                stroke: transparent;
             }
         }
     }
