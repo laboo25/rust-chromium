@@ -1485,11 +1485,11 @@ impl TabManagerModule {
         let active_id = self.active_tab_id.read().ok()?.clone()?;
         let mut list = self.tabs.write().ok()?;
         let tab = list.iter_mut().find(|t| t.id == active_id)?;
-        if tab.history_index == 0 {
+        if tab.history_index == 0 || tab.history.is_empty() {
             return Some(tab.clone());
         }
         let old_url = tab.url.clone();
-        tab.history_index -= 1;
+        tab.history_index = (tab.history_index - 1).min(tab.history.len() - 1);
         let url = tab.history[tab.history_index].clone();
         if url == "kestrel://start" || derive_tab_title(&old_url) != derive_tab_title(&url) {
             tab.favicon_url = None;
@@ -1607,18 +1607,24 @@ impl TabManagerModule {
                 let anchor = tab
                     .cef_history_anchor
                     .unwrap_or(tab.history_index)
-                    .min(tab.history_index);
+                    .min(tab.history_index)
+                    .min(tab.history.len());
                 let old_len = tab.cef_history_len.max(1);
-                let old_end = (anchor + old_len).min(tab.history.len());
+                let old_end = anchor.saturating_add(old_len).min(tab.history.len());
                 let same_len = old_end.saturating_sub(anchor) == entries.len();
-                let same_slice = same_len && tab.history[anchor..old_end] == entries[..];
+                let same_slice =
+                    same_len && anchor <= old_end && tab.history[anchor..old_end] == entries[..];
                 if !same_slice {
-                    if same_len && entries.len() == 1 && tab.history_index == anchor {
+                    if same_len
+                        && entries.len() == 1
+                        && tab.history_index == anchor
+                        && anchor < tab.history.len()
+                    {
                         tab.history[anchor] = entries[0].clone();
                     } else if entries.len() > old_len {
                         tab.history.truncate(anchor);
                         tab.history.extend(entries.iter().cloned());
-                    } else {
+                    } else if anchor <= old_end {
                         tab.history.splice(anchor..old_end, entries.iter().cloned());
                     }
                     changed = true;

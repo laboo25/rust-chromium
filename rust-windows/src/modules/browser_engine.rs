@@ -6716,8 +6716,17 @@ fn apply_hwnd_cutouts(
     use windows_sys::Win32::Graphics::Gdi::{
         CombineRgn, CreateRectRgn, DeleteObject, InvalidateRect, SetWindowRgn, HGDIOBJ, RGN_DIFF,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    if !is_valid_win32_window(child_hwnd) {
+        return;
+    }
     unsafe {
         let h = child_hwnd as windows_sys::Win32::Foundation::HWND;
+        let mut owner_pid: u32 = 0;
+        let tid = GetWindowThreadProcessId(h, &mut owner_pid);
+        if tid == 0 || owner_pid != std::process::id() {
+            return;
+        }
         let cw = child_w.max(1);
         let ch = child_h.max(1);
         let mut cur_rgn = CreateRectRgn(0, 0, cw, ch);
@@ -6746,11 +6755,16 @@ fn apply_hwnd_cutouts(
             let hole_rgn = CreateRectRgn(left, top, right, bottom);
             let next_rgn = CreateRectRgn(0, 0, 0, 0);
             if !hole_rgn.is_null() && !next_rgn.is_null() {
-                CombineRgn(next_rgn, cur_rgn, hole_rgn, RGN_DIFF);
+                let rc = CombineRgn(next_rgn, cur_rgn, hole_rgn, RGN_DIFF);
                 DeleteObject(hole_rgn as HGDIOBJ);
-                DeleteObject(cur_rgn as HGDIOBJ);
-                cur_rgn = next_rgn;
-                any_cutout = true;
+                if rc != 0 {
+                    DeleteObject(cur_rgn as HGDIOBJ);
+                    cur_rgn = next_rgn;
+                    any_cutout = true;
+                } else {
+                    DeleteObject(next_rgn as HGDIOBJ);
+                    trace_log("apply_hwnd_cutouts CombineRgn failed");
+                }
             } else {
                 if !hole_rgn.is_null() {
                     DeleteObject(hole_rgn as HGDIOBJ);
@@ -6763,6 +6777,7 @@ fn apply_hwnd_cutouts(
         if any_cutout {
             if SetWindowRgn(h, cur_rgn, 0) == 0 {
                 DeleteObject(cur_rgn as HGDIOBJ);
+                trace_log("apply_hwnd_cutouts SetWindowRgn failed");
             } else {
                 InvalidateRect(h, std::ptr::null(), 0);
             }
@@ -7290,6 +7305,11 @@ impl BrowserEngineModule {
                 if let Ok(mut ap) = self.app_ptr.lock() {
                     *ap = app_raw as usize;
                 }
+                // Keep one ref for `self.app_ptr` so `shutdown()` cannot double-free
+                // if `cef_initialize` adopts the caller's initial reference.
+                unsafe {
+                    app_add_ref(&mut (*app_raw).base);
+                }
 
                 #[cfg(target_os = "windows")]
                 let hinstance = unsafe {
@@ -7346,6 +7366,7 @@ impl BrowserEngineModule {
     pub fn drain_tab_updates(&self) -> (Vec<TabCefUpdate>, Vec<PendingPopupTab>) {
         let mut updates = Vec::new();
         let mut popups = Vec::new();
+        let mut ready_hwnds: Vec<(String, isize)> = Vec::new();
         if let Ok(mut shared) = shared_state().lock() {
             for (tab_id, entry) in shared.tabs.iter_mut() {
                 if entry.title.is_some()
@@ -7370,15 +7391,22 @@ impl BrowserEngineModule {
                     });
                 }
                 if let Some(ch) = entry.child_hwnd {
-                    if let Ok(mut map) = self.tab_hwnds.lock() {
-                        map.insert(tab_id.clone(), ch);
-                    }
-                    if let Ok(mut pending) = self.pending_tabs.lock() {
-                        pending.remove(tab_id);
-                    }
+                    ready_hwnds.push((tab_id.clone(), ch));
                 }
             }
             popups.extend(shared.pending_popup_tabs.drain(..));
+        }
+        if !ready_hwnds.is_empty() {
+            if let Ok(mut map) = self.tab_hwnds.lock() {
+                for (tid, ch) in &ready_hwnds {
+                    map.insert(tid.clone(), *ch);
+                }
+            }
+            if let Ok(mut pending) = self.pending_tabs.lock() {
+                for (tid, _) in &ready_hwnds {
+                    pending.remove(tid);
+                }
+            }
         }
         (updates, popups)
     }
@@ -7922,6 +7950,12 @@ impl BrowserEngineModule {
             })
             .unwrap_or_default();
 
+        trace_log(&format!("focus_parent_window ptrs={}", ptrs.len()));
+
+        // Never call AttachThreadInput or synchronous SetFocus inside Slint/winit
+        // input callbacks: that triggers re-entrant WM_SETFOCUS/WM_KILLFOCUS and
+        // cross-thread deadlocks with CEF TID_UI. Release CEF focus asynchronously;
+        // callers outside event dispatch may follow up with `focus_parent_hwnd_no_attach`.
         if !ptrs.is_empty() {
             unsafe {
                 let task = KestrelFocusTask::new_retained_raw(ptrs, false);
@@ -7930,77 +7964,38 @@ impl BrowserEngineModule {
                 ft_release(&mut (*task).raw.base);
             }
         }
+    }
 
+    /// Moves Win32 keyboard focus back to the parent Slint window WITHOUT calling
+    /// `AttachThreadInput`. Must only be called outside active Slint/winit event
+    /// callbacks (e.g., from a deferred `Timer::single_shot`).
+    pub fn focus_parent_hwnd_no_attach(&self) {
         #[cfg(target_os = "windows")]
         {
             use windows_sys::Win32::Foundation::HWND;
-            use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
             use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
             use windows_sys::Win32::UI::WindowsAndMessaging::{
-                GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsChild,
-                GUITHREADINFO,
+                GetForegroundWindow, GetWindowThreadProcessId, IsChild,
             };
-            if let Ok(guard) = self.parent_hwnd.read() {
-                if let Some(hwnd) = *guard {
-                    if hwnd != 0 && is_valid_win32_window(hwnd) {
-                        unsafe {
-                            let parent_h = hwnd as HWND;
-                            let fg = GetForegroundWindow();
-                            let fg_is_ours = fg == parent_h || (!fg.is_null() && IsChild(parent_h, fg) != 0);
-                            if !fg_is_ours {
-                                return;
-                            }
-                            let cur_tid = GetCurrentThreadId();
-                            let cur_pid = std::process::id();
-                            let mut attach_tids: Vec<u32> = Vec::new();
-                            let mut gui: GUITHREADINFO = std::mem::zeroed();
-                            gui.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
-                            if GetGUIThreadInfo(0, &mut gui) != 0 && !gui.hwndFocus.is_null() {
-                                let mut fpid: u32 = 0;
-                                let ftid = GetWindowThreadProcessId(gui.hwndFocus, &mut fpid);
-                                if ftid != 0
-                                    && ftid != cur_tid
-                                    && fpid == cur_pid
-                                    && !attach_tids.contains(&ftid)
-                                {
-                                    attach_tids.push(ftid);
-                                }
-                            }
-                            if let Ok(map) = self.tab_hwnds.lock() {
-                                for (tid_key, &ch) in map.iter() {
-                                    if tid_key == "__ext_popup__"
-                                        || ch == 0
-                                        || !is_valid_win32_window(ch)
-                                    {
-                                        continue;
-                                    }
-                                    let mut cpid: u32 = 0;
-                                    let ctid = GetWindowThreadProcessId(ch as HWND, &mut cpid);
-                                    if ctid != 0
-                                        && ctid != cur_tid
-                                        && cpid == cur_pid
-                                        && !attach_tids.contains(&ctid)
-                                    {
-                                        attach_tids.push(ctid);
-                                    }
-                                }
-                            }
-                            let mut attached_list: Vec<u32> = Vec::new();
-                            for otid in attach_tids {
-                                if AttachThreadInput(cur_tid, otid, 1) != 0 {
-                                    attached_list.push(otid);
-                                }
-                            }
-                            if is_valid_win32_window(hwnd)
-                                && (GetFocus() != parent_h || !attached_list.is_empty())
-                            {
-                                SetFocus(parent_h);
-                            }
-                            for otid in attached_list {
-                                AttachThreadInput(cur_tid, otid, 0);
-                            }
-                        }
-                    }
+            let hwnd = self.parent_hwnd.read().ok().and_then(|g| *g).unwrap_or(0);
+            if hwnd == 0 || !is_valid_win32_window(hwnd) {
+                return;
+            }
+            unsafe {
+                let parent_h = hwnd as HWND;
+                let mut owner_pid: u32 = 0;
+                let tid = GetWindowThreadProcessId(parent_h, &mut owner_pid);
+                if tid == 0 || owner_pid != std::process::id() {
+                    return;
+                }
+                let fg = GetForegroundWindow();
+                let fg_is_ours =
+                    fg == parent_h || (!fg.is_null() && IsChild(parent_h, fg) != 0);
+                if !fg_is_ours {
+                    return;
+                }
+                if GetFocus() != parent_h {
+                    SetFocus(parent_h);
                 }
             }
         }
@@ -9171,9 +9166,6 @@ impl BrowserEngineModule {
             unsafe { dismiss_and_release_permission_callback(kind, cb_ptr) };
         }
         if let Some(ptr) = bptr {
-            if let Ok(mut s) = shared_state().lock() {
-                s.browser_to_tab.remove(&ptr);
-            }
             let browser = ptr as *mut CefBrowser;
             if !browser.is_null() {
                 unsafe {
@@ -9228,14 +9220,20 @@ impl BrowserEngineModule {
             return;
         }
 
-        // Sync real child HWNDs captured in `on_after_created` first.
+        // Sync real child HWNDs captured in `on_after_created` without nesting locks.
+        let mut ready_hwnds: Vec<(String, isize)> = Vec::new();
         if let Ok(mut shared) = shared_state().lock() {
             shared.parent_hwnd = layout.hwnd;
+            for (tid, entry) in shared.tabs.iter() {
+                if let Some(ch) = entry.child_hwnd {
+                    ready_hwnds.push((tid.clone(), ch));
+                }
+            }
+        }
+        if !ready_hwnds.is_empty() {
             if let Ok(mut map) = self.tab_hwnds.lock() {
-                for (tid, entry) in shared.tabs.iter() {
-                    if let Some(ch) = entry.child_hwnd {
-                        map.insert(tid.clone(), ch);
-                    }
+                for (tid, ch) in ready_hwnds {
+                    map.insert(tid, ch);
                 }
             }
         }

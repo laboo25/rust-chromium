@@ -1193,18 +1193,29 @@ fn resolve_manifest_localization(ext_dir: &Path, manifest: &mut ExtensionManifes
 
 fn replace_msg_tokens(input: &str, messages: &HashMap<String, String>) -> String {
     let mut out = input.to_string();
-    while let Some(start) = out.find("__MSG_") {
-        let rest = &out[start + 6..];
-        let Some(end_rel) = rest.find("__") else {
+    let mut cursor = 0usize;
+    let mut replacements = 0usize;
+    while cursor < out.len() && replacements < 128 {
+        let Some(rel_start) = out[cursor..].find("__MSG_") else {
             break;
         };
-        let key = &rest[..end_rel];
+        let start = cursor + rel_start;
+        let rest_start = start + 6;
+        if rest_start >= out.len() {
+            break;
+        }
+        let Some(end_rel) = out[rest_start..].find("__") else {
+            break;
+        };
+        let key = &out[rest_start..rest_start + end_rel];
         let replacement = messages
             .get(&key.to_ascii_lowercase())
             .cloned()
             .unwrap_or_else(|| key.to_string());
-        let end = start + 6 + end_rel + 2;
+        let end = rest_start + end_rel + 2;
         out.replace_range(start..end, &replacement);
+        cursor = (start + replacement.len()).min(out.len());
+        replacements += 1;
     }
     out
 }

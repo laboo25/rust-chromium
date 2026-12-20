@@ -1197,6 +1197,16 @@ fn is_win32_ctrl_down() -> bool {
     false
 }
 
+#[cfg(target_os = "windows")]
+fn is_win32_lbutton_down() -> bool {
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x01) < 0 }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_win32_lbutton_down() -> bool {
+    false
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Handle Chromium child subprocesses before creating any Slint UI window.
     let cli_args: Vec<String> = std::env::args().collect();
@@ -1420,30 +1430,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    let window_drag_suppress_until: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+
     {
         let c = ctx.clone();
         app.on_minimize_window_requested(move || {
-            if let Some(ui) = c.ui() {
-                ui.window().with_winit_window(|w| w.set_minimized(true));
-            }
+            let c2 = c.clone();
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                if let Some(ui) = c2.ui() {
+                    ui.window().with_winit_window(|w| w.set_minimized(true));
+                }
+            });
         });
     }
 
     {
         let c = ctx.clone();
         app.on_maximize_window_requested(move || {
-            if let Some(ui) = c.ui() {
-                let next = ui
-                    .window()
-                    .with_winit_window(|w| {
-                        let target = !w.is_maximized();
-                        w.set_maximized(target);
-                        target
-                    })
-                    .unwrap_or_else(|| !ui.get_is_maximized());
-                ui.set_is_maximized(next);
-                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
-            }
+            let c2 = c.clone();
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                if let Some(ui) = c2.ui() {
+                    let next = ui
+                        .window()
+                        .with_winit_window(|w| {
+                            let target = !w.is_maximized();
+                            w.set_maximized(target);
+                            target
+                        })
+                        .unwrap_or_else(|| !ui.get_is_maximized());
+                    ui.set_is_maximized(next);
+                    sync_cef_viewport_for_active_tab(&ui, &c2.tm, &c2.eng);
+                }
+            });
         });
     }
 
@@ -1452,10 +1470,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let allow_close = allow_window_close.clone();
         app.on_close_window_requested(move || {
             allow_close.set(true);
-            if let Some(ui) = c.ui() {
-                let _ = ui.hide();
-            }
-            let _ = slint::quit_event_loop();
+            let c2 = c.clone();
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                if let Some(ui) = c2.ui() {
+                    let _ = ui.hide();
+                }
+                let _ = slint::quit_event_loop();
+            });
         });
     }
 
@@ -1464,28 +1485,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let allow_close = allow_window_close.clone();
         app.on_exit_browser_requested(move || {
             allow_close.set(true);
-            if let Some(ui) = c.ui() {
-                let _ = ui.hide();
-            }
-            let _ = slint::quit_event_loop();
-        });
-    }
-
-    {
-        let c = ctx.clone();
-        app.on_start_window_drag(move || {
-            if let Some(ui) = c.ui() {
-                if !ui.get_is_maximized() && !ui.get_is_fullscreen() {
-                    ui.window().with_winit_window(|w| {
-                        let _ = w.drag_window();
-                    });
+            let c2 = c.clone();
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                if let Some(ui) = c2.ui() {
+                    let _ = ui.hide();
                 }
-            }
+                let _ = slint::quit_event_loop();
+            });
         });
     }
 
     {
         let c = ctx.clone();
+        let drag_suppress = window_drag_suppress_until.clone();
+        app.on_start_window_drag(move || {
+            drag_suppress.set(Some(Instant::now() + Duration::from_millis(320)));
+            let c2 = c.clone();
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                if !is_win32_lbutton_down() {
+                    return;
+                }
+                if let Some(ui) = c2.ui() {
+                    if !ui.get_is_maximized() && !ui.get_is_fullscreen() {
+                        trace_log("start_window_drag");
+                        ui.window().with_winit_window(|w| {
+                            let _ = w.drag_window();
+                        });
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        let drag_suppress = window_drag_suppress_until.clone();
         app.on_start_window_resize(move |dir_str| {
             use winit::window::ResizeDirection;
             let Some(dir) = (match dir_str.as_str() {
@@ -1501,160 +1535,192 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }) else {
                 return;
             };
-            if let Some(ui) = c.ui() {
-                if !ui.get_is_maximized() && !ui.get_is_fullscreen() {
-                    ui.window().with_winit_window(|w| {
-                        w.set_resizable(true);
-                        let _ = w.drag_resize_window(dir);
-                    });
+            drag_suppress.set(Some(Instant::now() + Duration::from_millis(320)));
+            let c2 = c.clone();
+            let dir_label = dir_str.to_string();
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                if !is_win32_lbutton_down() {
+                    return;
                 }
-            }
+                if let Some(ui) = c2.ui() {
+                    if !ui.get_is_maximized() && !ui.get_is_fullscreen() {
+                        trace_log(&format!("start_window_resize {}", dir_label));
+                        ui.window().with_winit_window(|w| {
+                            w.set_resizable(true);
+                            let _ = w.drag_resize_window(dir);
+                        });
+                    }
+                }
+            });
         });
     }
 
     {
         let c = ctx.clone();
         app.on_resize_window_preset_requested(move |preset| {
-            let Some(ui) = c.ui() else {
-                return;
-            };
-            let preset_s = preset.as_str();
-            if preset_s == "maximize" {
-                let next = ui
-                    .window()
-                    .with_winit_window(|w| {
-                        if w.fullscreen().is_some() {
-                            w.set_fullscreen(None);
-                        }
-                        let target = !w.is_maximized();
-                        w.set_maximized(target);
-                        target
-                    })
-                    .unwrap_or_else(|| !ui.get_is_maximized());
-                if let Some(fs_tid) = c.dom_fs_tab_id.borrow_mut().take() {
-                    c.eng.exit_dom_fullscreen(&fs_tid);
-                }
-                c.was_win_fs_before_dom.set(false);
-                ui.set_is_fullscreen(false);
-                ui.set_is_maximized(next);
-                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
-                return;
-            }
-
-            let hwnd_opt = resolve_win32_hwnd(ui.window());
-            if let Some(fs_tid) = c.dom_fs_tab_id.borrow_mut().take() {
-                c.eng.exit_dom_fullscreen(&fs_tid);
-            }
-            c.was_win_fs_before_dom.set(false);
-            ui.set_is_fullscreen(false);
-            ui.set_is_maximized(false);
-
-            let applied = ui.window().with_winit_window(|w| {
-                w.set_resizable(true);
-                if w.fullscreen().is_some() {
-                    w.set_fullscreen(None);
-                }
-                if w.is_maximized() {
-                    w.set_maximized(false);
-                }
-                let scale = w.scale_factor().max(1.0) as f32;
-                let (wx, wy, ww, wh) = hwnd_opt
-                    .and_then(monitor_work_area_for_hwnd)
-                    .or_else(|| {
-                        w.current_monitor().map(|m| {
-                            let pos = m.position();
-                            let sz = m.size();
-                            (
-                                pos.x,
-                                pos.y,
-                                sz.width as i32,
-                                (sz.height as i32 - (48.0 * scale).round() as i32).max(460),
-                            )
-                        })
-                    })
-                    .unwrap_or((0, 0, 1440, 900));
-
-                match preset_s {
-                    "half-left" => {
-                        let pw = (ww / 2).max((680.0 * scale).round() as i32).min(ww);
-                        let ph = wh.max((460.0 * scale).round() as i32);
-                        w.set_outer_position(winit::dpi::PhysicalPosition::new(wx, wy));
-                        let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(
-                            pw as u32,
-                            ph as u32,
-                        ));
-                    }
-                    "half-right" => {
-                        let pw = (ww / 2).max((680.0 * scale).round() as i32).min(ww);
-                        let ph = wh.max((460.0 * scale).round() as i32);
-                        w.set_outer_position(winit::dpi::PhysicalPosition::new(
-                            wx + (ww - pw).max(0),
-                            wy,
-                        ));
-                        let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(
-                            pw as u32,
-                            ph as u32,
-                        ));
-                    }
-                    "compact" => {
-                        let lw = 920.0_f32.min((ww as f32 / scale) - 24.0).max(680.0);
-                        let lh = 620.0_f32.min((wh as f32 / scale) - 24.0).max(460.0);
-                        let pw = (lw * scale).round() as i32;
-                        let ph = (lh * scale).round() as i32;
-                        let px = wx + ((ww - pw) / 2).max(0);
-                        let py = wy + ((wh - ph) / 2).max(0);
-                        w.set_outer_position(winit::dpi::PhysicalPosition::new(px, py));
-                        let _ = w.request_inner_size(winit::dpi::LogicalSize::new(
-                            lw as f64,
-                            lh as f64,
-                        ));
-                    }
-                    _ => {
-                        let lw = 1320.0_f32.min((ww as f32 / scale) - 24.0).max(680.0);
-                        let lh = 840.0_f32.min((wh as f32 / scale) - 24.0).max(460.0);
-                        let pw = (lw * scale).round() as i32;
-                        let ph = (lh * scale).round() as i32;
-                        let px = wx + ((ww - pw) / 2).max(0);
-                        let py = wy + ((wh - ph) / 2).max(0);
-                        w.set_outer_position(winit::dpi::PhysicalPosition::new(px, py));
-                        let _ = w.request_inner_size(winit::dpi::LogicalSize::new(
-                            lw as f64,
-                            lh as f64,
-                        ));
-                    }
-                }
-            });
-            if applied.is_none() {
-                let (lw, lh) = if preset_s == "compact" {
-                    (920.0, 620.0)
-                } else {
-                    (1320.0, 840.0)
+            let preset_s = preset.to_string();
+            let c2 = c.clone();
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                let Some(ui) = c2.ui() else {
+                    return;
                 };
-                ui.window().set_size(slint::LogicalSize::new(lw, lh));
-            }
-            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                if preset_s == "maximize" {
+                    let next = ui
+                        .window()
+                        .with_winit_window(|w| {
+                            if w.fullscreen().is_some() {
+                                w.set_fullscreen(None);
+                            }
+                            let target = !w.is_maximized();
+                            w.set_maximized(target);
+                            target
+                        })
+                        .unwrap_or_else(|| !ui.get_is_maximized());
+                    if let Some(fs_tid) = c2.dom_fs_tab_id.borrow_mut().take() {
+                        c2.eng.exit_dom_fullscreen(&fs_tid);
+                    }
+                    c2.was_win_fs_before_dom.set(false);
+                    ui.set_is_fullscreen(false);
+                    ui.set_is_maximized(next);
+                    sync_cef_viewport_for_active_tab(&ui, &c2.tm, &c2.eng);
+                    return;
+                }
+
+                let hwnd_opt = resolve_win32_hwnd(ui.window());
+                if let Some(fs_tid) = c2.dom_fs_tab_id.borrow_mut().take() {
+                    c2.eng.exit_dom_fullscreen(&fs_tid);
+                }
+                c2.was_win_fs_before_dom.set(false);
+                ui.set_is_fullscreen(false);
+                ui.set_is_maximized(false);
+
+                let applied = ui.window().with_winit_window(|w| {
+                    w.set_resizable(true);
+                    if w.fullscreen().is_some() {
+                        w.set_fullscreen(None);
+                    }
+                    if w.is_maximized() {
+                        w.set_maximized(false);
+                    }
+                    let scale = w.scale_factor().max(1.0) as f32;
+                    let (wx, wy, ww, wh) = hwnd_opt
+                        .and_then(monitor_work_area_for_hwnd)
+                        .or_else(|| {
+                            w.current_monitor().map(|m| {
+                                let pos = m.position();
+                                let sz = m.size();
+                                (
+                                    pos.x,
+                                    pos.y,
+                                    sz.width as i32,
+                                    (sz.height as i32 - (48.0 * scale).round() as i32).max(460),
+                                )
+                            })
+                        })
+                        .unwrap_or((0, 0, 1440, 900));
+
+                    match preset_s.as_str() {
+                        "half-left" => {
+                            let pw = (ww / 2).max((680.0 * scale).round() as i32).min(ww);
+                            let ph = wh.max((460.0 * scale).round() as i32);
+                            w.set_outer_position(winit::dpi::PhysicalPosition::new(wx, wy));
+                            let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(
+                                pw as u32,
+                                ph as u32,
+                            ));
+                        }
+                        "half-right" => {
+                            let pw = (ww / 2).max((680.0 * scale).round() as i32).min(ww);
+                            let ph = wh.max((460.0 * scale).round() as i32);
+                            w.set_outer_position(winit::dpi::PhysicalPosition::new(
+                                wx + (ww - pw).max(0),
+                                wy,
+                            ));
+                            let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(
+                                pw as u32,
+                                ph as u32,
+                            ));
+                        }
+                        "compact" => {
+                            let lw = 920.0_f32.min((ww as f32 / scale) - 24.0).max(680.0);
+                            let lh = 620.0_f32.min((wh as f32 / scale) - 24.0).max(460.0);
+                            let pw = (lw * scale).round() as i32;
+                            let ph = (lh * scale).round() as i32;
+                            let px = wx + ((ww - pw) / 2).max(0);
+                            let py = wy + ((wh - ph) / 2).max(0);
+                            w.set_outer_position(winit::dpi::PhysicalPosition::new(px, py));
+                            let _ = w.request_inner_size(winit::dpi::LogicalSize::new(
+                                lw as f64,
+                                lh as f64,
+                            ));
+                        }
+                        _ => {
+                            let lw = 1320.0_f32.min((ww as f32 / scale) - 24.0).max(680.0);
+                            let lh = 840.0_f32.min((wh as f32 / scale) - 24.0).max(460.0);
+                            let pw = (lw * scale).round() as i32;
+                            let ph = (lh * scale).round() as i32;
+                            let px = wx + ((ww - pw) / 2).max(0);
+                            let py = wy + ((wh - ph) / 2).max(0);
+                            w.set_outer_position(winit::dpi::PhysicalPosition::new(px, py));
+                            let _ = w.request_inner_size(winit::dpi::LogicalSize::new(
+                                lw as f64,
+                                lh as f64,
+                            ));
+                        }
+                    }
+                });
+                if applied.is_none() {
+                    let (lw, lh) = if preset_s == "compact" {
+                        (920.0, 620.0)
+                    } else {
+                        (1320.0, 840.0)
+                    };
+                    ui.window().set_size(slint::LogicalSize::new(lw, lh));
+                }
+                sync_cef_viewport_for_active_tab(&ui, &c2.tm, &c2.eng);
+            });
         });
     }
 
     {
         let c = ctx.clone();
+        let drag_suppress = window_drag_suppress_until.clone();
         app.on_focus_parent_window_requested(move || {
             c.eng.set_ui_holds_focus(true);
             c.eng.focus_parent_window();
+            let eng = c.eng.clone();
+            let ds = drag_suppress.clone();
+            slint::Timer::single_shot(Duration::from_millis(12), move || {
+                let dragging = ds.get().map(|t| Instant::now() < t).unwrap_or(false);
+                if !dragging {
+                    eng.focus_parent_hwnd_no_attach();
+                }
+            });
+        });
+    }
+
+    {
+        let c_init = ctx.clone();
+        slint::Timer::single_shot(Duration::from_millis(0), move || {
+            if let Some(ui) = c_init.ui() {
+                ui.window().with_winit_window(|w| w.set_resizable(true));
+            }
         });
     }
 
     {
         let c = ctx.clone();
-        let resizable_applied = Rc::new(Cell::new(false));
+        let drag_suppress = window_drag_suppress_until.clone();
         let ctrl_down = Rc::new(Cell::new(false));
         let wheel_accum = Rc::new(Cell::new(0.0f32));
-        app.window().on_winit_window_event(move |win, event| {
-            if !resizable_applied.get()
-                && win.with_winit_window(|w| w.set_resizable(true)).is_some()
-            {
-                resizable_applied.set(true);
-            }
+        let pending_resize: Rc<Cell<Option<(i32, i32)>>> = Rc::new(Cell::new(None));
+        let pending_scale_sync: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let resize_scheduled: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let mouse_focus_scheduled: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        app.window().on_winit_window_event(move |_win, event| {
+            // Never perform synchronous winit access, Win32 SetFocus/AttachThreadInput,
+            // Slint callback invocations, or CEF HWND updates directly inside
+            // `on_winit_window_event`. Defer all side effects cleanly onto the next tick.
             match event {
                 winit::event::WindowEvent::ModifiersChanged(mods) => {
                     let ctrl = mods.state().control_key();
@@ -1665,39 +1731,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 winit::event::WindowEvent::MouseWheel { delta, .. } => {
                     if ctrl_down.get() || is_win32_ctrl_down() {
-                        if let Some(ui) = c.ui() {
-                            if ui.get_active_panel().is_empty() {
-                                if let Some(active) = c.tm.active_tab() {
-                                    if tab_uses_cef(&active.url, &c.eng) {
-                                        let step_delta = match delta {
-                                            winit::event::MouseScrollDelta::LineDelta(_, y) => {
-                                                if (*y).abs() > 0.01 {
-                                                    (*y).clamp(-1.0, 1.0) * 120.0
-                                                } else {
-                                                    0.0
+                        let step_delta = match delta {
+                            winit::event::MouseScrollDelta::LineDelta(_, y) => {
+                                if (*y).abs() > 0.01 {
+                                    (*y).clamp(-1.0, 1.0) * 120.0
+                                } else {
+                                    0.0
+                                }
+                            }
+                            winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+                        };
+                        if step_delta.abs() > 0.01 {
+                            let mut acc = wheel_accum.get() + step_delta;
+                            let mut zoom_steps: i32 = 0;
+                            while acc >= 120.0 && zoom_steps < 2 {
+                                zoom_steps += 1;
+                                acc -= 120.0;
+                            }
+                            while acc <= -120.0 && zoom_steps > -2 {
+                                zoom_steps -= 1;
+                                acc += 120.0;
+                            }
+                            wheel_accum.set(acc);
+                            if zoom_steps != 0 {
+                                let c2 = c.clone();
+                                slint::Timer::single_shot(Duration::from_millis(0), move || {
+                                    if let Some(ui) = c2.ui() {
+                                        if ui.get_active_panel().is_empty() {
+                                            if let Some(active) = c2.tm.active_tab() {
+                                                if tab_uses_cef(&active.url, &c2.eng) {
+                                                    if zoom_steps > 0 {
+                                                        for _ in 0..zoom_steps {
+                                                            ui.invoke_zoom_in_requested();
+                                                        }
+                                                    } else {
+                                                        for _ in 0..(-zoom_steps) {
+                                                            ui.invoke_zoom_out_requested();
+                                                        }
+                                                    }
                                                 }
                                             }
-                                            winit::event::MouseScrollDelta::PixelDelta(pos) => {
-                                                pos.y as f32
-                                            }
-                                        };
-                                        if step_delta.abs() > 0.01 {
-                                            let mut acc = wheel_accum.get() + step_delta;
-                                            let mut steps = 0u8;
-                                            while acc >= 120.0 && steps < 2 {
-                                                ui.invoke_zoom_in_requested();
-                                                acc -= 120.0;
-                                                steps += 1;
-                                            }
-                                            while acc <= -120.0 && steps < 2 {
-                                                ui.invoke_zoom_out_requested();
-                                                acc += 120.0;
-                                                steps += 1;
-                                            }
-                                            wheel_accum.set(acc);
                                         }
                                     }
-                                }
+                                });
                             }
                         }
                     }
@@ -1708,57 +1784,126 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ..
                 } => match button {
                     winit::event::MouseButton::Back => {
-                        if let Some(ui) = c.ui() {
-                            if ui.get_active_panel().is_empty() {
-                                handle_tab_history_step(&c, false);
+                        let c2 = c.clone();
+                        slint::Timer::single_shot(Duration::from_millis(0), move || {
+                            if let Some(ui) = c2.ui() {
+                                if ui.get_active_panel().is_empty() {
+                                    handle_tab_history_step(&c2, false);
+                                }
                             }
-                        }
+                        });
                     }
                     winit::event::MouseButton::Forward => {
-                        if let Some(ui) = c.ui() {
-                            if ui.get_active_panel().is_empty() {
-                                handle_tab_history_step(&c, true);
+                        let c2 = c.clone();
+                        slint::Timer::single_shot(Duration::from_millis(0), move || {
+                            if let Some(ui) = c2.ui() {
+                                if ui.get_active_panel().is_empty() {
+                                    handle_tab_history_step(&c2, true);
+                                }
                             }
-                        }
+                        });
                     }
                     _ => {
-                        c.eng.focus_parent_window_if_child_focused();
+                        if !mouse_focus_scheduled.replace(true) {
+                            let flag = mouse_focus_scheduled.clone();
+                            let eng = c.eng.clone();
+                            let ds = drag_suppress.clone();
+                            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                                flag.set(false);
+                                if eng.is_child_hwnd_focused() {
+                                    eng.focus_parent_window();
+                                    let eng2 = eng.clone();
+                                    let ds2 = ds.clone();
+                                    slint::Timer::single_shot(
+                                        Duration::from_millis(12),
+                                        move || {
+                                            let dragging = ds2
+                                                .get()
+                                                .map(|t| Instant::now() < t)
+                                                .unwrap_or(false);
+                                            if !dragging {
+                                                eng2.focus_parent_hwnd_no_attach();
+                                            }
+                                        },
+                                    );
+                                }
+                            });
+                        }
                     }
                 },
                 winit::event::WindowEvent::Resized(new_size) => {
-                    if let Some(ui) = c.ui() {
-                        let actual_max = win
-                            .with_winit_window(|w| w.is_maximized())
-                            .unwrap_or_else(|| win.is_maximized());
-                        if ui.get_is_maximized() != actual_max {
-                            ui.set_is_maximized(actual_max);
-                        }
-                        sync_cef_viewport_for_active_tab_with_size(
-                            &ui,
-                            &c.tm,
-                            &c.eng,
-                            Some((new_size.width as i32, new_size.height as i32)),
-                        );
+                    pending_resize.set(Some((new_size.width as i32, new_size.height as i32)));
+                    if !resize_scheduled.replace(true) {
+                        let sched = resize_scheduled.clone();
+                        let pr = pending_resize.clone();
+                        let ps = pending_scale_sync.clone();
+                        let c2 = c.clone();
+                        slint::Timer::single_shot(Duration::from_millis(0), move || {
+                            sched.set(false);
+                            let sz = pr.take();
+                            let scale_dirty = ps.replace(false);
+                            if let Some(ui) = c2.ui() {
+                                let actual_max = ui
+                                    .window()
+                                    .with_winit_window(|w| w.is_maximized())
+                                    .unwrap_or_else(|| ui.window().is_maximized());
+                                if ui.get_is_maximized() != actual_max {
+                                    ui.set_is_maximized(actual_max);
+                                }
+                                let override_sz = if scale_dirty {
+                                    ui.window()
+                                        .with_winit_window(|w| {
+                                            let s = w.inner_size();
+                                            (s.width as i32, s.height as i32)
+                                        })
+                                        .or(sz)
+                                } else {
+                                    sz
+                                };
+                                sync_cef_viewport_for_active_tab_with_size(
+                                    &ui,
+                                    &c2.tm,
+                                    &c2.eng,
+                                    override_sz,
+                                );
+                            }
+                        });
                     }
                 }
                 winit::event::WindowEvent::ScaleFactorChanged { .. } => {
-                    if let Some(ui) = c.ui() {
-                        let sz = win
-                            .with_winit_window(|w| {
-                                let s = w.inner_size();
-                                (s.width as i32, s.height as i32)
-                            })
-                            .unwrap_or_else(|| {
-                                let s = win.size();
-                                (s.width as i32, s.height as i32)
-                            });
-                        let actual_max = win
-                            .with_winit_window(|w| w.is_maximized())
-                            .unwrap_or_else(|| win.is_maximized());
-                        if ui.get_is_maximized() != actual_max {
-                            ui.set_is_maximized(actual_max);
-                        }
-                        sync_cef_viewport_for_active_tab_with_size(&ui, &c.tm, &c.eng, Some(sz));
+                    pending_scale_sync.set(true);
+                    if !resize_scheduled.replace(true) {
+                        let sched = resize_scheduled.clone();
+                        let pr = pending_resize.clone();
+                        let ps = pending_scale_sync.clone();
+                        let c2 = c.clone();
+                        slint::Timer::single_shot(Duration::from_millis(0), move || {
+                            sched.set(false);
+                            let sz = pr.take();
+                            let _ = ps.replace(false);
+                            if let Some(ui) = c2.ui() {
+                                let override_sz = ui
+                                    .window()
+                                    .with_winit_window(|w| {
+                                        let s = w.inner_size();
+                                        (s.width as i32, s.height as i32)
+                                    })
+                                    .or(sz);
+                                let actual_max = ui
+                                    .window()
+                                    .with_winit_window(|w| w.is_maximized())
+                                    .unwrap_or_else(|| ui.window().is_maximized());
+                                if ui.get_is_maximized() != actual_max {
+                                    ui.set_is_maximized(actual_max);
+                                }
+                                sync_cef_viewport_for_active_tab_with_size(
+                                    &ui,
+                                    &c2.tm,
+                                    &c2.eng,
+                                    override_sz,
+                                );
+                            }
+                        });
                     }
                 }
                 _ => {}
@@ -2361,31 +2506,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_toggle_fullscreen_requested(move || {
-            let Some(ui) = c.ui() else {
-                return;
-            };
-            let next = ui
-                .window()
-                .with_winit_window(|w| {
-                    let target = w.fullscreen().is_none();
-                    w.set_fullscreen(if target {
-                        Some(slint::winit_030::winit::window::Fullscreen::Borderless(
-                            w.current_monitor(),
-                        ))
-                    } else {
-                        None
-                    });
-                    target
-                })
-                .unwrap_or_else(|| !ui.get_is_fullscreen());
-            if !next {
-                if let Some(fs_tid) = c.dom_fs_tab_id.borrow_mut().take() {
-                    c.eng.exit_dom_fullscreen(&fs_tid);
+            let c2 = c.clone();
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                let Some(ui) = c2.ui() else {
+                    return;
+                };
+                let next = ui
+                    .window()
+                    .with_winit_window(|w| {
+                        let target = w.fullscreen().is_none();
+                        w.set_fullscreen(if target {
+                            Some(slint::winit_030::winit::window::Fullscreen::Borderless(
+                                w.current_monitor(),
+                            ))
+                        } else {
+                            None
+                        });
+                        target
+                    })
+                    .unwrap_or_else(|| !ui.get_is_fullscreen());
+                if !next {
+                    if let Some(fs_tid) = c2.dom_fs_tab_id.borrow_mut().take() {
+                        c2.eng.exit_dom_fullscreen(&fs_tid);
+                    }
+                    c2.was_win_fs_before_dom.set(false);
                 }
-                c.was_win_fs_before_dom.set(false);
-            }
-            ui.set_is_fullscreen(next);
-            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                ui.set_is_fullscreen(next);
+                sync_cef_viewport_for_active_tab(&ui, &c2.tm, &c2.eng);
+            });
         });
     }
 
@@ -4369,20 +4517,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ui) = c.ui() {
                 ui.set_active_panel(SharedString::from(""));
                 c.sync(&ui, false);
-                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
             }
+            let c2 = c.clone();
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                if let Some(ui) = c2.ui() {
+                    sync_cef_viewport_for_active_tab(&ui, &c2.tm, &c2.eng);
+                }
+            });
         });
     }
 
     {
         let c = ctx.clone();
         app.on_panel_changed(move |panel_name| {
-            if panel_name.as_str() != "ext-popup" {
-                c.eng.close_tab_browser("__ext_popup__");
-            }
-            if let Some(ui) = c.ui() {
-                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
-            }
+            let name = panel_name.to_string();
+            trace_log(&format!("panel_changed: {}", name));
+            let c2 = c.clone();
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                if name.as_str() != "ext-popup" {
+                    c2.eng.close_tab_browser("__ext_popup__");
+                }
+                if let Some(ui) = c2.ui() {
+                    sync_cef_viewport_for_active_tab(&ui, &c2.tm, &c2.eng);
+                }
+            });
         });
     }
 

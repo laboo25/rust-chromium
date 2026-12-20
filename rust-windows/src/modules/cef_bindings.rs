@@ -67,7 +67,7 @@ pub unsafe fn cef_string_to_rust(s: *const CefStringUtf16) -> String {
         return String::new();
     }
     let val = &*s;
-    if val.str_ptr.is_null() || val.length == 0 {
+    if val.str_ptr.is_null() || val.length == 0 || val.length > 16 * 1024 * 1024 {
         return String::new();
     }
     let slice = std::slice::from_raw_parts(val.str_ptr, val.length);
