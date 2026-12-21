@@ -68,6 +68,8 @@ struct AppCtx {
     suppress_window_close_until: Rc<RefCell<Option<Instant>>>,
     dom_fs_tab_id: Rc<RefCell<Option<String>>>,
     was_win_fs_before_dom: Rc<Cell<bool>>,
+    ctx_page_target: Rc<RefCell<(String, String)>>,
+    site_info_target: Rc<RefCell<(String, String, bool)>>,
 }
 
 impl AppCtx {
@@ -185,7 +187,107 @@ impl AppCtx {
             &self.cached_ext_icons,
         );
         self.persist_session();
+        if ui.get_active_panel() == "site-info" {
+            let cur_origin = BrowserEngineModule::origin_key_from_url(url);
+            let shown_origin = ui.get_site_info_origin().to_string();
+            if cur_origin != shown_origin {
+                ui.set_active_panel(SharedString::from(""));
+                ui.invoke_panel_changed(SharedString::from(""));
+            }
+        }
     }
+}
+
+fn is_http_origin(origin: &str) -> bool {
+    !origin.is_empty() && (origin.starts_with("http://") || origin.starts_with("https://"))
+}
+
+fn origin_display_host(origin: &str) -> String {
+    origin
+        .split_once("://")
+        .map(|(_, rest)| rest.to_string())
+        .unwrap_or_else(|| origin.to_string())
+}
+
+fn normalize_perm_decision(decision: &str) -> &'static str {
+    match decision {
+        "allow" => "allow",
+        "block" => "block",
+        _ => "ask",
+    }
+}
+
+fn set_site_info_perm_ui(ui: &AppWindow, perm_key: &str, value: &str) {
+    let ss_val = SharedString::from(normalize_perm_decision(value));
+    match perm_key {
+        "camera" => ui.set_site_info_perm_camera(ss_val),
+        "microphone" => ui.set_site_info_perm_mic(ss_val),
+        "geolocation" => ui.set_site_info_perm_location(ss_val),
+        "notifications" => ui.set_site_info_perm_notifications(ss_val),
+        "clipboard" => ui.set_site_info_perm_clipboard(ss_val),
+        "multiple_downloads" => ui.set_site_info_perm_downloads(ss_val),
+        _ => {}
+    }
+}
+
+fn sync_site_info_perms_ui(ui: &AppWindow, perms: &HashMap<String, String>) {
+    const KEYS: [&str; 6] = [
+        "camera",
+        "microphone",
+        "geolocation",
+        "notifications",
+        "clipboard",
+        "multiple_downloads",
+    ];
+    for key in KEYS {
+        let val = perms.get(key).map(|v| v.as_str()).unwrap_or("ask");
+        set_site_info_perm_ui(ui, key, val);
+    }
+}
+
+fn populate_site_info_ui(
+    c: &AppCtx,
+    ui: &AppWindow,
+    tab_id: &str,
+    url: &str,
+    is_incognito: bool,
+) {
+    let is_internal = !tab_uses_cef(url, &c.eng);
+    let origin = if is_internal {
+        String::new()
+    } else {
+        BrowserEngineModule::origin_key_from_url(url)
+    };
+    let host = if is_internal || origin.is_empty() {
+        "Kestrel Browser".to_string()
+    } else {
+        origin_display_host(&origin)
+    };
+    let perms = if !is_internal && is_http_origin(&origin) {
+        c.eng.get_origin_permissions(is_incognito, &origin)
+    } else {
+        HashMap::new()
+    };
+    *c.site_info_target.borrow_mut() = (tab_id.to_string(), url.to_string(), is_incognito);
+    ui.set_site_info_origin(SharedString::from(origin));
+    ui.set_site_info_host(SharedString::from(host));
+    ui.set_site_info_is_internal(is_internal);
+    ui.set_site_info_is_secure(url.starts_with("https://"));
+    ui.set_site_info_is_incognito(is_incognito);
+    sync_site_info_perms_ui(ui, &perms);
+    ui.set_site_info_status_note(SharedString::from(""));
+    ui.set_site_info_needs_reload(false);
+    ui.set_active_panel(SharedString::from("site-info"));
+    ui.invoke_panel_changed(SharedString::from("site-info"));
+}
+
+fn is_safe_openable_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    !(lower.starts_with("javascript:") || lower.starts_with("vbscript:"))
 }
 
 fn resolve_win32_hwnd(window: &slint::Window) -> Option<isize> {
@@ -1092,14 +1194,24 @@ fn format_relative_time(unix_secs: u64) -> String {
 }
 
 
-fn spawn_kestrel_window(flag: Option<&str>) {
+fn spawn_kestrel_window_with_url(flag: Option<&str>, url: Option<&str>) {
     if let Ok(exe) = std::env::current_exe() {
         let mut cmd = std::process::Command::new(exe);
         if let Some(arg) = flag {
             cmd.arg(arg);
         }
+        if let Some(raw_url) = url {
+            let trimmed = raw_url.trim();
+            if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
+                cmd.arg(format!("--url={}", trimmed));
+            }
+        }
         let _ = cmd.spawn();
     }
+}
+
+fn spawn_kestrel_window(flag: Option<&str>) {
+    spawn_kestrel_window_with_url(flag, None);
 }
 
 fn tab_uses_cef(url: &str, eng: &BrowserEngineModule) -> bool {
@@ -1134,6 +1246,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let incognito_cli = cli_args.iter().any(|a| a == "--incognito");
     let new_window_cli = cli_args.iter().any(|a| a == "--new-window");
+    let initial_url_cli: Option<String> = cli_args
+        .iter()
+        .find_map(|a| a.strip_prefix("--url="))
+        .map(|u| u.trim())
+        .filter(|u| is_safe_openable_url(u) && !is_internal_url(u))
+        .map(|u| u.to_string());
     let is_cef_subprocess = cli_args.iter().any(|a| a.starts_with("--type="));
     let cef_cfg = if is_cef_subprocess {
         ChromiumConfig::default()
@@ -1251,6 +1369,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             initial_settings.restore_tabs_on_startup,
         );
     }
+    if let Some(ref start_url) = initial_url_cli {
+        let _ = tab_manager_arc.navigate_active(start_url);
+    }
     let initial_site_access: HashMap<String, String> = initial_settings
         .extension_prefs
         .iter()
@@ -1336,6 +1457,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         suppress_window_close_until: Rc::new(RefCell::new(None)),
         dom_fs_tab_id: Rc::new(RefCell::new(None)),
         was_win_fs_before_dom: Rc::new(Cell::new(false)),
+        ctx_page_target: Rc::new(RefCell::new((String::new(), String::new()))),
+        site_info_target: Rc::new(RefCell::new((String::new(), String::new(), false))),
     };
 
     ctx.sync(&app, true);
@@ -1883,15 +2006,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_open_url_new_tab_requested(move |url| {
+            let trimmed = url.trim();
+            if !is_safe_openable_url(trimmed) {
+                return;
+            }
             let use_incog = c.is_incognito_window
                 || c.tm
                     .active_tab()
                     .map(|t| t.is_incognito)
                     .unwrap_or(false);
             let tab = if use_incog {
-                c.tm.open_incognito_tab(url.as_str())
+                c.tm.open_incognito_tab(trimmed)
             } else {
-                c.tm.open_tab(url.as_str(), None)
+                c.tm.open_tab(trimmed, None)
             };
             if let Some(ui) = c.ui() {
                 c.nav_and_sync(&ui, &tab.id, &tab.url, true);
@@ -2674,6 +2801,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map(|g| g.title)
                         .unwrap_or_default()
                 };
+                if let Some(ref t) = target {
+                    ui.set_context_tab_title(SharedString::from(t.title.as_str()));
+                    ui.set_context_tab_pinned(t.is_pinned);
+                }
                 ui.set_context_tab_is_start(is_internal);
                 ui.set_context_tab_bookmarked(is_bm);
                 ui.set_context_has_other_tabs(c.tm.has_other_closable_tabs(tab_id.as_str()));
@@ -2977,12 +3108,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_open_tab_in_split_requested(move |tab_id| {
             if let Some(target) = c.tm.get_tab(tab_id.as_str()) {
                 if let Some(ui) = c.ui() {
-                    if !target.url.starts_with("kestrel://") {
+                    if !target.url.is_empty() && !target.url.starts_with("kestrel://") {
                         ui.set_split_tabs_enabled(true);
                         ui.set_split_url(SharedString::from(target.url.as_str()));
                         if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
                             let (_, (sx, sy, sw, sh)) = compute_viewport_layout_rects(&ui);
-                            c.eng.mount_tab_in_hwnd(
+                            c.eng.mount_tab_in_hwnd_with_options(
                                 "__split_pane__",
                                 hwnd,
                                 &target.url,
@@ -2990,6 +3121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 sy,
                                 sw,
                                 sh,
+                                c.is_incognito_window || target.is_incognito,
                             );
                         }
                         sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
@@ -3077,14 +3209,267 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_page_menu_edit_cmd_requested(move |cmd| {
-            let fallback = c
-                .tm
-                .active_tab()
-                .filter(|t| tab_uses_cef(&t.url, &c.eng))
-                .map(|t| t.id);
+            let saved_tid = {
+                let target = c.ctx_page_target.borrow();
+                if !target.0.is_empty() && c.eng.has_tab_browser(&target.0) {
+                    Some(target.0.clone())
+                } else {
+                    None
+                }
+            };
+            let fallback = saved_tid.or_else(|| {
+                c.tm
+                    .active_tab()
+                    .filter(|t| tab_uses_cef(&t.url, &c.eng))
+                    .map(|t| t.id)
+            });
+            let cmd_str = cmd.as_str();
+            if matches!(
+                cmd_str,
+                "undo" | "redo" | "cut" | "copy" | "paste" | "select_all"
+            ) {
+                c.eng.set_ui_holds_focus(false);
+                if let Some(ref tid) = fallback {
+                    c.eng.focus_tab_browser(tid);
+                }
+            }
+            if let Some(ref tid) = fallback {
+                if c.eng.exec_frame_edit_cmd(tid, cmd_str) {
+                    return;
+                }
+            }
             let _ = c
                 .eng
-                .exec_context_menu_edit_cmd(fallback.as_deref(), cmd.as_str());
+                .exec_context_menu_edit_cmd(fallback.as_deref(), cmd_str);
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        let copy_reset_timer = Rc::new(slint::Timer::default());
+        app.on_page_menu_action_requested(move |action| {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let (ctx_tid, ctx_url) = c.ctx_page_target.borrow().clone();
+            let is_split = ctx_tid == "__split_pane__" && ui.get_split_tabs_enabled();
+            let active_tab = c.tm.active_tab();
+            let target_url = if !ctx_url.trim().is_empty() {
+                ctx_url
+            } else if is_split {
+                ui.get_split_url().to_string()
+            } else {
+                active_tab
+                    .as_ref()
+                    .map(|t| t.url.clone())
+                    .unwrap_or_default()
+            };
+            let is_incog = c.is_incognito_window
+                || active_tab
+                    .as_ref()
+                    .map(|t| t.is_incognito)
+                    .unwrap_or(false);
+
+            match action.as_str() {
+                "back" => {
+                    if is_split {
+                        if c.eng.go_back_in_browser("__split_pane__") {
+                            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                        }
+                    } else {
+                        handle_tab_history_step(&c, false);
+                    }
+                }
+                "forward" => {
+                    if is_split {
+                        if c.eng.go_forward_in_browser("__split_pane__") {
+                            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                        }
+                    } else {
+                        handle_tab_history_step(&c, true);
+                    }
+                }
+                "reload" => {
+                    if is_split {
+                        let _ = c.eng.reload_tab("__split_pane__");
+                    } else {
+                        ui.invoke_reload_requested();
+                    }
+                }
+                "stop" => {
+                    if is_split {
+                        let _ = c.eng.stop_tab_load("__split_pane__");
+                    } else {
+                        ui.invoke_stop_load_requested();
+                    }
+                }
+                "save_page" => {
+                    if is_safe_openable_url(&target_url) && !is_internal_url(&target_url) {
+                        trigger_download(&c, &target_url);
+                    }
+                }
+                "copy_url" => {
+                    if !target_url.is_empty() && !target_url.starts_with("kestrel://") {
+                        copy_string_to_clipboard(&target_url);
+                        if !is_split {
+                            ui.set_url_copied(true);
+                            let weak2 = c.app_weak.clone();
+                            copy_reset_timer.start(
+                                slint::TimerMode::SingleShot,
+                                Duration::from_millis(1600),
+                                move || {
+                                    if let Some(ui2) = weak2.upgrade() {
+                                        ui2.set_url_copied(false);
+                                    }
+                                },
+                            );
+                        }
+                    }
+                }
+                "bookmark" => {
+                    if !target_url.is_empty() && !target_url.starts_with("kestrel://") {
+                        let title = if !is_split {
+                            active_tab
+                                .as_ref()
+                                .map(|t| t.title.clone())
+                                .unwrap_or_else(|| modules::tab_manager::derive_tab_title(&target_url))
+                        } else {
+                            modules::tab_manager::derive_tab_title(&target_url)
+                        };
+                        c.bs.toggle_bookmark(&target_url, &title);
+                        c.sync(&ui, false);
+                    }
+                }
+                "find" => {
+                    ui.set_find_target_split(is_split);
+                    ui.invoke_open_find_bar_requested();
+                }
+                "site_info" => {
+                    let tid = if is_split {
+                        "__split_pane__".to_string()
+                    } else {
+                        active_tab
+                            .as_ref()
+                            .map(|t| t.id.clone())
+                            .unwrap_or_default()
+                    };
+                    populate_site_info_ui(&c, &ui, &tid, &target_url, is_incog);
+                }
+                "open_link_bg_tab" => {
+                    let raw = ui.get_ctx_link_url().to_string();
+                    let trimmed = raw.trim();
+                    if is_safe_openable_url(trimmed) {
+                        if let Some(anchor) = active_tab.as_ref() {
+                            let _ = c.tm.open_tab_after_with_options(
+                                &anchor.id, trimmed, None, is_incog, false,
+                            );
+                        } else if is_incog {
+                            let _ = c.tm.open_incognito_tab(trimmed);
+                        } else {
+                            let _ = c.tm.open_tab(trimmed, None);
+                        }
+                        c.sync(&ui, false);
+                    }
+                }
+                "open_link_new_window" => {
+                    let raw = ui.get_ctx_link_url().to_string();
+                    let trimmed = raw.trim();
+                    if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
+                        spawn_kestrel_window_with_url(Some("--new-window"), Some(trimmed));
+                    }
+                }
+                "open_link_incognito_window" => {
+                    let raw = ui.get_ctx_link_url().to_string();
+                    let trimmed = raw.trim();
+                    if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
+                        spawn_kestrel_window_with_url(Some("--incognito"), Some(trimmed));
+                    }
+                }
+                "copy_link_text" => {
+                    let text = ui.get_ctx_link_text().to_string();
+                    if !text.trim().is_empty() {
+                        copy_string_to_clipboard(&text);
+                    }
+                }
+                "open_image_new_window" => {
+                    let raw = ui.get_ctx_src_url().to_string();
+                    let trimmed = raw.trim();
+                    if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
+                        spawn_kestrel_window_with_url(Some("--new-window"), Some(trimmed));
+                    }
+                }
+                "search_image_lens" => {
+                    let raw = ui.get_ctx_src_url().to_string();
+                    let trimmed = raw.trim();
+                    let lower = trimmed.to_ascii_lowercase();
+                    if is_safe_openable_url(trimmed)
+                        && (lower.starts_with("http://") || lower.starts_with("https://"))
+                    {
+                        let encoded = modules::tab_manager::encode_query_component(trimmed);
+                        let lens_url = format!("https://lens.google.com/uploadbyurl?url={}", encoded);
+                        let tab = if is_incog {
+                            c.tm.open_incognito_tab(&lens_url)
+                        } else {
+                            c.tm.open_tab(&lens_url, None)
+                        };
+                        c.nav_and_sync(&ui, &tab.id, &tab.url, true);
+                    }
+                }
+                "search_selection_new_tab" => {
+                    let raw = ui.get_ctx_selection_text().to_string();
+                    let sel = raw.trim();
+                    if !sel.is_empty() {
+                        let engine = c.ss.get().default_search_engine;
+                        let search_url =
+                            modules::tab_manager::normalize_omnibox_input_with_engine(sel, &engine);
+                        let tab = if is_incog {
+                            c.tm.open_incognito_tab(&search_url)
+                        } else {
+                            c.tm.open_tab(&search_url, None)
+                        };
+                        c.nav_and_sync(&ui, &tab.id, &tab.url, true);
+                    }
+                }
+                "open_page_new_window" => {
+                    let trimmed = target_url.trim();
+                    if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
+                        spawn_kestrel_window_with_url(Some("--new-window"), Some(trimmed));
+                    }
+                }
+                "open_page_incognito_window" => {
+                    let trimmed = target_url.trim();
+                    if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
+                        spawn_kestrel_window_with_url(Some("--incognito"), Some(trimmed));
+                    }
+                }
+                "open_link_split" | "open_image_split" | "open_page_split" => {
+                    let raw = match action.as_str() {
+                        "open_link_split" => ui.get_ctx_link_url().to_string(),
+                        "open_image_split" => ui.get_ctx_src_url().to_string(),
+                        _ => target_url,
+                    };
+                    let trimmed = raw.trim();
+                    if is_safe_openable_url(trimmed) && !trimmed.starts_with("kestrel://") {
+                        ui.set_split_tabs_enabled(true);
+                        ui.set_split_url(SharedString::from(trimmed));
+                        if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
+                            let (_, (sx, sy, sw, sh)) = compute_viewport_layout_rects(&ui);
+                            c.eng.mount_tab_in_hwnd_with_options(
+                                "__split_pane__",
+                                hwnd,
+                                trimmed,
+                                sx,
+                                sy,
+                                sw,
+                                sh,
+                                is_incog,
+                            );
+                        }
+                        sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                    }
+                }
+                _ => {}
+            }
         });
     }
 
@@ -4317,7 +4702,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 cur_split
                             };
-                            c.eng.mount_tab_in_hwnd(
+                            let is_incog = c.is_incognito_window
+                                || c.tm
+                                    .active_tab()
+                                    .map(|t| t.is_incognito)
+                                    .unwrap_or(false);
+                            c.eng.mount_tab_in_hwnd_with_options(
                                 "__split_pane__",
                                 hwnd,
                                 &mount_url,
@@ -4325,6 +4715,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 sy,
                                 sw,
                                 sh,
+                                is_incog,
                             );
                         }
                     }
@@ -4380,7 +4771,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 normalized
                             };
-                            c.eng.mount_tab_in_hwnd(
+                            let is_incog = c.is_incognito_window
+                                || c.tm
+                                    .active_tab()
+                                    .map(|t| t.is_incognito)
+                                    .unwrap_or(false);
+                            c.eng.mount_tab_in_hwnd_with_options(
                                 "__split_pane__",
                                 hwnd,
                                 &mount_url,
@@ -4388,6 +4784,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 sy,
                                 sw,
                                 sh,
+                                is_incog,
                             );
                         }
                     }
@@ -4671,6 +5068,139 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Site Management ("site-info") popover opened via Address Bar lock/info icon or context menus
+    {
+        let c = ctx.clone();
+        app.on_open_site_info_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            if ui.get_active_panel() == "site-info" {
+                ui.set_active_panel(SharedString::from(""));
+                ui.invoke_panel_changed(SharedString::from(""));
+                return;
+            }
+            if let Some(active) = c.tm.active_tab() {
+                populate_site_info_ui(&c, &ui, &active.id, &active.url, active.is_incognito);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_set_site_info_permission_requested(move |perm_key, decision| {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let (target_url, is_incognito) = {
+                let saved = c.site_info_target.borrow();
+                if !saved.1.is_empty() {
+                    (saved.1.clone(), saved.2)
+                } else if let Some(active) = c.tm.active_tab() {
+                    (active.url, active.is_incognito)
+                } else {
+                    return;
+                }
+            };
+            let origin = BrowserEngineModule::origin_key_from_url(&target_url);
+            if !is_http_origin(&origin) {
+                return;
+            }
+            let pk = perm_key.as_str();
+            let val = normalize_perm_decision(decision.as_str());
+            c.eng.set_origin_permission(is_incognito, &origin, pk, val);
+            if !is_incognito {
+                let origin_clone = origin.clone();
+                let pk_clone = pk.to_string();
+                let val_clone = val.to_string();
+                c.ss.update(|s| {
+                    if val_clone == "allow" || val_clone == "block" {
+                        s.site_permissions
+                            .entry(origin_clone)
+                            .or_default()
+                            .insert(pk_clone, val_clone);
+                    } else if let Some(map) = s.site_permissions.get_mut(&origin_clone) {
+                        map.remove(&pk_clone);
+                        if map.is_empty() {
+                            s.site_permissions.remove(&origin_clone);
+                        }
+                    }
+                });
+            }
+            set_site_info_perm_ui(&ui, pk, val);
+            ui.set_site_info_status_note(SharedString::from(if is_incognito {
+                "Updated for session · Reload to apply"
+            } else {
+                "Saved · Reload to apply"
+            }));
+            ui.set_site_info_needs_reload(true);
+            c.sync(&ui, false);
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_reset_current_site_permissions_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let (target_url, is_incognito) = {
+                let saved = c.site_info_target.borrow();
+                if !saved.1.is_empty() {
+                    (saved.1.clone(), saved.2)
+                } else if let Some(active) = c.tm.active_tab() {
+                    (active.url, active.is_incognito)
+                } else {
+                    return;
+                }
+            };
+            let origin = BrowserEngineModule::origin_key_from_url(&target_url);
+            if !is_http_origin(&origin) {
+                return;
+            }
+            c.eng.reset_origin_permissions(is_incognito, &origin);
+            if !is_incognito {
+                let origin_clone = origin.clone();
+                c.ss.update(|s| {
+                    s.site_permissions.remove(&origin_clone);
+                });
+            }
+            sync_site_info_perms_ui(&ui, &HashMap::new());
+            ui.set_site_info_status_note(SharedString::from("Permissions reset · Reload to apply"));
+            ui.set_site_info_needs_reload(true);
+            c.sync(&ui, false);
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_clear_current_site_data_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let (target_tid, target_url) = {
+                let saved = c.site_info_target.borrow();
+                if !saved.0.is_empty() && !saved.1.is_empty() {
+                    (saved.0.clone(), saved.1.clone())
+                } else if let Some(active) = c.tm.active_tab() {
+                    (active.id, active.url)
+                } else {
+                    return;
+                }
+            };
+            let origin = BrowserEngineModule::origin_key_from_url(&target_url);
+            if !is_http_origin(&origin) {
+                return;
+            }
+            c.eng.clear_site_data(&target_tid, &origin);
+            ui.set_site_info_status_note(SharedString::from(format!(
+                "Cleared cookies & data for {}",
+                origin_display_host(&origin)
+            )));
+            ui.set_site_info_needs_reload(true);
+        });
+    }
+
     {
         let c = ctx.clone();
         app.on_respond_external_protocol_requested(move |prompt_id, allow, remember| {
@@ -4758,6 +5288,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.invoke_clear_text_focus();
                     let cur_panel = ui.get_active_panel();
                     if cur_panel == "omnibox"
+                        || cur_panel == "site-info"
                         || cur_panel == "url-menu"
                         || cur_panel == "page-menu"
                         || cur_panel == "menu"
@@ -5361,13 +5892,86 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         };
                         (ev.x as f32 + border_logical, ev.y as f32 + header_logical)
                     };
+                    let is_split_ctx = ev.tab_id == "__split_pane__" && ui.get_split_tabs_enabled();
+                    let active_tab = c.tm.active_tab();
+                    let resolved_url = if !ev.page_url.trim().is_empty() {
+                        ev.page_url.clone()
+                    } else if is_split_ctx {
+                        ui.get_split_url().to_string()
+                    } else {
+                        active_tab
+                            .as_ref()
+                            .map(|t| t.url.clone())
+                            .unwrap_or_default()
+                    };
+                    let ctx_internal = resolved_url.is_empty()
+                        || resolved_url.starts_with("kestrel://")
+                        || resolved_url.starts_with("about:");
+                    let (ctx_back, ctx_fwd, ctx_loading) = if is_split_ctx {
+                        (
+                            ui.get_split_can_go_back(),
+                            ui.get_split_can_go_forward(),
+                            ui.get_split_is_loading(),
+                        )
+                    } else {
+                        (
+                            ui.get_can_go_back(),
+                            ui.get_can_go_forward(),
+                            ui.get_is_page_loading(),
+                        )
+                    };
+                    let ctx_bm = !ctx_internal && c.bs.is_bookmarked(&resolved_url);
+                    *c.ctx_page_target.borrow_mut() = (ev.tab_id.clone(), resolved_url.clone());
+
+                    let link_text_owned = {
+                        let t = ev.title_text.trim();
+                        if !t.is_empty() {
+                            t.to_string()
+                        } else if !ev.link_url.trim().is_empty() {
+                            ev.selection_text.trim().to_string()
+                        } else {
+                            String::new()
+                        }
+                    };
+                    let selection_preview_owned = {
+                        let collapsed = ev
+                            .selection_text
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if collapsed.chars().count() > 24 {
+                            let head: String = collapsed.chars().take(24).collect();
+                            format!("{}…", head)
+                        } else {
+                            collapsed
+                        }
+                    };
+                    let ef = ev.edit_state_flags;
+                    let has_ef = ef != 0;
+
                     ui.set_ctx_page_x(px);
                     ui.set_ctx_page_y(py);
                     ui.set_ctx_link_url(SharedString::from(ev.link_url));
+                    ui.set_ctx_link_text(SharedString::from(link_text_owned));
                     ui.set_ctx_src_url(SharedString::from(ev.src_url));
+                    ui.set_ctx_page_url(SharedString::from(resolved_url));
                     ui.set_ctx_selection_text(SharedString::from(ev.selection_text));
+                    ui.set_ctx_selection_preview(SharedString::from(selection_preview_owned));
                     ui.set_ctx_page_editable(ev.is_editable);
+                    ui.set_ctx_can_undo(!has_ef || (ef & (1 << 0)) != 0);
+                    ui.set_ctx_can_redo(!has_ef || (ef & (1 << 1)) != 0);
+                    ui.set_ctx_can_cut(!has_ef || (ef & (1 << 2)) != 0);
+                    ui.set_ctx_can_copy(!has_ef || (ef & (1 << 3)) != 0);
+                    ui.set_ctx_can_paste(!has_ef || (ef & (1 << 4)) != 0);
+                    ui.set_ctx_can_select_all(!has_ef || (ef & (1 << 6)) != 0);
                     ui.set_ctx_page_is_image(ev.is_image);
+                    ui.set_ctx_page_is_split(is_split_ctx);
+                    ui.set_ctx_page_is_internal(ctx_internal);
+                    ui.set_ctx_page_can_back(ctx_back);
+                    ui.set_ctx_page_can_forward(ctx_fwd);
+                    ui.set_ctx_page_is_loading(ctx_loading);
+                    ui.set_ctx_page_bookmarked(ctx_bm);
+                    ui.set_page_menu_more_open(false);
                     c.eng.set_ui_holds_focus(true);
                     c.eng.focus_parent_window();
                     ui.set_active_panel(SharedString::from("page-menu"));
@@ -5515,6 +6119,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ui) = weak.upgrade() {
                 ui.set_active_panel(SharedString::from("crash-report"));
                 ui.invoke_panel_changed(SharedString::from("crash-report"));
+            }
+        });
+    }
+
+    if initial_url_cli.is_some() {
+        let c = ctx.clone();
+        slint::Timer::single_shot(Duration::from_millis(80), move || {
+            if let Some(ui) = c.ui() {
+                if let Some(tab) = c.tm.active_tab() {
+                    c.nav_and_sync(&ui, &tab.id, &tab.url, true);
+                }
             }
         });
     }

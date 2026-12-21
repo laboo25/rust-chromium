@@ -183,6 +183,7 @@ export function BrowserSimulatorModule({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [addShortcutOpen, setAddShortcutOpen] = useState(false);
   const [devToolsOpen, setDevToolsOpen] = useState(false);
   const [windowPreset, setWindowPreset] = useState<'compact' | 'default' | 'max'>('default');
   const [bgPreset, setBgPreset] = useState<HomeBgPreset>('default');
@@ -264,6 +265,7 @@ export function BrowserSimulatorModule({
     ]);
     setNewShortcutTitle('');
     setNewShortcutUrl('');
+    setAddShortcutOpen(false);
   };
 
   const handleRemoveShortcut = (index: number) => {
@@ -397,28 +399,82 @@ export function BrowserSimulatorModule({
             </form>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {shortcuts.map((dest) => (
-                <button
-                  key={`${dest.url}-${dest.title}`}
-                  type="button"
-                  onClick={() => onNavigate(dest.url)}
-                  className={`group rounded-xl border p-3.5 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+              {shortcuts.map((dest, idx) => (
+                <div
+                  key={`${dest.url}-${dest.title}-${idx}`}
+                  className={`group relative rounded-xl border p-3.5 text-left transition-colors duration-150 ${
                     pageDarkSurface || isVivid
                       ? 'border-slate-700/80 bg-slate-900/75 text-slate-100 hover:border-blue-400/70'
                       : 'border-slate-200 bg-slate-50 text-slate-900 hover:border-blue-500/60 hover:bg-white'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold truncate">{dest.title}</span>
-                    <Globe className="h-3.5 w-3.5 shrink-0 opacity-60 group-hover:text-blue-500 group-hover:opacity-100" />
-                  </div>
-                  <p className="mt-1 font-mono text-token-xs opacity-65 truncate">
-                    {dest.url}
-                  </p>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(dest.url)}
+                    className="w-full text-left focus-visible:outline-2 focus-visible:outline-blue-600"
+                  >
+                    <div className="flex items-center justify-between gap-2 pr-4">
+                      <span className="text-xs font-semibold truncate">{dest.title}</span>
+                      <Globe className="h-3.5 w-3.5 shrink-0 opacity-60 group-hover:text-blue-500 group-hover:opacity-100" />
+                    </div>
+                    <p className="mt-1 font-mono text-token-xs opacity-65 truncate">
+                      {dest.url}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${dest.title}`}
+                    onClick={() => handleRemoveShortcut(idx)}
+                    className="absolute right-1.5 top-1.5 rounded p-0.5 opacity-60 hover:opacity-100 hover:bg-black/10"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
               ))}
             </div>
+
+            {shortcuts.length < 12 && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomizeOpen(false);
+                    setAddShortcutOpen(true);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-semibold shadow-sm transition-colors ${
+                    pageDarkSurface || isVivid
+                      ? 'border-slate-700/80 bg-slate-900/80 text-slate-100 hover:border-blue-400/70'
+                      : 'border-slate-200 bg-white text-slate-800 hover:border-blue-500/60 hover:bg-slate-50'
+                  }`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add shortcut</span>
+                </button>
+              </div>
+            )}
           </div>
+
+          {/* Floating Bottom-Right Customize Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setHistoryOpen(false);
+              setMenuOpen(false);
+              setOpenPopupExtId(null);
+              setAddShortcutOpen(false);
+              setCustomizeOpen((prev) => !prev);
+            }}
+            className={`absolute right-4 bottom-4 z-10 inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold shadow-md transition-colors ${
+              customizeOpen
+                ? 'border-[var(--accent-primary)] btn-token-primary'
+                : pageDarkSurface || isVivid
+                  ? 'border-slate-700/80 bg-slate-900/85 text-slate-100 hover:border-blue-400/70'
+                  : 'border-slate-200 bg-white text-slate-800 hover:border-blue-500/60 hover:bg-slate-50'
+            }`}
+          >
+            <Palette className="h-3.5 w-3.5" />
+            <span>Customize</span>
+          </button>
         </div>
       );
     }
@@ -435,7 +491,7 @@ export function BrowserSimulatorModule({
               <div>
                 <h2 className="text-xl font-bold">Customize Home Page</h2>
                 <p className="text-xs text-ink-secondary mt-0.5">
-                  Configure appearance, wallpaper presets, and link shortcuts outside the Home Page.
+                  Configure browser appearance and wallpaper presets.
                 </p>
               </div>
               <button
@@ -484,65 +540,9 @@ export function BrowserSimulatorModule({
               </div>
             </div>
 
-            <div className="rounded-xl border border-hairline bg-chrome p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-ink">
-                  Link Shortcuts ({shortcuts.length}/12)
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShortcuts(DEFAULT_SIM_SHORTCUTS)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:bg-subtle"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>Restore Defaults</span>
-                </button>
-              </div>
-
-              <form onSubmit={handleAddShortcut} className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  value={newShortcutTitle}
-                  onChange={(e) => setNewShortcutTitle(e.target.value)}
-                  placeholder="Shortcut title"
-                  className="flex-1 min-w-[140px] rounded-lg border border-hairline bg-surface px-3 py-1.5 text-xs text-ink outline-none focus:border-blue-600"
-                />
-                <input
-                  type="text"
-                  value={newShortcutUrl}
-                  onChange={(e) => setNewShortcutUrl(e.target.value)}
-                  placeholder="https://example.com"
-                  className="flex-1 min-w-[180px] rounded-lg border border-hairline bg-surface px-3 py-1.5 text-xs font-mono text-ink outline-none focus:border-blue-600"
-                />
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-                >
-                  Add Shortcut
-                </button>
-              </form>
-
-              <div className="space-y-1.5">
-                {shortcuts.map((sc, idx) => (
-                  <div
-                    key={`${sc.url}-${idx}`}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-surface px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-ink truncate">{sc.title}</p>
-                      <p className="text-token-xs font-mono text-ink-muted truncate">{sc.url}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveShortcut(idx)}
-                      aria-label={`Remove ${sc.title}`}
-                      className="rounded p-1 text-ink-muted hover:bg-subtle hover:text-red-500"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
+            <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 px-4 py-3 text-xs text-ink">
+              Shortcuts are managed separately on the New Tab page using the{' '}
+              <span className="font-semibold">Add shortcut</span> button or the remove icon on each tile.
             </div>
           </div>
         </div>
@@ -953,24 +953,13 @@ export function BrowserSimulatorModule({
               <Clock className="h-4 w-4" />
             </IconActionButton>
             <IconActionButton
-              label="Customize Home Page"
-              active={customizeOpen || activeTab?.url === internalUrl('customize')}
-              onClick={() => {
-                setOpenPopupExtId(null);
-                setHistoryOpen(false);
-                setMenuOpen(false);
-                setCustomizeOpen((prev) => !prev);
-              }}
-            >
-              <Palette className="h-4 w-4" />
-            </IconActionButton>
-            <IconActionButton
               label="Browser Menu"
               active={menuOpen}
               onClick={() => {
                 setOpenPopupExtId(null);
                 setHistoryOpen(false);
                 setCustomizeOpen(false);
+                setAddShortcutOpen(false);
                 setMenuOpen((prev) => !prev);
               }}
             >
@@ -979,11 +968,12 @@ export function BrowserSimulatorModule({
           </div>
 
           {/* Click-outside backdrop to dismiss open popovers */}
-          {(customizeOpen || historyOpen || menuOpen || openPopupExtId !== null) && (
+          {(customizeOpen || addShortcutOpen || historyOpen || menuOpen || openPopupExtId !== null) && (
             <div
               className="fixed inset-0 z-10"
               onClick={() => {
                 setCustomizeOpen(false);
+                setAddShortcutOpen(false);
                 setHistoryOpen(false);
                 setMenuOpen(false);
                 setOpenPopupExtId(null);
@@ -1069,123 +1059,7 @@ export function BrowserSimulatorModule({
             </div>
           )}
 
-          {/* Dedicated Customize Home Page Popup */}
-          {customizeOpen && (
-            <div className="absolute right-12 top-12 z-20 w-80 max-h-[420px] overflow-y-auto rounded-xl border border-hairline bg-surface p-3.5 shadow-lg space-y-3">
-              <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
-                <div className="flex items-center gap-2">
-                  <Palette className="h-4 w-4 text-blue-600" />
-                  <h3 className="text-xs font-semibold text-ink">Customize Home Page</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onNavigate('kestrel://customize');
-                    setCustomizeOpen(false);
-                  }}
-                  className="text-token-xs font-semibold text-accent hover:underline"
-                >
-                  Open Page
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between rounded-lg bg-chrome px-2.5 py-2">
-                <span className="text-xs font-medium text-ink">Browser Theme</span>
-                <button
-                  type="button"
-                  onClick={onToggleDarkMode}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-surface px-2.5 py-1 text-token-xs font-semibold text-ink hover:bg-subtle"
-                >
-                  {darkMode ? <Sun className="h-3 w-3" /> : <Moon className="h-3 w-3" />}
-                  <span>{darkMode ? 'Dark' : 'Light'}</span>
-                </button>
-              </div>
-
-              <div className="space-y-1.5">
-                <p className="text-token-xs font-semibold text-ink-secondary">
-                  Background Preset
-                </p>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(Object.keys(BG_PRESET_CLASSES) as HomeBgPreset[]).map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setBgPreset(preset)}
-                      className={`rounded-md border px-2 py-1 text-token-xs font-medium transition-colors ${
-                        bgPreset === preset
-                          ? 'border-[var(--accent-primary)] btn-token-primary'
-                          : 'border-hairline bg-chrome text-ink hover:bg-subtle'
-                      }`}
-                    >
-                      {BG_PRESET_CLASSES[preset].label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="border-t border-hairline pt-2.5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <p className="text-token-xs font-semibold text-ink-secondary">
-                    Link Shortcuts ({shortcuts.length}/12)
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setShortcuts(DEFAULT_SIM_SHORTCUTS)}
-                    className="inline-flex items-center gap-1 text-token-xs font-medium text-accent hover:underline"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>Restore</span>
-                  </button>
-                </div>
-
-                <form onSubmit={handleAddShortcut} className="space-y-1.5">
-                  <input
-                    type="text"
-                    value={newShortcutTitle}
-                    onChange={(e) => setNewShortcutTitle(e.target.value)}
-                    placeholder="Title (e.g. GitHub)"
-                    className="w-full rounded-md border border-hairline bg-canvas px-2.5 py-1 text-xs text-ink outline-none focus:border-blue-600"
-                  />
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={newShortcutUrl}
-                      onChange={(e) => setNewShortcutUrl(e.target.value)}
-                      placeholder="https://github.com"
-                      className="min-w-0 flex-1 rounded-md border border-hairline bg-canvas px-2.5 py-1 font-mono text-xs text-ink outline-none focus:border-blue-600"
-                    />
-                    <button
-                      type="submit"
-                      className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-700 shrink-0"
-                    >
-                      Add
-                    </button>
-                  </div>
-                </form>
-
-                <div className="max-h-28 overflow-y-auto space-y-1">
-                  {shortcuts.map((sc, idx) => (
-                    <div
-                      key={`${sc.url}-${idx}`}
-                      className="flex items-center justify-between gap-2 rounded-md border border-hairline bg-chrome px-2 py-1"
-                    >
-                      <span className="truncate text-token-xs font-medium text-ink">
-                        {sc.title}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Remove ${sc.title}`}
-                        onClick={() => handleRemoveShortcut(idx)}
-                        className="rounded p-0.5 text-ink-muted hover:text-red-500"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
+          {/* Toolbar popovers continue below; Customize & Add Shortcut modals render inside viewport */}
 
           {/* 3-Dot Menu with Bookmarks */}
           {menuOpen && (
@@ -1288,8 +1162,9 @@ export function BrowserSimulatorModule({
                 <button
                   type="button"
                   onClick={() => {
-                    onNavigate(internalUrl('customize'));
                     setMenuOpen(false);
+                    setAddShortcutOpen(false);
+                    setCustomizeOpen(true);
                   }}
                   className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
                 >
@@ -1353,8 +1228,146 @@ export function BrowserSimulatorModule({
 
         {/* Simulated Web Content + Optional CEF Inspector Split */}
         <div className="grid grid-cols-1 lg:grid-cols-12">
-          <div className={devToolsOpen ? 'lg:col-span-8' : 'lg:col-span-12'}>
+          <div className={`relative ${devToolsOpen ? 'lg:col-span-8' : 'lg:col-span-12'}`}>
             {renderViewportContent()}
+
+            {/* Bottom-right Customize Home Page Modal (no shortcuts inside) */}
+            {customizeOpen && (
+              <div className="absolute right-4 bottom-14 z-20 w-80 rounded-xl border border-hairline bg-surface p-3.5 shadow-xl space-y-3">
+                <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
+                  <div className="flex items-center gap-2">
+                    <Palette className="h-4 w-4 text-blue-600" />
+                    <h3 className="text-xs font-semibold text-ink">Customize Home Page</h3>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onNavigate('kestrel://customize');
+                        setCustomizeOpen(false);
+                      }}
+                      className="text-token-xs font-semibold text-accent hover:underline"
+                    >
+                      Open Full Page
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Close Customize"
+                      onClick={() => setCustomizeOpen(false)}
+                      className="rounded p-0.5 text-ink-muted hover:bg-subtle hover:text-ink"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between rounded-lg bg-chrome px-2.5 py-2">
+                  <span className="text-xs font-medium text-ink">Browser Theme</span>
+                  <button
+                    type="button"
+                    onClick={onToggleDarkMode}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-surface px-2.5 py-1 text-token-xs font-semibold text-ink hover:bg-subtle"
+                  >
+                    {darkMode ? <Sun className="h-3 w-3" /> : <Moon className="h-3 w-3" />}
+                    <span>{darkMode ? 'Dark' : 'Light'}</span>
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-token-xs font-semibold text-ink-secondary">
+                    Background Preset
+                  </p>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(Object.keys(BG_PRESET_CLASSES) as HomeBgPreset[]).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setBgPreset(preset)}
+                        className={`rounded-md border px-2 py-1 text-token-xs font-medium transition-colors ${
+                          bgPreset === preset
+                            ? 'border-[var(--accent-primary)] btn-token-primary'
+                            : 'border-hairline bg-chrome text-ink hover:bg-subtle'
+                        }`}
+                      >
+                        {BG_PRESET_CLASSES[preset].label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Dedicated Add Shortcut Modal (separate from Customize) */}
+            {addShortcutOpen && (
+              <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/25 p-4">
+                <div className="w-full max-w-sm rounded-xl border border-hairline bg-surface p-4 shadow-xl space-y-3">
+                  <div className="flex items-center justify-between border-b border-hairline pb-2">
+                    <h3 className="text-xs font-semibold text-ink">
+                      Add Shortcut ({shortcuts.length}/12)
+                    </h3>
+                    <button
+                      type="button"
+                      aria-label="Close Add Shortcut"
+                      onClick={() => setAddShortcutOpen(false)}
+                      className="rounded p-0.5 text-ink-muted hover:bg-subtle hover:text-ink"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleAddShortcut} className="space-y-2.5">
+                    <div className="space-y-1">
+                      <label className="text-token-xs font-semibold text-ink-secondary">Name</label>
+                      <input
+                        type="text"
+                        value={newShortcutTitle}
+                        onChange={(e) => setNewShortcutTitle(e.target.value)}
+                        placeholder="e.g. YouTube"
+                        className="w-full rounded-md border border-hairline bg-canvas px-2.5 py-1.5 text-xs text-ink outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-token-xs font-semibold text-ink-secondary">URL</label>
+                      <input
+                        type="text"
+                        value={newShortcutUrl}
+                        onChange={(e) => setNewShortcutUrl(e.target.value)}
+                        placeholder="e.g. youtube.com"
+                        className="w-full rounded-md border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShortcuts(DEFAULT_SIM_SHORTCUTS);
+                          setAddShortcutOpen(false);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-hairline bg-chrome px-2.5 py-1 text-xs font-medium text-ink hover:bg-subtle"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>Restore Defaults</span>
+                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setAddShortcutOpen(false)}
+                          className="rounded-md border border-hairline bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:bg-subtle"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="rounded-md bg-blue-600 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-700"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
           </div>
 
           {devToolsOpen && (

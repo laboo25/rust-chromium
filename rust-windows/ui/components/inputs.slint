@@ -278,39 +278,89 @@ export component CompactActionButton inherits Rectangle {
     in property <bool> primary: false;
     in property <bool> active: false;
     in property <bool> danger: false;
+    in property <bool> borderless: false;
+    in property <bool> enabled: true;
+    in property <string> icon-commands: "";
+    in property <string> icon-right-commands: "";
     callback clicked();
 
-    min-width: 44px;
+    min-width: borderless ? 32px : 44px;
     height: Theme.btn-height-md;
     border-radius: Theme.radius-sm;
+    opacity: root.enabled ? 1.0 : 0.42;
     background: danger
-        ? (touch.has-hover ? Theme.status-danger-hover : Theme.status-danger)
+        ? (borderless
+            ? (touch.has-hover && root.enabled ? Theme.status-danger-subtle : transparent)
+            : (touch.has-hover && root.enabled ? Theme.status-danger-hover : Theme.status-danger))
         : ((primary || active)
-            ? (touch.has-hover ? Theme.accent-hover : Theme.accent-primary)
-            : (touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface));
-    border-width: (primary || active || danger) ? 0px : Theme.border-thin;
+            ? (borderless
+                ? Theme.accent-subtle
+                : (touch.has-hover && root.enabled ? Theme.accent-hover : Theme.accent-primary))
+            : (borderless
+                ? (touch.has-hover && root.enabled ? Theme.bg-surface-hover : transparent)
+                : (touch.has-hover && root.enabled ? Theme.bg-surface-hover : Theme.bg-surface)));
+    border-width: (primary || active || danger || borderless) ? 0px : Theme.border-thin;
     border-color: Theme.border-hairline;
     animate background { duration: Theme.anim-fast; }
 
     touch := TouchArea {
         width: 100%;
         height: 100%;
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
 
     HorizontalLayout {
-        padding-left: Theme.space-lg;
-        padding-right: Theme.space-lg;
+        padding-left: borderless ? Theme.space-sm : Theme.space-lg;
+        padding-right: borderless ? Theme.space-sm : Theme.space-lg;
+        spacing: 4px;
+        alignment: center;
+
+        if root.icon-commands != "" : VerticalLayout {
+            alignment: center;
+            Path {
+                width: 13px;
+                height: 13px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon-commands;
+                fill: borderless
+                    ? (danger ? Theme.status-danger : ((primary || active) ? Theme.accent-primary : Theme.text-secondary))
+                    : ((primary || active || danger) ? Theme.text-on-accent : Theme.text-secondary);
+                stroke: transparent;
+            }
+        }
 
         Text {
             text: label;
-            color: (primary || active || danger) ? Theme.text-on-accent : Theme.text-primary;
-            font-size: Theme.font-ui;
-            font-weight: Theme.weight-semibold;
+            color: borderless
+                ? (danger ? Theme.status-danger : ((primary || active) ? Theme.accent-primary : Theme.text-primary))
+                : ((primary || active || danger) ? Theme.text-on-accent : Theme.text-primary);
+            font-size: borderless ? Theme.font-ui-sm : Theme.font-ui;
+            font-weight: (borderless && !(primary || active)) ? Theme.weight-medium : Theme.weight-semibold;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
+        }
+
+        if root.icon-right-commands != "" : VerticalLayout {
+            alignment: center;
+            Path {
+                width: 13px;
+                height: 13px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon-right-commands;
+                fill: borderless
+                    ? (danger ? Theme.status-danger : ((primary || active) ? Theme.accent-primary : Theme.text-secondary))
+                    : ((primary || active || danger) ? Theme.text-on-accent : Theme.text-secondary);
+                stroke: transparent;
+            }
         }
     }
 }
@@ -415,16 +465,22 @@ export component MenuRowButton inherits Rectangle {
     in property <string> title;
     in property <string> subtitle: "";
     in property <string> shortcut: "";
+    in property <string> icon-commands: "";
+    in property <bool> reserve-icon-space: false;
+    in property <bool> has-submenu: false;
+    in property <bool> submenu-open: false;
     in property <bool> active: false;
     in property <bool> danger: false;
     in property <bool> compact: false;
     in property <bool> enabled: true;
     callback clicked();
 
-    height: subtitle == "" ? (compact ? 29px : Theme.input-height-md) : 46px;
+    height: subtitle == "" ? (compact ? 28px : 32px) : 44px;
     border-radius: Theme.radius-sm;
-    background: active ? Theme.accent-subtle : (touch.has-hover && enabled ? Theme.bg-surface-hover : transparent);
-    opacity: enabled ? 1.0 : 0.45;
+    background: active
+        ? Theme.accent-subtle
+        : (touch.has-hover && enabled ? Theme.bg-surface-hover : transparent);
+    opacity: enabled ? 1.0 : 0.42;
     animate background { duration: Theme.anim-fast; }
 
     touch := TouchArea {
@@ -436,10 +492,28 @@ export component MenuRowButton inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 10px;
+        padding-left: 8px;
         padding-right: 10px;
-        spacing: Theme.space-lg;
-        alignment: space-between;
+        spacing: 8px;
+
+        if icon-commands != "" || reserve-icon-space : Rectangle {
+            width: 16px;
+            background: transparent;
+
+            if icon-commands != "" : Path {
+                width: 14px;
+                height: 14px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon-commands;
+                fill: danger ? Theme.status-danger : (active ? Theme.accent-primary : Theme.text-secondary);
+                stroke: transparent;
+            }
+        }
 
         VerticalLayout {
             horizontal-stretch: 1;
@@ -450,14 +524,14 @@ export component MenuRowButton inherits Rectangle {
                 text: title;
                 color: danger ? Theme.status-danger : (active ? Theme.accent-primary : Theme.text-primary);
                 font-size: compact ? Theme.font-ui-sm : Theme.font-ui;
-                font-weight: Theme.weight-semibold;
+                font-weight: active ? Theme.weight-semibold : Theme.weight-medium;
                 overflow: elide;
             }
 
             if subtitle != "" : Text {
                 text: subtitle;
                 color: Theme.text-secondary;
-                font-size: Theme.font-sm;
+                font-size: Theme.font-xs;
                 overflow: elide;
             }
         }
@@ -466,14 +540,39 @@ export component MenuRowButton inherits Rectangle {
             text: shortcut;
             color: Theme.text-muted;
             font-size: Theme.font-xs;
+            font-weight: Theme.weight-medium;
             vertical-alignment: center;
+        }
+
+        if has-submenu : VerticalLayout {
+            alignment: center;
+            Path {
+                width: 13px;
+                height: 13px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.submenu-open ? RemixIcons.arrow-down-s-line : RemixIcons.arrow-right-s-line;
+                fill: Theme.text-muted;
+                stroke: transparent;
+            }
         }
     }
 }
 
 export component MenuDivider inherits Rectangle {
-    height: Theme.border-thin;
-    background: Theme.border-hairline;
+    height: 7px;
+    background: transparent;
+
+    Rectangle {
+        x: 8px;
+        y: 3px;
+        width: max(0px, parent.width - 16px);
+        height: Theme.border-thin;
+        background: Theme.border-hairline;
+        opacity: 0.65;
+    }
 }
 
 export component SearchEngineButton inherits Rectangle {
@@ -507,3 +606,137 @@ export component SearchEngineButton inherits Rectangle {
         }
     }
 }
+
+export component SitePermissionRow inherits Rectangle {
+    in property <string> label;
+    in property <string> perm-key;
+    in property <string> value: "ask";
+    in property <string> icon-commands: "";
+    callback changed(string, string);
+
+    height: 30px;
+    border-radius: Theme.radius-sm;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 8px;
+
+        if icon-commands != "" : Rectangle {
+            width: 16px;
+            background: transparent;
+
+            Path {
+                width: 14px;
+                height: 14px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon-commands;
+                fill: root.value == "allow"
+                    ? Theme.status-success
+                    : (root.value == "block" ? Theme.status-danger : Theme.text-secondary);
+                stroke: transparent;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: Theme.text-primary;
+            font-size: Theme.font-ui-sm;
+            font-weight: Theme.weight-medium;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                height: 22px;
+                border-radius: Theme.radius-sm;
+                background: Theme.bg-surface-hover;
+
+                HorizontalLayout {
+                    padding: 2px;
+                    spacing: 2px;
+
+                    Rectangle {
+                        width: 34px;
+                        height: 18px;
+                        border-radius: Theme.radius-xs;
+                        background: root.value == "ask" || root.value == "" ? Theme.bg-popover : transparent;
+
+                        ask-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.changed(root.perm-key, "ask"); }
+                        }
+
+                        Text {
+                            text: "Ask";
+                            color: root.value == "ask" || root.value == "" ? Theme.text-primary : Theme.text-muted;
+                            font-size: Theme.font-micro;
+                            font-weight: root.value == "ask" || root.value == "" ? Theme.weight-semibold : Theme.weight-medium;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 38px;
+                        height: 18px;
+                        border-radius: Theme.radius-xs;
+                        background: root.value == "allow" ? Theme.status-success-subtle : transparent;
+
+                        allow-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.changed(root.perm-key, "allow"); }
+                        }
+
+                        Text {
+                            text: "Allow";
+                            color: root.value == "allow" ? Theme.status-success : Theme.text-muted;
+                            font-size: Theme.font-micro;
+                            font-weight: root.value == "allow" ? Theme.weight-semibold : Theme.weight-medium;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 38px;
+                        height: 18px;
+                        border-radius: Theme.radius-xs;
+                        background: root.value == "block" ? Theme.status-danger-subtle : transparent;
+
+                        block-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.changed(root.perm-key, "block"); }
+                        }
+
+                        Text {
+                            text: "Block";
+                            color: root.value == "block" ? Theme.status-danger : Theme.text-muted;
+                            font-size: Theme.font-micro;
+                            font-weight: root.value == "block" ? Theme.weight-semibold : Theme.weight-medium;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

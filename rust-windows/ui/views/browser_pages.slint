@@ -27,7 +27,7 @@ import { HistoryPage } from "./history_page.slint";
 
 export component BrowserSystemPages inherits Rectangle {
     in property <string> active-page: Theme.url-settings;
-    in property <string> app-version: "v0.1.0-alpha.64";
+    in property <string> app-version: "v0.1.0-alpha.70";
     in property <bool> show-home-button: true;
     in property <bool> developer-mode: false;
     in property <string> default-search-engine: "duckduckgo";
@@ -1093,83 +1093,9 @@ export component BrowserSystemPages inherits Rectangle {
                             }
                         }
 
-                        SectionCard {
-                            HorizontalLayout {
-                                alignment: space-between;
-
-                                Text {
-                                    text: "Link Shortcuts (" + root.speed-dials-count + "/12)";
-                                    color: Theme.text-primary;
-                                    font-size: Theme.font-title;
-                                    font-weight: Theme.weight-bold;
-                                    vertical-alignment: center;
-                                }
-
-                                CompactActionButton {
-                                    height: Theme.btn-height-sm;
-                                    label: "Restore Default Shortcuts";
-                                    clicked => { root.reset-shortcuts(); }
-                                }
-                            }
-
-                            if root.speed-dials-count < 12 : HorizontalLayout {
-                                spacing: Theme.space-md;
-
-                                SearchPillInput {
-                                    horizontal-stretch: 1;
-                                    pill-radius: Theme.radius-sm;
-                                    text <=> root.new-shortcut-title;
-                                    placeholder: "Shortcut Name (e.g. YouTube)";
-                                }
-
-                                SearchPillInput {
-                                    horizontal-stretch: 2;
-                                    pill-radius: Theme.radius-sm;
-                                    text <=> root.new-shortcut-url;
-                                    placeholder: "URL (e.g. youtube.com)";
-                                    submitted(u) => {
-                                        if (u != "") {
-                                            root.add-shortcut(root.new-shortcut-title, u);
-                                            root.new-shortcut-title = "";
-                                            root.new-shortcut-url = "";
-                                        }
-                                    }
-                                }
-
-                                CompactActionButton {
-                                    height: Theme.btn-height-lg;
-                                    label: "Add Shortcut";
-                                    primary: true;
-                                    clicked => {
-                                        if (root.new-shortcut-url != "") {
-                                            root.add-shortcut(root.new-shortcut-title, root.new-shortcut-url);
-                                            root.new-shortcut-title = "";
-                                            root.new-shortcut-url = "";
-                                        }
-                                    }
-                                }
-                            }
-
-                            if root.speed-dials-count == 0 : Text {
-                                text: "No shortcuts configured. Add one above or click Restore Default Shortcuts.";
-                                color: Theme.text-secondary;
-                                font-size: Theme.font-ui;
-                            }
-
-                            for sc in root.speed-dials-row1 : ShortcutRowItem {
-                                item: sc;
-                                remove-clicked(id) => { root.remove-shortcut(id); }
-                            }
-
-                            for sc in root.speed-dials-row2 : ShortcutRowItem {
-                                item: sc;
-                                remove-clicked(id) => { root.remove-shortcut(id); }
-                            }
-
-                            for sc in root.speed-dials-row3 : ShortcutRowItem {
-                                item: sc;
-                                remove-clicked(id) => { root.remove-shortcut(id); }
-                            }
+                        StatusBanner {
+                            icon-commands: RemixIcons.add-line;
+                            message: "Shortcuts are managed directly on the New Tab page — use the Add shortcut button or remove icon on any shortcut tile.";
                         }
                     }
                 }

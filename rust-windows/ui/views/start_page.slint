@@ -20,8 +20,11 @@ export component StartPage inherits Rectangle {
     in-out property <[SpeedDialItemData]> speed-dials-row1: [];
     in-out property <[SpeedDialItemData]> speed-dials-row2: [];
     in-out property <[SpeedDialItemData]> speed-dials-row3: [];
+    in-out property <int> speed-dials-count: 0;
 
     in property <bool> is-incognito: false;
+    in property <bool> show-customize-button: true;
+    in property <bool> customize-active: false;
     in property <string> background-preset: "default";
     in property <bool> has-background-image: false;
     in property <image> background-image;
@@ -35,6 +38,9 @@ export component StartPage inherits Rectangle {
     callback clear-history-requested();
     callback engine-changed(string);
     callback focus-parent-requested();
+    callback customize-requested();
+    callback add-shortcut-requested();
+    callback remove-shortcut-requested(string);
 
     background: Theme.start-bg(root.background-preset);
     clip: true;
@@ -303,8 +309,9 @@ export component StartPage inherits Rectangle {
                                 max-width: 182px;
                                 horizontal-stretch: 1;
                                 item: dial;
-                                removable: false;
+                                removable: true;
                                 open-url(target) => { root.open-url-requested(target); }
+                                remove-id(id) => { root.remove-shortcut-requested(id); }
                             }
                         }
 
@@ -317,8 +324,9 @@ export component StartPage inherits Rectangle {
                                 max-width: 182px;
                                 horizontal-stretch: 1;
                                 item: dial;
-                                removable: false;
+                                removable: true;
                                 open-url(target) => { root.open-url-requested(target); }
+                                remove-id(id) => { root.remove-shortcut-requested(id); }
                             }
                         }
 
@@ -331,12 +339,106 @@ export component StartPage inherits Rectangle {
                                 max-width: 182px;
                                 horizontal-stretch: 1;
                                 item: dial;
-                                removable: false;
+                                removable: true;
                                 open-url(target) => { root.open-url-requested(target); }
+                                remove-id(id) => { root.remove-shortcut-requested(id); }
+                            }
+                        }
+
+                        // Standalone Add Shortcut button (separate from Customize, browser standard)
+                        if root.speed-dials-count < 12 : HorizontalLayout {
+                            alignment: center;
+                            padding-top: Theme.space-xs;
+
+                            Rectangle {
+                                height: Theme.btn-height-lg;
+                                border-radius: Theme.radius-search;
+                                background: add-sc-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-card;
+                                border-width: Theme.border-thin;
+                                border-color: add-sc-touch.has-hover ? Theme.accent-primary : Theme.border-hairline;
+                                drop-shadow-blur: 10px;
+                                drop-shadow-offset-y: 2px;
+                                drop-shadow-color: Theme.shadow-popup;
+                                animate background { duration: Theme.anim-fast; }
+
+                                add-sc-touch := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.add-shortcut-requested(); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 16px;
+                                    spacing: Theme.space-sm;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        VectorIcon {
+                                            icon-commands: RemixIcons.add-line;
+                                            icon-color: add-sc-touch.has-hover ? Theme.accent-primary : Theme.text-secondary;
+                                            icon-size: Theme.icon-sm;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: "Add shortcut";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-ui;
+                                        font-weight: Theme.weight-semibold;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Floating Bottom-Right Customize Button (Chrome/Edge style)
+    if root.show-customize-button : Rectangle {
+        x: parent.width - self.width - 20px;
+        y: parent.height - self.height - 18px;
+        height: Theme.btn-height-lg;
+        border-radius: Theme.radius-search;
+        background: cust-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-card;
+        border-width: Theme.border-thin;
+        border-color: (root.customize-active || cust-touch.has-hover) ? Theme.accent-primary : Theme.border-hairline;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.shadow-popup;
+        animate background { duration: Theme.anim-fast; }
+
+        cust-touch := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            clicked => { root.customize-requested(); }
+        }
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 16px;
+            spacing: Theme.space-sm;
+
+            VerticalLayout {
+                alignment: center;
+                VectorIcon {
+                    icon-commands: RemixIcons.palette-line;
+                    icon-color: root.customize-active ? Theme.accent-primary : Theme.text-primary;
+                    icon-size: Theme.icon-sm;
+                }
+            }
+
+            Text {
+                text: "Customize";
+                color: root.customize-active ? Theme.accent-primary : Theme.text-primary;
+                font-size: Theme.font-ui;
+                font-weight: Theme.weight-semibold;
+                vertical-alignment: center;
             }
         }
     }

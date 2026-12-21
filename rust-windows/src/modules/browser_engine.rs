@@ -224,6 +224,8 @@ pub struct PageContextMenuEvent {
     pub src_url: String,
     pub page_url: String,
     pub selection_text: String,
+    pub title_text: String,
+    pub edit_state_flags: u32,
     pub is_editable: bool,
     pub is_image: bool,
 }
@@ -3381,6 +3383,14 @@ unsafe extern "system" fn cmh_run_context_menu(
         .get_selection_text
         .map(|f| consume_cef_userfree_string(f(params)))
         .unwrap_or_default();
+    let title_text = (*params)
+        .get_title_text
+        .map(|f| consume_cef_userfree_string(f(params)))
+        .unwrap_or_default();
+    let edit_state_flags = (*params)
+        .get_edit_state_flags
+        .map(|f| f(params))
+        .unwrap_or(0);
     let is_editable = (*params).is_editable.map(|f| f(params) != 0).unwrap_or(false);
     let has_img = (*params)
         .has_image_contents
@@ -3402,6 +3412,8 @@ unsafe extern "system" fn cmh_run_context_menu(
                 src_url,
                 page_url,
                 selection_text,
+                title_text,
+                edit_state_flags,
                 is_editable,
                 is_image,
             });
@@ -4863,6 +4875,7 @@ struct KestrelClearDataTask {
     browser_ptrs: Vec<usize>,
     clear_cookies: bool,
     clear_cache_and_storage: bool,
+    target_origin: Option<String>,
 }
 
 impl KestrelClearDataTask {
@@ -4871,6 +4884,7 @@ impl KestrelClearDataTask {
         browser_ptrs: Vec<usize>,
         clear_cookies: bool,
         clear_cache_and_storage: bool,
+        target_origin: Option<String>,
     ) -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefTask {
@@ -4887,6 +4901,7 @@ impl KestrelClearDataTask {
             browser_ptrs,
             clear_cookies,
             clear_cache_and_storage,
+            target_origin,
         }))
     }
 }
@@ -4968,7 +4983,22 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
             if let Some(del_fn) = (*cm).delete_cookies {
                 // `delete_cookies` adopts the callback's initial reference via CefCToCpp::Wrap.
                 let cb = KestrelDeleteCookiesCallback::new_raw();
-                del_fn(cm, std::ptr::null(), std::ptr::null(), cb as *mut CefDeleteCookiesCallback);
+                if let Some(origin) = this.target_origin.as_deref() {
+                    let owned_url = OwnedCefString::from_str(origin);
+                    del_fn(
+                        cm,
+                        &owned_url.raw,
+                        std::ptr::null(),
+                        cb as *mut CefDeleteCookiesCallback,
+                    );
+                } else {
+                    del_fn(
+                        cm,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        cb as *mut CefDeleteCookiesCallback,
+                    );
+                }
             }
             if let Some(flush_fn) = (*cm).flush_store {
                 flush_fn(cm, std::ptr::null_mut());
@@ -4987,15 +5017,30 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
                     let host = get_host(browser);
                     if !host.is_null() {
                         if let Some(send_cdp) = (*host).send_dev_tools_message {
-                            if this.clear_cache_and_storage {
-                                let cache_msg = br#"{"id":9101,"method":"Network.clearBrowserCache"}"#;
-                                send_cdp(host, cache_msg.as_ptr() as *const c_void, cache_msg.len());
-                                let storage_msg = br#"{"id":9102,"method":"Storage.clearDataForOrigin","params":{"origin":"*","storageTypes":"all"}}"#;
-                                send_cdp(host, storage_msg.as_ptr() as *const c_void, storage_msg.len());
-                            }
-                            if this.clear_cookies {
-                                let cookies_msg = br#"{"id":9103,"method":"Network.clearBrowserCookies"}"#;
-                                send_cdp(host, cookies_msg.as_ptr() as *const c_void, cookies_msg.len());
+                            if let Some(origin) = this.target_origin.as_deref() {
+                                if this.clear_cache_and_storage {
+                                    let payload = serde_json::json!({
+                                        "id": 9104,
+                                        "method": "Storage.clearDataForOrigin",
+                                        "params": {
+                                            "origin": origin,
+                                            "storageTypes": "all"
+                                        }
+                                    })
+                                    .to_string();
+                                    send_cdp(host, payload.as_ptr() as *const c_void, payload.len());
+                                }
+                            } else {
+                                if this.clear_cache_and_storage {
+                                    let cache_msg = br#"{"id":9101,"method":"Network.clearBrowserCache"}"#;
+                                    send_cdp(host, cache_msg.as_ptr() as *const c_void, cache_msg.len());
+                                    let storage_msg = br#"{"id":9102,"method":"Storage.clearDataForOrigin","params":{"origin":"*","storageTypes":"all"}}"#;
+                                    send_cdp(host, storage_msg.as_ptr() as *const c_void, storage_msg.len());
+                                }
+                                if this.clear_cookies {
+                                    let cookies_msg = br#"{"id":9103,"method":"Network.clearBrowserCookies"}"#;
+                                    send_cdp(host, cookies_msg.as_ptr() as *const c_void, cookies_msg.len());
+                                }
                             }
                         }
                         if let Some(rel) = (*host).base.release {
@@ -7589,6 +7634,84 @@ impl BrowserEngineModule {
         }
     }
 
+    pub fn origin_key_from_url(url: &str) -> String {
+        canonical_origin_key(url)
+    }
+
+    pub fn get_origin_permissions(
+        &self,
+        is_incognito: bool,
+        origin: &str,
+    ) -> HashMap<String, String> {
+        let key = canonical_origin_key(origin);
+        if key.is_empty() {
+            return HashMap::new();
+        }
+        shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| {
+                let store = if is_incognito {
+                    &s.incognito_site_permissions
+                } else {
+                    &s.persistent_site_permissions
+                };
+                store.get(&key).cloned()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn set_origin_permission(
+        &self,
+        is_incognito: bool,
+        origin: &str,
+        perm_key: &str,
+        decision: &str,
+    ) {
+        let key = canonical_origin_key(origin);
+        if key.is_empty() || perm_key.trim().is_empty() {
+            return;
+        }
+        if let Ok(mut s) = shared_state().lock() {
+            let store = if is_incognito {
+                &mut s.incognito_site_permissions
+            } else {
+                &mut s.persistent_site_permissions
+            };
+            match decision {
+                "allow" | "block" => {
+                    store
+                        .entry(key)
+                        .or_default()
+                        .insert(perm_key.to_string(), decision.to_string());
+                }
+                _ => {
+                    if let Some(map) = store.get_mut(&key) {
+                        map.remove(perm_key);
+                        if map.is_empty() {
+                            store.remove(&key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn reset_origin_permissions(&self, is_incognito: bool, origin: &str) {
+        let key = canonical_origin_key(origin);
+        if key.is_empty() {
+            return;
+        }
+        if let Ok(mut s) = shared_state().lock() {
+            let store = if is_incognito {
+                &mut s.incognito_site_permissions
+            } else {
+                &mut s.persistent_site_permissions
+            };
+            store.remove(&key);
+        }
+    }
+
     pub fn pop_next_permission_prompt(&self) -> Option<SitePermissionPrompt> {
         shared_state()
             .lock()
@@ -7746,6 +7869,52 @@ impl BrowserEngineModule {
                 browser_ptrs,
                 clear_cookies,
                 clear_cache_and_storage,
+                None,
+            );
+            let raw_task = task as *mut CefTask;
+            // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
+            let _posted = post_cef_ui_task(raw_task);
+        }
+    }
+
+    pub fn clear_site_data(&self, tab_id: &str, origin: &str) {
+        let clean_origin = canonical_origin_key(origin);
+        if clean_origin.is_empty()
+            || (!clean_origin.starts_with("http://") && !clean_origin.starts_with("https://"))
+        {
+            return;
+        }
+        let host = extract_host_from_url(&clean_origin);
+        let cef_ready = self.is_cef_ready();
+        let browser_ptrs: Vec<usize> = if let Ok(mut shared) = shared_state().lock() {
+            if !host.is_empty() {
+                shared.allowed_insecure_hosts.remove(&host);
+            }
+            if !cef_ready {
+                return;
+            }
+            let mut retained = Vec::new();
+            if let Some(entry) = shared.tabs.get(tab_id) {
+                if entry.browser_ptr != 0 {
+                    let b = entry.browser_ptr as *mut CefBrowser;
+                    unsafe {
+                        if let Some(add_ref) = (*b).base.add_ref {
+                            add_ref(&mut (*b).base);
+                        }
+                    }
+                    retained.push(entry.browser_ptr);
+                }
+            }
+            retained
+        } else {
+            return;
+        };
+        unsafe {
+            let task = KestrelClearDataTask::new_raw(
+                browser_ptrs,
+                true,
+                true,
+                Some(clean_origin),
             );
             let raw_task = task as *mut CefTask;
             // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
