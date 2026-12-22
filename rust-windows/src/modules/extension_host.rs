@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 use std::time::Duration;
 
@@ -50,6 +51,24 @@ pub struct ContentScriptRule {
     pub run_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtensionBackground {
+    #[serde(default)]
+    pub service_worker: Option<String>,
+    #[serde(default)]
+    pub scripts: Option<Vec<String>>,
+    #[serde(default, rename = "type")]
+    pub worker_type: Option<String>,
+    #[serde(default)]
+    pub persistent: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackgroundSpec {
+    ServiceWorker { path: String, is_module: bool },
+    Scripts { paths: Vec<String> },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtensionManifest {
     pub manifest_version: u8,
@@ -78,6 +97,10 @@ pub struct ExtensionManifest {
     pub options_ui: Option<ExtensionOptionsUi>,
     #[serde(default)]
     pub content_scripts: Option<Vec<ContentScriptRule>>,
+    #[serde(default)]
+    pub background: Option<ExtensionBackground>,
+    #[serde(default)]
+    pub update_url: Option<String>,
 }
 
 impl ExtensionManifest {
@@ -185,6 +208,35 @@ pub struct LoadedExtension {
     pub blocked_count: u64,
     pub from_store: bool,
     pub source_label: String,
+    #[serde(default)]
+    pub crx_verified: bool,
+    #[serde(default)]
+    pub crx_signer: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CrxVerificationInfo {
+    pub format: String,
+    pub extension_id: Option<String>,
+    pub verified: bool,
+    pub signer_fingerprint: Option<String>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtensionUpdateResult {
+    pub ext_id: String,
+    pub name: String,
+    pub old_version: String,
+    pub new_version: Option<String>,
+    pub updated: bool,
+    pub message: String,
+}
+
+#[derive(Clone, Default)]
+struct CachedExtensionMessages {
+    raw: serde_json::Map<String, serde_json::Value>,
+    strings: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -576,6 +628,10 @@ pub struct ExtensionHostModule {
     extensions_dir: PathBuf,
     loaded: RwLock<Vec<LoadedExtension>>,
     source_labels: RwLock<HashMap<String, String>>,
+    manifest_json_cache: RwLock<HashMap<String, serde_json::Value>>,
+    messages_cache: RwLock<HashMap<String, CachedExtensionMessages>>,
+    verifications: RwLock<HashMap<String, (bool, Option<String>)>>,
+    change_epoch: AtomicU64,
 }
 
 impl ExtensionHostModule {
@@ -584,6 +640,43 @@ impl ExtensionHostModule {
             extensions_dir,
             loaded: RwLock::new(Vec::new()),
             source_labels: RwLock::new(HashMap::new()),
+            manifest_json_cache: RwLock::new(HashMap::new()),
+            messages_cache: RwLock::new(HashMap::new()),
+            verifications: RwLock::new(HashMap::new()),
+            change_epoch: AtomicU64::new(1),
+        }
+    }
+
+    pub fn change_epoch(&self) -> u64 {
+        self.change_epoch.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    fn bump_epoch(&self) {
+        self.change_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn invalidate_extension_cache(&self, ext_id: &str) {
+        if let Ok(mut mc) = self.manifest_json_cache.write() {
+            mc.remove(ext_id);
+        }
+        if let Ok(mut lc) = self.messages_cache.write() {
+            lc.remove(ext_id);
+        }
+    }
+
+    pub fn clear_extension_caches(&self) {
+        if let Ok(mut mc) = self.manifest_json_cache.write() {
+            mc.clear();
+        }
+        if let Ok(mut lc) = self.messages_cache.write() {
+            lc.clear();
+        }
+    }
+
+    fn record_verification(&self, ext_id: &str, verified: bool, signer: Option<String>) {
+        if let Ok(mut guard) = self.verifications.write() {
+            guard.insert(ext_id.to_string(), (verified, signer));
         }
     }
 
@@ -666,6 +759,15 @@ impl ExtensionHostModule {
             .to_string();
 
         let (from_store, source_label) = self.resolve_source_label(&id);
+        let (crx_verified, crx_signer) = self
+            .verifications
+            .read()
+            .ok()
+            .and_then(|m| m.get(&id).cloned())
+            .unwrap_or((false, None));
+
+        // Invalidate cached raw manifest.json & _locales messages on reload/install.
+        self.invalidate_extension_cache(&id);
 
         let entry = LoadedExtension {
             id,
@@ -675,12 +777,15 @@ impl ExtensionHostModule {
             blocked_count: 0,
             from_store,
             source_label,
+            crx_verified,
+            crx_signer,
         };
 
         if let Ok(mut list) = self.loaded.write() {
             list.retain(|e| e.id != entry.id);
             list.push(entry.clone());
         }
+        self.bump_epoch();
         Ok(entry)
     }
 
@@ -824,9 +929,19 @@ impl ExtensionHostModule {
             }
         })?;
 
+        let verify = verify_crx_package(&bytes, Some(&ext_id))
+            .map_err(|e| format!("{} signature verification failed: {}", source_label, e))?;
+        tracing::info!(
+            ext_id = %ext_id,
+            format = %verify.format,
+            verified = verify.verified,
+            note = %verify.note,
+            "Verified Chromium extension CRX"
+        );
         let target_dir = self.extensions_dir.join(&ext_id);
         extract_crx_or_zip_to_dir(&bytes, &target_dir)?;
         self.record_source_label(&ext_id, source_label);
+        self.record_verification(&ext_id, verify.verified, verify.signer_fingerprint);
         self.load_unpacked_dir(&target_dir)
     }
 
@@ -861,13 +976,17 @@ impl ExtensionHostModule {
             return self.install_from_archive_file(archive_path);
         };
 
+        let verify = verify_crx_package(&bytes, Some(&ext_id))
+            .map_err(|e| format!("Downloaded CRX signature verification failed: {}", e))?;
         let target_dir = self.extensions_dir.join(&ext_id);
         extract_crx_or_zip_to_dir(&bytes, &target_dir)?;
         self.record_source_label(&ext_id, source_label);
+        self.record_verification(&ext_id, verify.verified, verify.signer_fingerprint);
         self.load_unpacked_dir(&target_dir)
     }
 
     /// Installs a local `.crx` (CRX2/CRX3) or `.zip` Chromium extension package from disk.
+    /// When a CRX3 container carries a verified publisher ID, installs under that real 32-char ID.
     pub fn install_from_archive_file(&self, archive_path: &Path) -> Result<LoadedExtension, String> {
         let meta = fs::metadata(archive_path)
             .map_err(|e| format!("Cannot inspect {}: {}", archive_path.display(), e))?;
@@ -877,6 +996,7 @@ impl ExtensionHostModule {
         let bytes = fs::read(archive_path)
             .map_err(|e| format!("Failed reading {}: {}", archive_path.display(), e))?;
 
+        let verify = verify_crx_package(&bytes, None)?;
         let raw_stem = archive_path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -891,15 +1011,31 @@ impl ExtensionHostModule {
                 }
             })
             .collect();
-        let ext_id = if safe_id.trim_matches('-').is_empty() {
+        let ext_id = if let Some(ref crx_id) = verify.extension_id {
+            if is_chromium_extension_id(crx_id) {
+                crx_id.clone()
+            } else if safe_id.trim_matches('-').is_empty() {
+                "packaged-extension".to_string()
+            } else {
+                safe_id
+            }
+        } else if safe_id.trim_matches('-').is_empty() {
             "packaged-extension".to_string()
         } else {
             safe_id
         };
 
+        let source_label = match verify.format.as_str() {
+            "CRX3" if verify.verified => "CRX3 Verified",
+            "CRX3" => "CRX3",
+            "CRX2" => "CRX2",
+            _ => "ZIP Archive",
+        };
+
         let target_dir = self.extensions_dir.join(&ext_id);
         extract_crx_or_zip_to_dir(&bytes, &target_dir)?;
-        self.record_source_label(&ext_id, "CRX / ZIP");
+        self.record_source_label(&ext_id, source_label);
+        self.record_verification(&ext_id, verify.verified, verify.signer_fingerprint);
         self.load_unpacked_dir(&target_dir)
     }
 
@@ -941,9 +1077,14 @@ impl ExtensionHostModule {
             }
         }
         self.remove_source_label(ext_id);
+        self.invalidate_extension_cache(ext_id);
+        if let Ok(mut v) = self.verifications.write() {
+            v.remove(ext_id);
+        }
         if let Ok(mut list) = self.loaded.write() {
             list.retain(|e| e.id != ext_id);
         }
+        self.bump_epoch();
         Ok(())
     }
 
@@ -955,6 +1096,7 @@ impl ExtensionHostModule {
     }
 
     pub fn scan_workspace_extensions(&self) -> Vec<LoadedExtension> {
+        self.clear_extension_caches();
         self.load_source_labels_from_disk();
         let prev_enabled: HashMap<String, bool> = self
             .loaded
@@ -966,6 +1108,7 @@ impl ExtensionHostModule {
             if let Ok(mut list) = self.loaded.write() {
                 list.clear();
             }
+            self.bump_epoch();
             return Vec::new();
         }
 
@@ -992,13 +1135,17 @@ impl ExtensionHostModule {
             list.retain(|e| scanned_ids.contains(&e.id));
             list.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
         }
+        self.bump_epoch();
         self.list_extensions()
     }
 
     pub fn set_enabled(&self, ext_id: &str, enabled: bool) -> bool {
         if let Ok(mut list) = self.loaded.write() {
             if let Some(ext) = list.iter_mut().find(|e| e.id == ext_id) {
-                ext.enabled = enabled;
+                if ext.enabled != enabled {
+                    ext.enabled = enabled;
+                    self.bump_epoch();
+                }
                 return true;
             }
         }
@@ -1022,6 +1169,20 @@ impl ExtensionHostModule {
         resolve_safe_asset_in_dir(&ext.path, rel_path)
     }
 
+    pub fn popup_rel_path_for(&self, ext_id: &str) -> Option<String> {
+        let ext = self.get_extension(ext_id)?;
+        let rel = ext.manifest.popup_rel_path()?;
+        let _ = resolve_safe_asset_in_dir(&ext.path, rel)?;
+        Some(normalize_rel_url_path(rel))
+    }
+
+    pub fn options_rel_path_for(&self, ext_id: &str) -> Option<String> {
+        let ext = self.get_extension(ext_id)?;
+        let rel = ext.manifest.options_rel_path()?;
+        let _ = resolve_safe_asset_in_dir(&ext.path, rel)?;
+        Some(normalize_rel_url_path(rel))
+    }
+
     pub fn popup_url_for(&self, ext_id: &str) -> Option<String> {
         let ext = self.get_extension(ext_id)?;
         let rel = ext.manifest.popup_rel_path()?;
@@ -1034,6 +1195,274 @@ impl ExtensionHostModule {
         let rel = ext.manifest.options_rel_path()?;
         let resolved = resolve_safe_asset_in_dir(&ext.path, rel)?;
         Some(path_to_file_url(&resolved))
+    }
+
+    fn load_cached_messages(&self, ext_id: &str) -> CachedExtensionMessages {
+        if let Ok(cache) = self.messages_cache.read() {
+            if let Some(hit) = cache.get(ext_id) {
+                return hit.clone();
+            }
+        }
+        let Some(ext) = self.get_extension(ext_id) else {
+            return CachedExtensionMessages::default();
+        };
+        let raw = load_extension_messages_raw(&ext.path, ext.manifest.default_locale.as_deref());
+        let mut strings = HashMap::with_capacity(raw.len());
+        for (k, v) in &raw {
+            if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
+                strings.insert(k.to_ascii_lowercase(), msg.to_string());
+            }
+        }
+        let built = CachedExtensionMessages { raw, strings };
+        if let Ok(mut cache) = self.messages_cache.write() {
+            cache.insert(ext_id.to_string(), built.clone());
+        }
+        built
+    }
+
+    pub fn load_messages_for_extension(
+        &self,
+        ext_id: &str,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        self.load_cached_messages(ext_id).raw
+    }
+
+    pub fn load_string_messages_for_extension(&self, ext_id: &str) -> HashMap<String, String> {
+        self.load_cached_messages(ext_id).strings
+    }
+
+    pub fn load_manifest_json_for_extension(&self, ext_id: &str) -> serde_json::Value {
+        if let Ok(cache) = self.manifest_json_cache.read() {
+            if let Some(hit) = cache.get(ext_id) {
+                return hit.clone();
+            }
+        }
+        let Some(ext) = self.get_extension(ext_id) else {
+            return serde_json::json!({
+                "manifest_version": 3,
+                "name": "Kestrel Extension",
+                "version": "1.0"
+            });
+        };
+        let manifest_path = ext.path.join("manifest.json");
+        let parsed = fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|raw| {
+                let clean = raw.trim_start_matches('\u{feff}');
+                serde_json::from_str::<serde_json::Value>(clean).ok()
+            });
+        let mut val = parsed.unwrap_or_else(|| {
+            serde_json::to_value(&ext.manifest).unwrap_or_else(|_| serde_json::json!({}))
+        });
+        let string_msgs = self.load_string_messages_for_extension(ext_id);
+        if !string_msgs.is_empty() {
+            localize_manifest_json_value(&mut val, &string_msgs);
+        }
+        if let Ok(mut cache) = self.manifest_json_cache.write() {
+            cache.insert(ext_id.to_string(), val.clone());
+        }
+        val
+    }
+
+    /// Returns the background service worker (MV3) or background scripts (MV2) declared by an extension.
+    pub fn background_spec_for(&self, ext_id: &str) -> Option<BackgroundSpec> {
+        let ext = self.get_extension(ext_id)?;
+        let bg = ext.manifest.background.as_ref()?;
+        if let Some(sw) = bg.service_worker.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = resolve_safe_asset_in_dir(&ext.path, sw)?;
+            let is_module = bg
+                .worker_type
+                .as_deref()
+                .map(|t| t.eq_ignore_ascii_case("module"))
+                .unwrap_or(false);
+            return Some(BackgroundSpec::ServiceWorker {
+                path: normalize_rel_url_path(sw),
+                is_module,
+            });
+        }
+        if let Some(scripts) = bg.scripts.as_ref() {
+            let valid: Vec<String> = scripts
+                .iter()
+                .filter_map(|s| {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return None;
+                    }
+                    resolve_safe_asset_in_dir(&ext.path, trimmed)?;
+                    Some(normalize_rel_url_path(trimmed))
+                })
+                .collect();
+            if !valid.is_empty() {
+                return Some(BackgroundSpec::Scripts { paths: valid });
+            }
+        }
+        None
+    }
+
+    /// Lists all enabled extensions that declare an MV3 service worker or MV2 background scripts.
+    pub fn list_background_extensions(&self) -> Vec<(String, String, BackgroundSpec)> {
+        let mut out = Vec::new();
+        for ext in self.list_extensions() {
+            if !ext.enabled {
+                continue;
+            }
+            if let Some(spec) = self.background_spec_for(&ext.id) {
+                out.push((ext.id, ext.manifest.name, spec));
+            }
+        }
+        out
+    }
+
+    /// Checks installed Chromium / custom update_url extensions for newer versions, verifies CRX3 signatures,
+    /// and atomically updates them while preserving enabled state.
+    pub fn check_and_apply_updates(&self) -> Vec<ExtensionUpdateResult> {
+        let extensions = self.list_extensions();
+        let agent = ureq::AgentBuilder::new()
+            .redirects(8)
+            .timeout(Duration::from_secs(18))
+            .build();
+        let mut results = Vec::new();
+
+        for ext in extensions {
+            let update_endpoint = ext
+                .manifest
+                .update_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+                .map(str::to_string)
+                .or_else(|| {
+                    if is_chromium_extension_id(&ext.id) {
+                        if ext.source_label.contains("Edge") {
+                            Some("https://edge.microsoft.com/extensionwebstorebase/v1/crx".to_string())
+                        } else {
+                            Some("https://clients2.google.com/service/update2/crx".to_string())
+                        }
+                    } else {
+                        None
+                    }
+                });
+
+            let Some(endpoint) = update_endpoint else {
+                continue;
+            };
+            let local_ver = ext.manifest.version.trim().to_string();
+            let sep = if endpoint.contains('?') { '&' } else { '?' };
+            let check_url = format!(
+                "{}{}os=win&arch=x64&prodversion={}&x=id%3D{}%26v%3D{}%26uc",
+                endpoint,
+                sep,
+                CHROMIUM_CRX_PROD_VERSION,
+                ext.id,
+                if local_ver.is_empty() { "0.0.0" } else { local_ver.as_str() }
+            );
+
+            let xml_resp = match agent
+                .get(&check_url)
+                .set("User-Agent", "Mozilla/5.0 KestrelBrowser/131.0")
+                .call()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    results.push(ExtensionUpdateResult {
+                        ext_id: ext.id,
+                        name: ext.manifest.name,
+                        old_version: local_ver,
+                        new_version: None,
+                        updated: false,
+                        message: format!("Update check failed: {}", e),
+                    });
+                    continue;
+                }
+            };
+            let mut xml_buf = String::new();
+            if xml_resp
+                .into_reader()
+                .take(512 * 1024)
+                .read_to_string(&mut xml_buf)
+                .is_err()
+            {
+                continue;
+            }
+            let Some((remote_ver, codebase_url)) = parse_omaha_update_xml(&xml_buf) else {
+                continue;
+            };
+            if compare_ext_versions(&remote_ver, &local_ver) != std::cmp::Ordering::Greater {
+                continue;
+            }
+            let crx_resp = match agent
+                .get(&codebase_url)
+                .set("User-Agent", "Mozilla/5.0 KestrelBrowser/131.0")
+                .call()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    results.push(ExtensionUpdateResult {
+                        ext_id: ext.id,
+                        name: ext.manifest.name,
+                        old_version: local_ver,
+                        new_version: Some(remote_ver),
+                        updated: false,
+                        message: format!("Download failed: {}", e),
+                    });
+                    continue;
+                }
+            };
+            let mut bytes = Vec::with_capacity(64 * 1024);
+            if crx_resp
+                .into_reader()
+                .take((MAX_CRX_DOWNLOAD_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+                .is_err()
+                || bytes.len() > MAX_CRX_DOWNLOAD_BYTES
+            {
+                continue;
+            }
+            let expected_id = if is_chromium_extension_id(&ext.id) {
+                Some(ext.id.as_str())
+            } else {
+                None
+            };
+            let verify = match verify_crx_package(&bytes, expected_id) {
+                Ok(v) => v,
+                Err(e) => {
+                    results.push(ExtensionUpdateResult {
+                        ext_id: ext.id,
+                        name: ext.manifest.name,
+                        old_version: local_ver,
+                        new_version: Some(remote_ver),
+                        updated: false,
+                        message: format!("Rejected update (signature check failed): {}", e),
+                    });
+                    continue;
+                }
+            };
+            let was_enabled = ext.enabled;
+            if let Err(e) = extract_crx_or_zip_to_dir(&bytes, &ext.path) {
+                results.push(ExtensionUpdateResult {
+                    ext_id: ext.id,
+                    name: ext.manifest.name,
+                    old_version: local_ver,
+                    new_version: Some(remote_ver),
+                    updated: false,
+                    message: format!("Extract failed: {}", e),
+                });
+                continue;
+            }
+            self.record_verification(&ext.id, verify.verified, verify.signer_fingerprint);
+            if let Ok(reloaded) = self.load_unpacked_dir(&ext.path) {
+                self.set_enabled(&ext.id, was_enabled);
+                results.push(ExtensionUpdateResult {
+                    ext_id: ext.id,
+                    name: reloaded.manifest.name,
+                    old_version: local_ver,
+                    new_version: Some(remote_ver.clone()),
+                    updated: true,
+                    message: format!("Updated to v{}", remote_ver),
+                });
+            }
+        }
+        results
     }
 
     pub fn icon_path_for(&self, ext_id: &str) -> Option<PathBuf> {
@@ -1142,6 +1571,94 @@ pub fn path_to_file_url(path: &Path) -> String {
     format!("file:///{}", forward.trim_start_matches('/'))
 }
 
+fn normalize_rel_url_path(rel_path: &str) -> String {
+    rel_path
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string()
+}
+
+fn load_extension_messages_raw(
+    ext_dir: &Path,
+    default_locale: Option<&str>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut candidate_locales = Vec::new();
+    if let Some(def) = default_locale {
+        if !def.trim().is_empty() {
+            candidate_locales.push(def.trim().to_string());
+        }
+    }
+    for fallback in ["en", "en_US", "en_GB"] {
+        if !candidate_locales
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(fallback))
+        {
+            candidate_locales.push(fallback.to_string());
+        }
+    }
+
+    let locales_dir = ext_dir.join("_locales");
+    if let Ok(entries) = fs::read_dir(&locales_dir) {
+        let mut discovered: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        discovered.sort();
+        for loc in discovered {
+            if !candidate_locales
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case(&loc))
+            {
+                candidate_locales.push(loc);
+            }
+        }
+    }
+
+    for loc in candidate_locales {
+        let msg_path = locales_dir.join(&loc).join("messages.json");
+        if let Ok(raw) = fs::read_to_string(&msg_path) {
+            let clean = raw.trim_start_matches('\u{feff}');
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(clean)
+            {
+                if !map.is_empty() {
+                    let mut lowered = serde_json::Map::with_capacity(map.len());
+                    for (k, v) in map {
+                        lowered.insert(k.to_ascii_lowercase(), v);
+                    }
+                    return lowered;
+                }
+            }
+        }
+    }
+
+    serde_json::Map::new()
+}
+
+fn localize_manifest_json_value(val: &mut serde_json::Value, messages: &HashMap<String, String>) {
+    match val {
+        serde_json::Value::String(s) => {
+            if s.contains("__MSG_") {
+                *s = replace_msg_tokens(s, messages);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                localize_manifest_json_value(item, messages);
+            }
+        }
+        serde_json::Value::Object(obj) => {
+            for v in obj.values_mut() {
+                localize_manifest_json_value(v, messages);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn resolve_manifest_localization(ext_dir: &Path, manifest: &mut ExtensionManifest) {
     let needs_name = manifest.name.contains("__MSG_");
     let needs_desc = manifest
@@ -1153,32 +1670,11 @@ fn resolve_manifest_localization(ext_dir: &Path, manifest: &mut ExtensionManifes
         return;
     }
 
-    let mut candidate_locales = Vec::new();
-    if let Some(ref def) = manifest.default_locale {
-        if !def.trim().is_empty() {
-            candidate_locales.push(def.trim().to_string());
-        }
-    }
-    for fallback in ["en", "en_US", "en_GB"] {
-        if !candidate_locales.iter().any(|l| l.eq_ignore_ascii_case(fallback)) {
-            candidate_locales.push(fallback.to_string());
-        }
-    }
-
-    let mut messages: HashMap<String, String> = HashMap::new();
-    for loc in candidate_locales {
-        let msg_path = ext_dir.join("_locales").join(&loc).join("messages.json");
-        if let Ok(raw) = fs::read_to_string(&msg_path) {
-            if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw) {
-                for (k, v) in map {
-                    if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
-                        messages.insert(k.to_ascii_lowercase(), msg.to_string());
-                    }
-                }
-                if !messages.is_empty() {
-                    break;
-                }
-            }
+    let raw_messages = load_extension_messages_raw(ext_dir, manifest.default_locale.as_deref());
+    let mut messages: HashMap<String, String> = HashMap::with_capacity(raw_messages.len());
+    for (k, v) in raw_messages {
+        if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
+            messages.insert(k, msg.to_string());
         }
     }
     if messages.is_empty() {
@@ -1191,11 +1687,11 @@ fn resolve_manifest_localization(ext_dir: &Path, manifest: &mut ExtensionManifes
     }
 }
 
-fn replace_msg_tokens(input: &str, messages: &HashMap<String, String>) -> String {
+pub fn replace_msg_tokens(input: &str, messages: &HashMap<String, String>) -> String {
     let mut out = input.to_string();
     let mut cursor = 0usize;
     let mut replacements = 0usize;
-    while cursor < out.len() && replacements < 128 {
+    while cursor < out.len() && replacements < 256 {
         let Some(rel_start) = out[cursor..].find("__MSG_") else {
             break;
         };
@@ -1218,6 +1714,736 @@ fn replace_msg_tokens(input: &str, messages: &HashMap<String, String>) -> String
         replacements += 1;
     }
     out
+}
+
+/// Safe JSON serialization for embedding inside an inline `<script>` tag.
+fn json_for_inline_script(val: &serde_json::Value) -> String {
+    serde_json::to_string(val)
+        .unwrap_or_else(|_| "{}".to_string())
+        .replace("</", "<\\/")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// Single-source-of-truth WebExtension API polyfill injected synchronously at the
+/// start of `<head>` for HTTP-served extension popups/options pages, and reused
+/// by the fallback `file:///` / content-script shim.
+pub struct ExtensionPolyfillContext<'a> {
+    pub ext_id: &'a str,
+    pub ext_base_url: &'a str,
+    pub manifest: &'a serde_json::Value,
+    pub messages: &'a serde_json::Map<String, serde_json::Value>,
+    pub storage_local: &'a serde_json::Value,
+    pub storage_sync: &'a serde_json::Value,
+    pub active_tab_url: &'a str,
+    pub active_tab_title: &'a str,
+    pub active_tab_incognito: bool,
+    pub options_url: Option<&'a str>,
+    pub popup_url: Option<&'a str>,
+    pub api_base_url: Option<&'a str>,
+    pub is_popup: bool,
+}
+
+pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String {
+    let ext_id_json = json_for_inline_script(&serde_json::Value::String(ctx.ext_id.to_string()));
+    let ext_base_json =
+        json_for_inline_script(&serde_json::Value::String(ctx.ext_base_url.to_string()));
+    let manifest_json = json_for_inline_script(ctx.manifest);
+    let messages_json = json_for_inline_script(&serde_json::Value::Object(ctx.messages.clone()));
+    let local_json = json_for_inline_script(ctx.storage_local);
+    let sync_json = json_for_inline_script(ctx.storage_sync);
+    let tab_url_json =
+        json_for_inline_script(&serde_json::Value::String(ctx.active_tab_url.to_string()));
+    let tab_title_json =
+        json_for_inline_script(&serde_json::Value::String(ctx.active_tab_title.to_string()));
+    let tab_incog_js = if ctx.active_tab_incognito { "true" } else { "false" };
+    let options_url_json = match ctx.options_url {
+        Some(u) => json_for_inline_script(&serde_json::Value::String(u.to_string())),
+        None => "null".to_string(),
+    };
+    let popup_url_json = match ctx.popup_url {
+        Some(u) => json_for_inline_script(&serde_json::Value::String(u.to_string())),
+        None => "null".to_string(),
+    };
+    let api_base_json = match ctx.api_base_url {
+        Some(u) => json_for_inline_script(&serde_json::Value::String(u.to_string())),
+        None => "null".to_string(),
+    };
+    let is_popup_js = if ctx.is_popup { "true" } else { "false" };
+
+    format!(
+        r#"(function(){{
+  if (window.__kestrelPolyfillLoaded) return;
+  window.__kestrelPolyfillLoaded = true;
+
+  var EXT_ID = {ext_id_json};
+  var EXT_BASE = {ext_base_json};
+  var MANIFEST = {manifest_json};
+  var I18N_MESSAGES = {messages_json};
+  var INIT_LOCAL = {local_json};
+  var INIT_SYNC = {sync_json};
+  var OPTIONS_URL = {options_url_json};
+  var POPUP_URL = {popup_url_json};
+  var API_BASE = {api_base_json};
+  var IS_POPUP = {is_popup_js};
+
+  var ACTIVE_TAB = {{
+    id: 1,
+    index: 0,
+    windowId: 1,
+    active: true,
+    highlighted: true,
+    selected: true,
+    pinned: false,
+    audible: false,
+    discarded: false,
+    autoDiscardable: true,
+    incognito: {tab_incog_js},
+    status: 'complete',
+    url: {tab_url_json},
+    pendingUrl: '',
+    title: {tab_title_json},
+    favIconUrl: ''
+  }};
+  window.__kestrelActiveTab = ACTIVE_TAB;
+
+  function cloneVal(v){{
+    if (v === undefined) return undefined;
+    try {{ return JSON.parse(JSON.stringify(v)); }} catch(_e) {{ return v; }}
+  }}
+
+  function postJson(path, payload){{
+    if (!API_BASE) return;
+    try {{
+      fetch(API_BASE + path, {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify(payload || {{}}),
+        keepalive: true
+      }}).catch(function(){{}});
+    }} catch(_e) {{}}
+  }}
+
+  function resolveExtUrl(p){{
+    var s = String(p || '');
+    var cePrefix = 'chrome-extension://' + EXT_ID + '/';
+    if (s.toLowerCase().indexOf(cePrefix.toLowerCase()) === 0) {{
+      s = s.slice(cePrefix.length);
+    }} else if (/^chrome-extension:\/\/[^/]+\//i.test(s)) {{
+      s = s.replace(/^chrome-extension:\/\/[^/]+\//i, '');
+    }}
+    s = s.replace(/^\/+/, '');
+    if (EXT_BASE) {{
+      try {{ return new URL(s, EXT_BASE).href; }} catch(_e) {{ return EXT_BASE + s; }}
+    }}
+    try {{ return new URL(s, window.location.href).href; }} catch(_e) {{ return s; }}
+  }}
+
+  function makeEvent(){{
+    var listeners = [];
+    return {{
+      addListener: function(fn){{ if (typeof fn === 'function' && listeners.indexOf(fn) === -1) listeners.push(fn); }},
+      removeListener: function(fn){{ var i = listeners.indexOf(fn); if (i !== -1) listeners.splice(i, 1); }},
+      hasListener: function(fn){{ return listeners.indexOf(fn) !== -1; }},
+      hasListeners: function(){{ return listeners.length > 0; }},
+      dispatch: function(){{
+        var args = arguments;
+        listeners.slice().forEach(function(fn){{ try {{ fn.apply(null, args); }} catch(_e) {{}} }});
+      }}
+    }};
+  }}
+
+  function makePromiseOrCb(value, cb){{
+    c.runtime.lastError = null;
+    if (typeof cb === 'function') {{
+      try {{ cb(value); }} catch(_e) {{}}
+    }}
+    return Promise.resolve(value);
+  }}
+
+  function openExternalOrTab(url, newTab){{
+    if (!url) return;
+    var target = String(url);
+    if (API_BASE && !/^javascript:/i.test(target)) {{
+      postJson('/api/open', {{ url: target, newTab: newTab !== false }});
+    }} else {{
+      try {{ window.open(target, '_blank'); }} catch(_e) {{}}
+    }}
+  }}
+
+  var c = window.chrome = window.chrome || {{}};
+  window.browser = window.browser || c;
+
+  // --- chrome.runtime ---
+  var rtOnMessage = makeEvent();
+  var rtOnConnect = makeEvent();
+  var rtOnInstalled = makeEvent();
+  var rtOnStartup = makeEvent();
+  var rtOnSuspend = makeEvent();
+  var rtOnUpdateAvailable = makeEvent();
+  function makePort(info){{
+    return {{
+      name: (info && info.name) || '',
+      sender: {{ id: EXT_ID, url: window.location.href, tab: ACTIVE_TAB }},
+      onMessage: makeEvent(),
+      onDisconnect: makeEvent(),
+      postMessage: function(){{}},
+      disconnect: function(){{}}
+    }};
+  }}
+  c.runtime = Object.assign(c.runtime || {{}}, {{
+    id: EXT_ID,
+    lastError: null,
+    getManifest: function(){{ return cloneVal(MANIFEST) || {{ manifest_version: 3, name: 'Extension', version: '1.0' }}; }},
+    getURL: resolveExtUrl,
+    getPlatformInfo: function(cb){{
+      return makePromiseOrCb({{ os: 'win', arch: 'x86-64', nacl_arch: 'x86-64' }}, cb);
+    }},
+    getBrowserInfo: function(cb){{
+      return makePromiseOrCb({{ name: 'Kestrel', vendor: 'Kestrel', version: '131.0', buildID: '' }}, cb);
+    }},
+    getBackgroundPage: function(cb){{ return makePromiseOrCb(null, cb); }},
+    getContexts: function(_filter, cb){{ return makePromiseOrCb([], cb); }},
+    requestUpdateCheck: function(cb){{ return makePromiseOrCb(['no_update', {{ version: (MANIFEST && MANIFEST.version) || '1.0' }}], cb); }},
+    reload: function(){{ try {{ window.location.reload(); }} catch(_e) {{}} }},
+    openOptionsPage: function(cb){{
+      if (OPTIONS_URL) openExternalOrTab(OPTIONS_URL, true);
+      return makePromiseOrCb(undefined, cb);
+    }},
+    sendMessage: function(){{
+      var args = Array.prototype.slice.call(arguments);
+      var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args[args.length - 1] : null;
+      return makePromiseOrCb(undefined, cb);
+    }},
+    connect: function(_id, info){{ return makePort(info || _id); }},
+    setUninstallURL: function(_u, cb){{ return makePromiseOrCb(undefined, cb); }},
+    onMessage: rtOnMessage,
+    onMessageExternal: makeEvent(),
+    onConnect: rtOnConnect,
+    onConnectExternal: makeEvent(),
+    onInstalled: rtOnInstalled,
+    onStartup: rtOnStartup,
+    onSuspend: rtOnSuspend,
+    onSuspendCanceled: makeEvent(),
+    onUpdateAvailable: rtOnUpdateAvailable
+  }});
+
+  // --- chrome.i18n ---
+  function getUiLang(){{
+    return (navigator.language || 'en-US').replace('-', '_');
+  }}
+  function formatI18nMessage(entry, substitutions){{
+    if (!entry || typeof entry.message !== 'string') return '';
+    var subs = [];
+    if (Array.isArray(substitutions)) subs = substitutions;
+    else if (substitutions !== undefined && substitutions !== null) subs = [substitutions];
+    var msg = entry.message;
+    var placeholders = entry.placeholders;
+    if (placeholders && typeof placeholders === 'object') {{
+      var phMap = {{}};
+      Object.keys(placeholders).forEach(function(pk){{
+        var def = placeholders[pk];
+        if (def && typeof def.content === 'string') {{
+          var content = def.content.replace(/\$(\d+)/g, function(_m, idx){{
+            var n = parseInt(idx, 10) - 1;
+            return (n >= 0 && n < subs.length && subs[n] != null) ? String(subs[n]) : '';
+          }});
+          phMap[pk.toLowerCase()] = content;
+        }}
+      }});
+      msg = msg.replace(/\$([A-Za-z0-9_@]+)\$/g, function(full, pk){{
+        var low = pk.toLowerCase();
+        return Object.prototype.hasOwnProperty.call(phMap, low) ? phMap[low] : full;
+      }});
+    }}
+    msg = msg.replace(/\$\$|\$(\d+)/g, function(m, idx){{
+      if (m === '$$') return '$';
+      var n = parseInt(idx, 10) - 1;
+      return (n >= 0 && n < subs.length && subs[n] != null) ? String(subs[n]) : '';
+    }});
+    return msg;
+  }}
+  c.i18n = {{
+    getUILanguage: function(){{ return navigator.language || 'en-US'; }},
+    getAcceptLanguages: function(cb){{
+      var langs = (navigator.languages && navigator.languages.length) ? Array.prototype.slice.call(navigator.languages) : [navigator.language || 'en-US'];
+      return makePromiseOrCb(langs, cb);
+    }},
+    detectLanguage: function(_text, cb){{
+      return makePromiseOrCb({{ isReliable: true, languages: [{{ language: 'en', percentage: 100 }}] }}, cb);
+    }},
+    getMessage: function(name, substitutions){{
+      if (!name) return '';
+      var key = String(name);
+      if (key === '@@ui_locale') return getUiLang();
+      if (key === '@@extension_id') return EXT_ID;
+      if (key === '@@bidi_dir') return 'ltr';
+      if (key === '@@bidi_reversed_dir') return 'rtl';
+      if (key === '@@bidi_start_edge') return 'left';
+      if (key === '@@bidi_end_edge') return 'right';
+      var entry = I18N_MESSAGES && I18N_MESSAGES[key.toLowerCase()];
+      if (!entry) return '';
+      return formatI18nMessage(entry, substitutions);
+    }}
+  }};
+
+  // --- chrome.storage ---
+  var storageOnChanged = makeEvent();
+  var lsPrefix = 'kestrel_ext_' + EXT_ID + '_';
+  function makeStorageArea(areaName, initialObj, persist){{
+    var mem = {{}};
+    if (initialObj && typeof initialObj === 'object') {{
+      Object.keys(initialObj).forEach(function(k){{ mem[k] = cloneVal(initialObj[k]); }});
+    }} else if (persist) {{
+      try {{
+        var p = lsPrefix + areaName + '_';
+        for (var i = 0; i < localStorage.length; i++) {{
+          var sk = localStorage.key(i);
+          if (sk && sk.indexOf(p) === 0) {{
+            try {{ mem[sk.slice(p.length)] = JSON.parse(localStorage.getItem(sk)); }} catch(_e) {{}}
+          }}
+        }}
+      }} catch(_e) {{}}
+    }}
+    function readKey(k){{
+      return Object.prototype.hasOwnProperty.call(mem, k) ? cloneVal(mem[k]) : undefined;
+    }}
+    return {{
+      QUOTA_BYTES: areaName === 'sync' ? 102400 : 10485760,
+      QUOTA_BYTES_PER_ITEM: 8192,
+      MAX_ITEMS: 512,
+      get: function(keys, cb){{
+        if (typeof keys === 'function') {{ cb = keys; keys = null; }}
+        var out = {{}};
+        if (keys == null) {{
+          Object.keys(mem).forEach(function(k){{ out[k] = cloneVal(mem[k]); }});
+        }} else if (typeof keys === 'string') {{
+          var v = readKey(keys);
+          if (v !== undefined) out[keys] = v;
+        }} else if (Array.isArray(keys)) {{
+          keys.forEach(function(k){{
+            var v = readKey(k);
+            if (v !== undefined) out[k] = v;
+          }});
+        }} else if (typeof keys === 'object') {{
+          Object.keys(keys).forEach(function(k){{
+            var v = readKey(k);
+            out[k] = v !== undefined ? v : cloneVal(keys[k]);
+          }});
+        }}
+        return makePromiseOrCb(out, cb);
+      }},
+      set: function(items, cb){{
+        var changes = {{}};
+        var toPersist = {{}};
+        if (items && typeof items === 'object') {{
+          Object.keys(items).forEach(function(k){{
+            var oldV = readKey(k);
+            var newV = cloneVal(items[k]);
+            mem[k] = newV;
+            toPersist[k] = newV;
+            var ch = {{ newValue: cloneVal(newV) }};
+            if (oldV !== undefined) ch.oldValue = oldV;
+            changes[k] = ch;
+            if (persist) {{
+              try {{ localStorage.setItem(lsPrefix + areaName + '_' + k, JSON.stringify(newV)); }} catch(_e) {{}}
+            }}
+          }});
+          if (persist && API_BASE && Object.keys(toPersist).length > 0) {{
+            postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, set: toPersist }});
+          }}
+        }}
+        if (Object.keys(changes).length > 0) {{
+          try {{ storageOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
+        }}
+        return makePromiseOrCb(undefined, cb);
+      }},
+      remove: function(keys, cb){{
+        var arr = Array.isArray(keys) ? keys : (keys != null ? [keys] : []);
+        var changes = {{}};
+        arr.forEach(function(k){{
+          if (Object.prototype.hasOwnProperty.call(mem, k)) {{
+            changes[k] = {{ oldValue: cloneVal(mem[k]) }};
+            delete mem[k];
+          }}
+          if (persist) {{
+            try {{ localStorage.removeItem(lsPrefix + areaName + '_' + k); }} catch(_e) {{}}
+          }}
+        }});
+        if (persist && API_BASE && arr.length > 0) {{
+          postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, remove: arr }});
+        }}
+        if (Object.keys(changes).length > 0) {{
+          try {{ storageOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
+        }}
+        return makePromiseOrCb(undefined, cb);
+      }},
+      clear: function(cb){{
+        var changes = {{}};
+        Object.keys(mem).forEach(function(k){{ changes[k] = {{ oldValue: cloneVal(mem[k]) }}; }});
+        mem = {{}};
+        if (persist) {{
+          try {{
+            var p = lsPrefix + areaName + '_';
+            var rm = [];
+            for (var i = 0; i < localStorage.length; i++) {{
+              var sk = localStorage.key(i);
+              if (sk && sk.indexOf(p) === 0) rm.push(sk);
+            }}
+            rm.forEach(function(sk){{ localStorage.removeItem(sk); }});
+          }} catch(_e) {{}}
+          if (API_BASE) {{
+            postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, clear: true }});
+          }}
+        }}
+        if (Object.keys(changes).length > 0) {{
+          try {{ storageOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
+        }}
+        return makePromiseOrCb(undefined, cb);
+      }},
+      getBytesInUse: function(_keys, cb){{
+        if (typeof _keys === 'function') cb = _keys;
+        var bytes = 0;
+        try {{ bytes = JSON.stringify(mem).length; }} catch(_e) {{}}
+        return makePromiseOrCb(bytes, cb);
+      }},
+      setAccessLevel: function(_opts, cb){{ return makePromiseOrCb(undefined, cb); }},
+      onChanged: storageOnChanged
+    }};
+  }}
+  c.storage = {{
+    local: makeStorageArea('local', INIT_LOCAL, true),
+    sync: makeStorageArea('sync', INIT_SYNC, true),
+    session: makeStorageArea('session', {{}}, false),
+    managed: makeStorageArea('managed', {{}}, false),
+    onChanged: storageOnChanged
+  }};
+
+  // --- chrome.tabs ---
+  c.tabs = {{
+    TAB_ID_NONE: -1,
+    query: function(_q, cb){{
+      if (typeof _q === 'function') cb = _q;
+      return makePromiseOrCb([cloneVal(ACTIVE_TAB)], cb);
+    }},
+    get: function(_id, cb){{ return makePromiseOrCb(cloneVal(ACTIVE_TAB), cb); }},
+    getCurrent: function(cb){{ return makePromiseOrCb(cloneVal(ACTIVE_TAB), cb); }},
+    create: function(opts, cb){{
+      if (opts && opts.url) openExternalOrTab(opts.url, true);
+      return makePromiseOrCb(cloneVal(ACTIVE_TAB), cb);
+    }},
+    update: function(id, opts, cb){{
+      if (typeof id === 'object' && id !== null) {{ cb = opts; opts = id; }}
+      if (opts && opts.url) openExternalOrTab(opts.url, false);
+      return makePromiseOrCb(cloneVal(ACTIVE_TAB), cb);
+    }},
+    reload: function(_id, _opts, cb){{
+      if (typeof _id === 'function') cb = _id;
+      else if (typeof _opts === 'function') cb = _opts;
+      return makePromiseOrCb(undefined, cb);
+    }},
+    remove: function(_ids, cb){{ return makePromiseOrCb(undefined, cb); }},
+    sendMessage: function(){{
+      var args = Array.prototype.slice.call(arguments);
+      var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args[args.length - 1] : null;
+      return makePromiseOrCb(undefined, cb);
+    }},
+    connect: function(_id, info){{ return makePort(info); }},
+    insertCSS: function(_id, _d, cb){{ if (typeof _id === 'function') cb = _id; else if (typeof _d === 'function') cb = _d; return makePromiseOrCb(undefined, cb); }},
+    executeScript: function(_id, _d, cb){{ if (typeof _id === 'function') cb = _id; else if (typeof _d === 'function') cb = _d; return makePromiseOrCb([], cb); }},
+    onUpdated: makeEvent(),
+    onActivated: makeEvent(),
+    onRemoved: makeEvent(),
+    onCreated: makeEvent(),
+    onHighlighted: makeEvent(),
+    onReplaced: makeEvent()
+  }};
+
+  // --- chrome.windows ---
+  var WIN_OBJ = {{ id: 1, focused: true, top: 0, left: 0, width: window.screen.availWidth || 1280, height: window.screen.availHeight || 800, incognito: {tab_incog_js}, type: 'normal', state: 'normal', tabs: [ACTIVE_TAB] }};
+  c.windows = {{
+    WINDOW_ID_NONE: -1,
+    WINDOW_ID_CURRENT: -2,
+    getCurrent: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(cloneVal(WIN_OBJ), cb); }},
+    getLastFocused: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(cloneVal(WIN_OBJ), cb); }},
+    get: function(_id, _o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(cloneVal(WIN_OBJ), cb); }},
+    getAll: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb([cloneVal(WIN_OBJ)], cb); }},
+    create: function(opts, cb){{ if (opts && opts.url) openExternalOrTab(Array.isArray(opts.url) ? opts.url[0] : opts.url, true); return makePromiseOrCb(cloneVal(WIN_OBJ), cb); }},
+    update: function(_id, _u, cb){{ return makePromiseOrCb(cloneVal(WIN_OBJ), cb); }},
+    remove: function(_id, cb){{ return makePromiseOrCb(undefined, cb); }},
+    onCreated: makeEvent(),
+    onRemoved: makeEvent(),
+    onFocusChanged: makeEvent()
+  }};
+
+  // --- chrome.extension ---
+  c.extension = {{
+    inIncognitoContext: {tab_incog_js},
+    getURL: resolveExtUrl,
+    getViews: function(){{ return [window]; }},
+    getBackgroundPage: function(){{ return null; }},
+    isAllowedIncognitoAccess: function(cb){{ return makePromiseOrCb(true, cb); }},
+    isAllowedFileSchemeAccess: function(cb){{ return makePromiseOrCb(true, cb); }}
+  }};
+
+  // --- chrome.action / browserAction / pageAction ---
+  var badgeText = '';
+  var badgeColor = '#007AFF';
+  var actionApi = {{
+    setBadgeText: function(o, cb){{ if (o && typeof o.text === 'string') badgeText = o.text; return makePromiseOrCb(undefined, cb); }},
+    getBadgeText: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(badgeText, cb); }},
+    setBadgeBackgroundColor: function(o, cb){{ if (o && o.color) badgeColor = o.color; return makePromiseOrCb(undefined, cb); }},
+    getBadgeBackgroundColor: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(badgeColor, cb); }},
+    setIcon: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    setTitle: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    getTitle: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb((MANIFEST && MANIFEST.name) || '', cb); }},
+    setPopup: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    getPopup: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(POPUP_URL || '', cb); }},
+    enable: function(_id, cb){{ if (typeof _id === 'function') cb = _id; return makePromiseOrCb(undefined, cb); }},
+    disable: function(_id, cb){{ if (typeof _id === 'function') cb = _id; return makePromiseOrCb(undefined, cb); }},
+    onClicked: makeEvent()
+  }};
+  c.action = c.action || actionApi;
+  c.browserAction = c.browserAction || actionApi;
+  c.pageAction = c.pageAction || actionApi;
+
+  // --- chrome.permissions ---
+  var manifestPerms = (MANIFEST && Array.isArray(MANIFEST.permissions)) ? MANIFEST.permissions.filter(function(p){{ return typeof p === 'string'; }}) : [];
+  var manifestOrigins = (MANIFEST && Array.isArray(MANIFEST.host_permissions)) ? MANIFEST.host_permissions.slice() : [];
+  c.permissions = {{
+    getAll: function(cb){{ return makePromiseOrCb({{ permissions: manifestPerms.slice(), origins: manifestOrigins.slice() }}, cb); }},
+    contains: function(q, cb){{
+      var ok = true;
+      if (q && Array.isArray(q.permissions)) ok = q.permissions.every(function(p){{ return manifestPerms.indexOf(p) !== -1; }});
+      return makePromiseOrCb(ok, cb);
+    }},
+    request: function(_q, cb){{ return makePromiseOrCb(true, cb); }},
+    remove: function(_q, cb){{ return makePromiseOrCb(true, cb); }},
+    onAdded: makeEvent(),
+    onRemoved: makeEvent()
+  }};
+
+  // --- Common auxiliary WebExtension APIs (non-throwing) ---
+  c.scripting = c.scripting || {{
+    executeScript: function(_o, cb){{ return makePromiseOrCb([], cb); }},
+    insertCSS: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    removeCSS: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    registerContentScripts: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    unregisterContentScripts: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    getRegisteredContentScripts: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb([], cb); }}
+  }};
+  c.commands = c.commands || {{
+    getAll: function(cb){{ return makePromiseOrCb([], cb); }},
+    onCommand: makeEvent()
+  }};
+  c.contextMenus = c.contextMenus || {{
+    create: function(_p, cb){{ if (typeof cb === 'function') cb(); return 'ctx-1'; }},
+    update: function(_id, _p, cb){{ return makePromiseOrCb(undefined, cb); }},
+    remove: function(_id, cb){{ return makePromiseOrCb(undefined, cb); }},
+    removeAll: function(cb){{ return makePromiseOrCb(undefined, cb); }},
+    onClicked: makeEvent()
+  }};
+  c.alarms = c.alarms || {{
+    create: function(){{}},
+    get: function(_n, cb){{ if (typeof _n === 'function') cb = _n; return makePromiseOrCb(undefined, cb); }},
+    getAll: function(cb){{ return makePromiseOrCb([], cb); }},
+    clear: function(_n, cb){{ if (typeof _n === 'function') cb = _n; return makePromiseOrCb(false, cb); }},
+    clearAll: function(cb){{ return makePromiseOrCb(false, cb); }},
+    onAlarm: makeEvent()
+  }};
+  c.notifications = c.notifications || {{
+    create: function(_id, _o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb('n-1', cb); }},
+    clear: function(_id, cb){{ return makePromiseOrCb(true, cb); }},
+    onClicked: makeEvent(),
+    onClosed: makeEvent()
+  }};
+  c.management = c.management || {{
+    getSelf: function(cb){{
+      return makePromiseOrCb({{
+        id: EXT_ID,
+        name: (MANIFEST && MANIFEST.name) || 'Extension',
+        version: (MANIFEST && MANIFEST.version) || '1.0',
+        description: (MANIFEST && MANIFEST.description) || '',
+        enabled: true,
+        installType: 'normal',
+        type: 'extension',
+        permissions: manifestPerms.slice(),
+        hostPermissions: manifestOrigins.slice(),
+        optionsUrl: OPTIONS_URL || ''
+      }}, cb);
+    }},
+    getAll: function(cb){{ return makePromiseOrCb([], cb); }},
+    onEnabled: makeEvent(),
+    onDisabled: makeEvent()
+  }};
+  c.declarativeNetRequest = c.declarativeNetRequest || {{
+    getEnabledRulesets: function(cb){{ return makePromiseOrCb([], cb); }},
+    updateEnabledRulesets: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    getDynamicRules: function(cb){{ return makePromiseOrCb([], cb); }},
+    updateDynamicRules: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    getSessionRules: function(cb){{ return makePromiseOrCb([], cb); }},
+    updateSessionRules: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    isRegexSupported: function(_o, cb){{ return makePromiseOrCb({{ isSupported: true }}, cb); }}
+  }};
+  c.fontSettings = c.fontSettings || {{
+    getFontList: function(cb){{ return makePromiseOrCb([], cb); }}
+  }};
+  c.sidePanel = c.sidePanel || {{
+    open: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    setOptions: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    getOptions: function(_o, cb){{ return makePromiseOrCb({{}}, cb); }}
+  }};
+  c.cookies = c.cookies || {{
+    get: function(_d, cb){{ return makePromiseOrCb(null, cb); }},
+    getAll: function(_d, cb){{ return makePromiseOrCb([], cb); }},
+    set: function(_d, cb){{ return makePromiseOrCb(null, cb); }},
+    remove: function(_d, cb){{ return makePromiseOrCb(null, cb); }},
+    onChanged: makeEvent()
+  }};
+  c.downloads = c.downloads || {{
+    download: function(_o, cb){{ return makePromiseOrCb(0, cb); }},
+    search: function(_q, cb){{ return makePromiseOrCb([], cb); }},
+    onChanged: makeEvent()
+  }};
+  c.history = c.history || {{
+    search: function(_q, cb){{ return makePromiseOrCb([], cb); }}
+  }};
+  c.bookmarks = c.bookmarks || {{
+    getTree: function(cb){{ return makePromiseOrCb([], cb); }},
+    search: function(_q, cb){{ return makePromiseOrCb([], cb); }}
+  }};
+
+  // --- Popup Flexible Auto-Resize & Navigation Handling (Chrome/Edge spec: max 800x600) ---
+  if (IS_POPUP && API_BASE) {{
+    var MAX_W = 800;
+    var MAX_H = 600;
+    var MIN_W = 260;
+    var MIN_H = 120;
+    var lastW = 0;
+    var lastH = 0;
+    var rafId = 0;
+
+    function measureAndSend(){{
+      rafId = 0;
+      var de = document.documentElement;
+      var body = document.body;
+      if (!de || !body) return;
+      var bs = window.getComputedStyle(body);
+      var hs = window.getComputedStyle(de);
+      var mx = (parseFloat(bs.marginLeft) || 0) + (parseFloat(bs.marginRight) || 0)
+             + (parseFloat(hs.marginLeft) || 0) + (parseFloat(hs.marginRight) || 0);
+      var my = (parseFloat(bs.marginTop) || 0) + (parseFloat(bs.marginBottom) || 0)
+             + (parseFloat(hs.marginTop) || 0) + (parseFloat(hs.marginBottom) || 0);
+
+      var bRect = body.getBoundingClientRect();
+      var natH = Math.ceil(Math.max(body.scrollHeight + my, bRect.height + my));
+      if (natH < 20) natH = Math.ceil(Math.max(de.scrollHeight, de.offsetHeight));
+
+      var vw = window.innerWidth || 0;
+      var natW = Math.ceil(Math.max(de.scrollWidth, body.scrollWidth + mx));
+      var childMaxRight = 0;
+      try {{
+        var children = body.children;
+        for (var i = 0; i < children.length; i++) {{
+          var el = children[i];
+          var cs = window.getComputedStyle(el);
+          if (cs.display === 'none' || cs.position === 'fixed' || cs.position === 'absolute') continue;
+          var r = el.getBoundingClientRect();
+          if (r.width > 0 && r.right > childMaxRight) childMaxRight = r.right;
+        }}
+      }} catch(_e) {{}}
+      var boxW = Math.ceil(Math.max(bRect.width + mx, childMaxRight + (parseFloat(bs.marginRight) || 0) + (parseFloat(bs.paddingRight) || 0)));
+      if (boxW > 0 && boxW < vw - 2 && de.scrollWidth <= vw + 1) {{
+        natW = Math.max(boxW, Math.ceil(body.scrollWidth + mx));
+      }} else if (boxW > natW) {{
+        natW = boxW;
+      }}
+
+      // Reserve vertical scrollbar space when content exceeds MAX_H so right-edge toggles never clip
+      if (natH > MAX_H && (de.clientWidth === 0 || vw - de.clientWidth < 4)) {{
+        natW += 17;
+      }}
+
+      var targetW = Math.min(MAX_W, Math.max(MIN_W, natW));
+      var targetH = Math.min(MAX_H, Math.max(MIN_H, natH));
+      if (Math.abs(targetW - lastW) >= 2 || Math.abs(targetH - lastH) >= 2) {{
+        lastW = targetW;
+        lastH = targetH;
+        postJson('/api/ext/resize', {{ extId: EXT_ID, width: targetW, height: targetH }});
+      }}
+    }}
+
+    function scheduleMeasure(){{
+      if (rafId) return;
+      rafId = requestAnimationFrame(measureAndSend);
+    }}
+
+    var origClose = window.close;
+    window.close = function(){{
+      postJson('/api/ext/close', {{ extId: EXT_ID }});
+      try {{ if (origClose) origClose.call(window); }} catch(_e) {{}}
+    }};
+
+    var origOpen = window.open;
+    window.open = function(url, target){{
+      if (url && (!target || target === '_blank' || /^https?:/i.test(String(url)))) {{
+        openExternalOrTab(String(url), true);
+        return null;
+      }}
+      try {{ return origOpen ? origOpen.apply(window, arguments) : null; }} catch(_e) {{ return null; }}
+    }};
+
+    document.addEventListener('click', function(ev){{
+      var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+      if (!a) return;
+      var href = a.getAttribute('href') || '';
+      if (!href || href[0] === '#' || /^javascript:/i.test(href)) return;
+      var full = a.href || href;
+      var isExternal = /^https?:/i.test(full) && (!EXT_BASE || full.indexOf(EXT_BASE) !== 0);
+      if (a.target === '_blank' || isExternal) {{
+        ev.preventDefault();
+        openExternalOrTab(full, true);
+      }}
+    }}, true);
+
+    function startObservers(){{
+      scheduleMeasure();
+      [0, 60, 180, 400, 900, 1600].forEach(function(ms){{ setTimeout(scheduleMeasure, ms); }});
+      if (document.fonts && document.fonts.ready) {{
+        document.fonts.ready.then(scheduleMeasure).catch(function(){{}});
+      }}
+      if (typeof ResizeObserver !== 'undefined') {{
+        var ro = new ResizeObserver(scheduleMeasure);
+        try {{ ro.observe(document.documentElement); }} catch(_e) {{}}
+        if (document.body) {{ try {{ ro.observe(document.body); }} catch(_e) {{}} }}
+      }}
+      if (typeof MutationObserver !== 'undefined') {{
+        var mo = new MutationObserver(scheduleMeasure);
+        try {{ mo.observe(document.documentElement, {{ childList: true, subtree: true, attributes: true, characterData: true }}); }} catch(_e) {{}}
+      }}
+    }}
+    if (document.readyState === 'loading') {{
+      document.addEventListener('DOMContentLoaded', startObservers);
+    }} else {{
+      startObservers();
+    }}
+    window.addEventListener('load', scheduleMeasure);
+  }}
+}})();"#,
+        ext_id_json = ext_id_json,
+        ext_base_json = ext_base_json,
+        manifest_json = manifest_json,
+        messages_json = messages_json,
+        local_json = local_json,
+        sync_json = sync_json,
+        tab_url_json = tab_url_json,
+        tab_title_json = tab_title_json,
+        tab_incog_js = tab_incog_js,
+        options_url_json = options_url_json,
+        popup_url_json = popup_url_json,
+        api_base_json = api_base_json,
+        is_popup_js = is_popup_js
+    )
 }
 
 pub fn is_chromium_extension_id(s: &str) -> bool {
@@ -1295,6 +2521,802 @@ fn parse_manifest_json(raw: &str) -> Result<ExtensionManifest, String> {
     serde_json::from_str::<ExtensionManifest>(clean).map_err(|e| e.to_string())
 }
 
+// ============================================================================
+// Pure-Rust SHA-256 + CRX3 Protobuf/DER Parser + Windows CNG Signature Verifier
+// ============================================================================
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) {
+    let mut w = [0u32; 64];
+    for i in 0..16 {
+        w[i] = u32::from_be_bytes([
+            block[i * 4],
+            block[i * 4 + 1],
+            block[i * 4 + 2],
+            block[i * 4 + 3],
+        ]);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(SHA256_K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
+}
+
+pub fn sha256_chunks(chunks: &[&[u8]]) -> [u8; 32] {
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut buf = [0u8; 64];
+    let mut buf_len = 0usize;
+    let mut total_bits = 0u64;
+
+    for &chunk in chunks {
+        total_bits = total_bits.wrapping_add((chunk.len() as u64).wrapping_mul(8));
+        let mut idx = 0usize;
+        if buf_len > 0 {
+            let need = 64 - buf_len;
+            let take = need.min(chunk.len());
+            buf[buf_len..buf_len + take].copy_from_slice(&chunk[..take]);
+            buf_len += take;
+            idx += take;
+            if buf_len == 64 {
+                sha256_compress(&mut state, &buf);
+                buf_len = 0;
+            }
+        }
+        while idx + 64 <= chunk.len() {
+            let block: &[u8; 64] = chunk[idx..idx + 64].try_into().unwrap();
+            sha256_compress(&mut state, block);
+            idx += 64;
+        }
+        if idx < chunk.len() {
+            let rem = chunk.len() - idx;
+            buf[..rem].copy_from_slice(&chunk[idx..]);
+            buf_len = rem;
+        }
+    }
+
+    buf[buf_len] = 0x80;
+    buf_len += 1;
+    if buf_len > 56 {
+        buf[buf_len..64].fill(0);
+        sha256_compress(&mut state, &buf);
+        buf_len = 0;
+    }
+    buf[buf_len..56].fill(0);
+    buf[56..64].copy_from_slice(&total_bits.to_be_bytes());
+    sha256_compress(&mut state, &buf);
+
+    let mut out = [0u8; 32];
+    for (i, word) in state.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn hex_prefix(bytes: &[u8], count: usize) -> String {
+    bytes
+        .iter()
+        .take(count)
+        .map(|b| format!("{:02x}", b))
+        .collect()
+}
+
+fn crx_id_from_pubkey_spki(pubkey_der: &[u8]) -> ([u8; 16], String) {
+    let digest = sha256_chunks(&[pubkey_der]);
+    let mut id_bytes = [0u8; 16];
+    id_bytes.copy_from_slice(&digest[..16]);
+    let mut id_str = String::with_capacity(32);
+    for b in id_bytes {
+        id_str.push((b'a' + (b >> 4)) as char);
+        id_str.push((b'a' + (b & 0x0F)) as char);
+    }
+    (id_bytes, id_str)
+}
+
+fn pb_read_varint(data: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    while *pos < data.len() && shift < 64 {
+        let byte = data[*pos];
+        *pos += 1;
+        val |= ((byte & 0x7F) as u64) << shift;
+        if (byte & 0x80) == 0 {
+            return Some(val);
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn pb_skip_field(data: &[u8], pos: &mut usize, wire: u64) -> Option<()> {
+    match wire {
+        0 => {
+            pb_read_varint(data, pos)?;
+        }
+        1 => {
+            *pos = pos.checked_add(8)?;
+        }
+        2 => {
+            let len = usize::try_from(pb_read_varint(data, pos)?).ok()?;
+            *pos = pos.checked_add(len)?;
+        }
+        5 => {
+            *pos = pos.checked_add(4)?;
+        }
+        _ => return None,
+    }
+    (*pos <= data.len()).then_some(())
+}
+
+fn pb_read_bytes<'a>(data: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    let len = usize::try_from(pb_read_varint(data, pos)?).ok()?;
+    let end = pos.checked_add(len)?;
+    if end > data.len() {
+        return None;
+    }
+    let slice = &data[*pos..end];
+    *pos = end;
+    Some(slice)
+}
+
+struct ParsedKeyProof<'a> {
+    public_key: &'a [u8],
+    signature: &'a [u8],
+}
+
+fn parse_key_proof(buf: &[u8]) -> Option<ParsedKeyProof<'_>> {
+    let mut pos = 0usize;
+    let mut public_key: Option<&[u8]> = None;
+    let mut signature: Option<&[u8]> = None;
+    while pos < buf.len() {
+        let tag = pb_read_varint(buf, &mut pos)?;
+        let field = tag >> 3;
+        let wire = tag & 0x07;
+        match (field, wire) {
+            (1, 2) => public_key = Some(pb_read_bytes(buf, &mut pos)?),
+            (2, 2) => signature = Some(pb_read_bytes(buf, &mut pos)?),
+            _ => pb_skip_field(buf, &mut pos, wire)?,
+        }
+    }
+    Some(ParsedKeyProof {
+        public_key: public_key?,
+        signature: signature?,
+    })
+}
+
+fn parse_signed_header_crx_id(buf: &[u8]) -> Option<&[u8]> {
+    let mut pos = 0usize;
+    while pos < buf.len() {
+        let tag = pb_read_varint(buf, &mut pos)?;
+        let field = tag >> 3;
+        let wire = tag & 0x07;
+        if field == 1 && wire == 2 {
+            return Some(pb_read_bytes(buf, &mut pos)?);
+        }
+        pb_skip_field(buf, &mut pos, wire)?;
+    }
+    None
+}
+
+struct ParsedCrx3Header<'a> {
+    rsa_proofs: Vec<ParsedKeyProof<'a>>,
+    ecdsa_proofs: Vec<ParsedKeyProof<'a>>,
+    signed_header_data: &'a [u8],
+}
+
+fn parse_crx3_header(buf: &[u8]) -> Option<ParsedCrx3Header<'_>> {
+    let mut pos = 0usize;
+    let mut rsa_proofs = Vec::new();
+    let mut ecdsa_proofs = Vec::new();
+    let mut signed_header_data: Option<&[u8]> = None;
+    while pos < buf.len() {
+        let tag = pb_read_varint(buf, &mut pos)?;
+        let field = tag >> 3;
+        let wire = tag & 0x07;
+        match (field, wire) {
+            (2, 2) => {
+                if let Some(p) = parse_key_proof(pb_read_bytes(buf, &mut pos)?) {
+                    rsa_proofs.push(p);
+                }
+            }
+            (3, 2) => {
+                if let Some(p) = parse_key_proof(pb_read_bytes(buf, &mut pos)?) {
+                    ecdsa_proofs.push(p);
+                }
+            }
+            (10000, 2) => {
+                signed_header_data = Some(pb_read_bytes(buf, &mut pos)?);
+            }
+            _ => pb_skip_field(buf, &mut pos, wire)?,
+        }
+    }
+    Some(ParsedCrx3Header {
+        rsa_proofs,
+        ecdsa_proofs,
+        signed_header_data: signed_header_data?,
+    })
+}
+
+fn der_read_tlv<'a>(data: &'a [u8], pos: &mut usize) -> Option<(u8, &'a [u8])> {
+    let tag = *data.get(*pos)?;
+    *pos += 1;
+    let first_len = *data.get(*pos)?;
+    *pos += 1;
+    let len = if (first_len & 0x80) == 0 {
+        first_len as usize
+    } else {
+        let num_bytes = (first_len & 0x7F) as usize;
+        if num_bytes == 0 || num_bytes > 4 {
+            return None;
+        }
+        let mut l = 0usize;
+        for _ in 0..num_bytes {
+            l = (l << 8) | (*data.get(*pos)? as usize);
+            *pos += 1;
+        }
+        l
+    };
+    let end = pos.checked_add(len)?;
+    if end > data.len() {
+        return None;
+    }
+    let slice = &data[*pos..end];
+    *pos = end;
+    Some((tag, slice))
+}
+
+fn der_strip_leading_zero(bytes: &[u8]) -> &[u8] {
+    let mut s = bytes;
+    while s.len() > 1 && s[0] == 0 {
+        s = &s[1..];
+    }
+    s
+}
+
+fn parse_rsa_spki(spki: &[u8]) -> Option<(&[u8], &[u8])> {
+    const OID_RSA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
+    let mut pos = 0;
+    let (tag, outer) = der_read_tlv(spki, &mut pos)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let mut opos = 0;
+    let (alg_tag, alg_seq) = der_read_tlv(outer, &mut opos)?;
+    if alg_tag != 0x30 {
+        return None;
+    }
+    let mut apos = 0;
+    let (oid_tag, oid) = der_read_tlv(alg_seq, &mut apos)?;
+    if oid_tag != 0x06 || oid != OID_RSA {
+        return None;
+    }
+    let (bs_tag, bitstr) = der_read_tlv(outer, &mut opos)?;
+    if bs_tag != 0x03 || bitstr.is_empty() || bitstr[0] != 0 {
+        return None;
+    }
+    let mut rpos = 0;
+    let (seq_tag, rsa_seq) = der_read_tlv(&bitstr[1..], &mut rpos)?;
+    if seq_tag != 0x30 {
+        return None;
+    }
+    let mut kpos = 0;
+    let (n_tag, n_bytes) = der_read_tlv(rsa_seq, &mut kpos)?;
+    let (e_tag, e_bytes) = der_read_tlv(rsa_seq, &mut kpos)?;
+    if n_tag != 0x02 || e_tag != 0x02 {
+        return None;
+    }
+    Some((der_strip_leading_zero(n_bytes), der_strip_leading_zero(e_bytes)))
+}
+
+fn parse_ecdsa_p256_spki(spki: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    const OID_EC_PUB: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+    const OID_P256: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
+    let mut pos = 0;
+    let (tag, outer) = der_read_tlv(spki, &mut pos)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let mut opos = 0;
+    let (alg_tag, alg_seq) = der_read_tlv(outer, &mut opos)?;
+    if alg_tag != 0x30 {
+        return None;
+    }
+    let mut apos = 0;
+    let (oid_tag, oid) = der_read_tlv(alg_seq, &mut apos)?;
+    let (curve_tag, curve) = der_read_tlv(alg_seq, &mut apos)?;
+    if oid_tag != 0x06 || oid != OID_EC_PUB || curve_tag != 0x06 || curve != OID_P256 {
+        return None;
+    }
+    let (bs_tag, bitstr) = der_read_tlv(outer, &mut opos)?;
+    if bs_tag != 0x03 || bitstr.len() != 66 || bitstr[0] != 0 || bitstr[1] != 0x04 {
+        return None;
+    }
+    let mut x = [0u8; 32];
+    let mut y = [0u8; 32];
+    x.copy_from_slice(&bitstr[2..34]);
+    y.copy_from_slice(&bitstr[34..66]);
+    Some((x, y))
+}
+
+fn parse_ecdsa_der_sig_to_raw64(der_sig: &[u8]) -> Option<[u8; 64]> {
+    let mut pos = 0;
+    let (tag, seq) = der_read_tlv(der_sig, &mut pos)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let mut spos = 0;
+    let (rt, r) = der_read_tlv(seq, &mut spos)?;
+    let (st, s) = der_read_tlv(seq, &mut spos)?;
+    if rt != 0x02 || st != 0x02 {
+        return None;
+    }
+    let r = der_strip_leading_zero(r);
+    let s = der_strip_leading_zero(s);
+    if r.len() > 32 || s.len() > 32 {
+        return None;
+    }
+    let mut out = [0u8; 64];
+    out[32 - r.len()..32].copy_from_slice(r);
+    out[64 - s.len()..64].copy_from_slice(s);
+    Some(out)
+}
+
+#[cfg(target_os = "windows")]
+mod win_cng {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    type FnOpenAlg = unsafe extern "system" fn(*mut isize, *const u16, *const u16, u32) -> i32;
+    type FnCloseAlg = unsafe extern "system" fn(isize, u32) -> i32;
+    type FnImportKey =
+        unsafe extern "system" fn(isize, isize, *const u16, *mut isize, *const u8, u32, u32) -> i32;
+    type FnDestroyKey = unsafe extern "system" fn(isize) -> i32;
+    type FnVerifySig =
+        unsafe extern "system" fn(isize, *const c_void, *const u8, u32, *const u8, u32, u32) -> i32;
+
+    struct BcryptApi {
+        open_alg: FnOpenAlg,
+        close_alg: FnCloseAlg,
+        import_key: FnImportKey,
+        destroy_key: FnDestroyKey,
+        verify_sig: FnVerifySig,
+    }
+
+    #[repr(C)]
+    struct Pkcs1PaddingInfo {
+        psz_alg_id: *const u16,
+    }
+
+    fn load_bcrypt() -> Option<&'static BcryptApi> {
+        static API: OnceLock<Option<BcryptApi>> = OnceLock::new();
+        API.get_or_init(|| unsafe {
+            let dll: Vec<u16> = "bcrypt.dll\0".encode_utf16().collect();
+            let hmod = LoadLibraryW(dll.as_ptr());
+            if hmod.is_null() {
+                return None;
+            }
+            macro_rules! sym {
+                ($name:literal, $ty:ty) => {{
+                    let p = GetProcAddress(hmod, concat!($name, "\0").as_ptr())?;
+                    std::mem::transmute::<_, $ty>(p)
+                }};
+            }
+            Some(BcryptApi {
+                open_alg: sym!("BCryptOpenAlgorithmProvider", FnOpenAlg),
+                close_alg: sym!("BCryptCloseAlgorithmProvider", FnCloseAlg),
+                import_key: sym!("BCryptImportKeyPair", FnImportKey),
+                destroy_key: sym!("BCryptDestroyKey", FnDestroyKey),
+                verify_sig: sym!("BCryptVerifySignature", FnVerifySig),
+            })
+        })
+        .as_ref()
+    }
+
+    pub fn verify_rsa_pkcs1_sha256(modulus: &[u8], exponent: &[u8], digest: &[u8; 32], sig: &[u8]) -> bool {
+        let Some(api) = load_bcrypt() else {
+            return false;
+        };
+        if modulus.is_empty() || exponent.is_empty() || sig.is_empty() {
+            return false;
+        }
+        let mut blob = Vec::with_capacity(24 + exponent.len() + modulus.len());
+        blob.extend_from_slice(&0x3141_5352u32.to_le_bytes()); // BCRYPT_RSAPUBLIC_MAGIC "RSA1"
+        blob.extend_from_slice(&((modulus.len() as u32) * 8).to_le_bytes());
+        blob.extend_from_slice(&(exponent.len() as u32).to_le_bytes());
+        blob.extend_from_slice(&(modulus.len() as u32).to_le_bytes());
+        blob.extend_from_slice(&0u32.to_le_bytes());
+        blob.extend_from_slice(&0u32.to_le_bytes());
+        blob.extend_from_slice(exponent);
+        blob.extend_from_slice(modulus);
+
+        let alg_id: Vec<u16> = "RSA\0".encode_utf16().collect();
+        let blob_type: Vec<u16> = "RSAPUBLICBLOB\0".encode_utf16().collect();
+        let hash_alg: Vec<u16> = "SHA256\0".encode_utf16().collect();
+        let pad = Pkcs1PaddingInfo {
+            psz_alg_id: hash_alg.as_ptr(),
+        };
+
+        unsafe {
+            let mut h_alg: isize = 0;
+            if (api.open_alg)(&mut h_alg, alg_id.as_ptr(), std::ptr::null(), 0) != 0 {
+                return false;
+            }
+            let mut h_key: isize = 0;
+            let imported = (api.import_key)(
+                h_alg,
+                0,
+                blob_type.as_ptr(),
+                &mut h_key,
+                blob.as_ptr(),
+                blob.len() as u32,
+                0,
+            );
+            let ok = if imported == 0 {
+                const BCRYPT_PAD_PKCS1: u32 = 0x0000_0002;
+                let st = (api.verify_sig)(
+                    h_key,
+                    &pad as *const _ as *const c_void,
+                    digest.as_ptr(),
+                    digest.len() as u32,
+                    sig.as_ptr(),
+                    sig.len() as u32,
+                    BCRYPT_PAD_PKCS1,
+                );
+                (api.destroy_key)(h_key);
+                st == 0
+            } else {
+                false
+            };
+            (api.close_alg)(h_alg, 0);
+            ok
+        }
+    }
+
+    pub fn verify_ecdsa_p256_sha256(qx: &[u8; 32], qy: &[u8; 32], digest: &[u8; 32], sig_raw64: &[u8; 64]) -> bool {
+        let Some(api) = load_bcrypt() else {
+            return false;
+        };
+        let mut blob = Vec::with_capacity(8 + 64);
+        blob.extend_from_slice(&0x3153_4345u32.to_le_bytes()); // BCRYPT_ECDSA_PUBLIC_P256_MAGIC "ECS1"
+        blob.extend_from_slice(&32u32.to_le_bytes());
+        blob.extend_from_slice(qx);
+        blob.extend_from_slice(qy);
+
+        let alg_id: Vec<u16> = "ECDSA_P256\0".encode_utf16().collect();
+        let blob_type: Vec<u16> = "ECCPUBLICBLOB\0".encode_utf16().collect();
+
+        unsafe {
+            let mut h_alg: isize = 0;
+            if (api.open_alg)(&mut h_alg, alg_id.as_ptr(), std::ptr::null(), 0) != 0 {
+                return false;
+            }
+            let mut h_key: isize = 0;
+            let imported = (api.import_key)(
+                h_alg,
+                0,
+                blob_type.as_ptr(),
+                &mut h_key,
+                blob.as_ptr(),
+                blob.len() as u32,
+                0,
+            );
+            let ok = if imported == 0 {
+                let st = (api.verify_sig)(
+                    h_key,
+                    std::ptr::null(),
+                    digest.as_ptr(),
+                    digest.len() as u32,
+                    sig_raw64.as_ptr(),
+                    sig_raw64.len() as u32,
+                    0,
+                );
+                (api.destroy_key)(h_key);
+                st == 0
+            } else {
+                false
+            };
+            (api.close_alg)(h_alg, 0);
+            ok
+        }
+    }
+}
+
+fn verify_rsa_sig(spki: &[u8], digest: &[u8; 32], sig: &[u8]) -> bool {
+    let Some((modulus, exponent)) = parse_rsa_spki(spki) else {
+        return false;
+    };
+    #[cfg(target_os = "windows")]
+    {
+        win_cng::verify_rsa_pkcs1_sha256(modulus, exponent, digest, sig)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (modulus, exponent, digest, sig);
+        false
+    }
+}
+
+fn verify_ecdsa_sig(spki: &[u8], digest: &[u8; 32], der_sig: &[u8]) -> bool {
+    let Some((qx, qy)) = parse_ecdsa_p256_spki(spki) else {
+        return false;
+    };
+    let Some(raw64) = parse_ecdsa_der_sig_to_raw64(der_sig) else {
+        return false;
+    };
+    #[cfg(target_os = "windows")]
+    {
+        win_cng::verify_ecdsa_p256_sha256(&qx, &qy, digest, &raw64)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (qx, qy, digest, raw64);
+        false
+    }
+}
+
+/// Validates CRX3/CRX2 container integrity, derives the real 32-char `a-p` publisher extension ID,
+/// and verifies RSA-PKCS1-SHA256 / ECDSA-P256-SHA256 proofs via Windows CNG (`bcrypt.dll`).
+pub fn verify_crx_package(bytes: &[u8], expected_id: Option<&str>) -> Result<CrxVerificationInfo, String> {
+    if bytes.starts_with(b"PK\x03\x04") {
+        return Ok(CrxVerificationInfo {
+            format: "ZIP".to_string(),
+            extension_id: expected_id.map(str::to_string),
+            verified: false,
+            signer_fingerprint: None,
+            note: "Unsigned ZIP package".to_string(),
+        });
+    }
+    if bytes.len() < 12 || !bytes.starts_with(b"Cr24") {
+        return Err("File is neither a valid .crx nor a .zip Chromium extension archive.".to_string());
+    }
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    match version {
+        3 => {
+            let header_len =
+                u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+            let zip_offset = 12usize
+                .checked_add(header_len)
+                .ok_or_else(|| "CRX3 header size overflow.".to_string())?;
+            if zip_offset >= bytes.len() {
+                return Err("CRX3 header exceeds file length.".to_string());
+            }
+            let header_bytes = &bytes[12..zip_offset];
+            let zip_bytes = &bytes[zip_offset..];
+            if !zip_bytes.starts_with(b"PK\x03\x04") {
+                return Err("CRX3 payload is not a valid ZIP archive.".to_string());
+            }
+            let header = parse_crx3_header(header_bytes)
+                .ok_or_else(|| "Malformed CRX3 protobuf header.".to_string())?;
+            let crx_id_raw = parse_signed_header_crx_id(header.signed_header_data)
+                .filter(|id| id.len() == 16)
+                .ok_or_else(|| "CRX3 signed_header_data missing 16-byte crx_id.".to_string())?;
+            let mut derived_id = String::with_capacity(32);
+            for &b in crx_id_raw {
+                derived_id.push((b'a' + (b >> 4)) as char);
+                derived_id.push((b'a' + (b & 0x0F)) as char);
+            }
+            if let Some(exp) = expected_id {
+                if is_chromium_extension_id(exp) && exp != derived_id {
+                    return Err(format!(
+                        "CRX3 ID mismatch (expected {}, got {}).",
+                        exp, derived_id
+                    ));
+                }
+            }
+            let signed_len_le = (header.signed_header_data.len() as u32).to_le_bytes();
+            let digest = sha256_chunks(&[
+                b"CRX3 SignedData\0",
+                &signed_len_le,
+                header.signed_header_data,
+                zip_bytes,
+            ]);
+
+            let mut matched_id_key = false;
+            let mut verified = false;
+            let mut signer_fp: Option<String> = None;
+
+            for proof in &header.rsa_proofs {
+                let (pub_id_bytes, _) = crx_id_from_pubkey_spki(proof.public_key);
+                if pub_id_bytes.as_slice() != crx_id_raw {
+                    continue;
+                }
+                matched_id_key = true;
+                if signer_fp.is_none() {
+                    let key_hash = sha256_chunks(&[proof.public_key]);
+                    signer_fp = Some(format!("RSA-SHA256:{}", hex_prefix(&key_hash, 8)));
+                }
+                if verify_rsa_sig(proof.public_key, &digest, proof.signature) {
+                    verified = true;
+                    break;
+                }
+            }
+            if !verified {
+                for proof in &header.ecdsa_proofs {
+                    let (pub_id_bytes, _) = crx_id_from_pubkey_spki(proof.public_key);
+                    if pub_id_bytes.as_slice() != crx_id_raw {
+                        continue;
+                    }
+                    matched_id_key = true;
+                    if signer_fp.is_none() {
+                        let key_hash = sha256_chunks(&[proof.public_key]);
+                        signer_fp = Some(format!("ECDSA-P256:{}", hex_prefix(&key_hash, 8)));
+                    }
+                    if verify_ecdsa_sig(proof.public_key, &digest, proof.signature) {
+                        verified = true;
+                        break;
+                    }
+                }
+            }
+
+            if !matched_id_key {
+                return Err("CRX3 has no public key proof matching its crx_id.".to_string());
+            }
+            #[cfg(target_os = "windows")]
+            if !verified {
+                return Err("CRX3 cryptographic signature verification failed.".to_string());
+            }
+
+            Ok(CrxVerificationInfo {
+                format: "CRX3".to_string(),
+                extension_id: Some(derived_id),
+                verified,
+                signer_fingerprint: signer_fp,
+                note: if verified {
+                    "Signature verified (CRX3)".to_string()
+                } else {
+                    "CRX3 header & ID validated".to_string()
+                },
+            })
+        }
+        2 if bytes.len() >= 16 => {
+            let pubkey_len =
+                u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+            let sig_len =
+                u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+            let pub_end = 16usize
+                .checked_add(pubkey_len)
+                .ok_or_else(|| "CRX2 pubkey size overflow.".to_string())?;
+            let zip_offset = pub_end
+                .checked_add(sig_len)
+                .ok_or_else(|| "CRX2 signature size overflow.".to_string())?;
+            if zip_offset >= bytes.len() {
+                return Err("CRX2 header exceeds file length.".to_string());
+            }
+            let pubkey = &bytes[16..pub_end];
+            let sig = &bytes[pub_end..zip_offset];
+            let zip_bytes = &bytes[zip_offset..];
+            if !zip_bytes.starts_with(b"PK\x03\x04") {
+                return Err("CRX2 payload is not a valid ZIP archive.".to_string());
+            }
+            let (_, derived_id) = crx_id_from_pubkey_spki(pubkey);
+            if let Some(exp) = expected_id {
+                if is_chromium_extension_id(exp) && exp != derived_id {
+                    return Err(format!(
+                        "CRX2 ID mismatch (expected {}, got {}).",
+                        exp, derived_id
+                    ));
+                }
+            }
+            let digest = sha256_chunks(&[zip_bytes]);
+            let verified = verify_rsa_sig(pubkey, &digest, sig);
+            #[cfg(target_os = "windows")]
+            if !verified {
+                return Err("CRX2 RSA signature verification failed.".to_string());
+            }
+            let key_hash = sha256_chunks(&[pubkey]);
+            Ok(CrxVerificationInfo {
+                format: "CRX2".to_string(),
+                extension_id: Some(derived_id),
+                verified,
+                signer_fingerprint: Some(format!("RSA-SHA256:{}", hex_prefix(&key_hash, 8))),
+                note: if verified {
+                    "Signature verified (CRX2)".to_string()
+                } else {
+                    "CRX2 header & ID validated".to_string()
+                },
+            })
+        }
+        other => Err(format!("Unsupported CRX container version: {}", other)),
+    }
+}
+
+pub fn compare_ext_versions(remote: &str, local: &str) -> std::cmp::Ordering {
+    let parse = |s: &str| -> Vec<u64> {
+        s.trim()
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.parse::<u64>().ok())
+            .collect()
+    };
+    let r = parse(remote);
+    let l = parse(local);
+    let max_len = r.len().max(l.len());
+    for i in 0..max_len {
+        let rv = r.get(i).copied().unwrap_or(0);
+        let lv = l.get(i).copied().unwrap_or(0);
+        match rv.cmp(&lv) {
+            std::cmp::Ordering::Equal => continue,
+            other => return other,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// Extracts `(version, codebase_url)` from a Chromium Omaha `<updatecheck>` XML response.
+pub fn parse_omaha_update_xml(xml: &str) -> Option<(String, String)> {
+    let idx = xml.find("<updatecheck")?;
+    let tag_end = xml[idx..].find('>')?;
+    let attrs = &xml[idx..idx + tag_end];
+    let attr = |key: &str| -> Option<String> {
+        let needle_dq = format!("{}=\"", key);
+        if let Some(p) = attrs.find(&needle_dq) {
+            let rest = &attrs[p + needle_dq.len()..];
+            let end = rest.find('"')?;
+            return Some(rest[..end].replace("&amp;", "&"));
+        }
+        let needle_sq = format!("{}='", key);
+        if let Some(p) = attrs.find(&needle_sq) {
+            let rest = &attrs[p + needle_sq.len()..];
+            let end = rest.find('\'')?;
+            return Some(rest[..end].replace("&amp;", "&"));
+        }
+        None
+    };
+    let version = attr("version")?;
+    let codebase = attr("codebase")?;
+    if version.trim().is_empty() || (!codebase.starts_with("https://") && !codebase.starts_with("http://")) {
+        return None;
+    }
+    Some((version, codebase))
+}
+
 fn locate_zip_payload(bytes: &[u8]) -> Result<&[u8], String> {
     if bytes.starts_with(b"PK\x03\x04") {
         return Ok(bytes);
@@ -1321,17 +3343,7 @@ fn locate_zip_payload(bytes: &[u8]) -> Result<&[u8], String> {
         if offset < bytes.len() && bytes[offset..].starts_with(b"PK\x03\x04") {
             return Ok(&bytes[offset..]);
         }
-        // Fallback scan inside first 4 MB for local ZIP header signature
-        let search_limit = bytes.len().min(4 * 1024 * 1024);
-        if search_limit > 16 {
-            if let Some(pos) = bytes[12..search_limit]
-                .windows(4)
-                .position(|w| w == b"PK\x03\x04")
-            {
-                return Ok(&bytes[12 + pos..]);
-            }
-        }
-        return Err("CRX container does not contain an embedded ZIP payload.".to_string());
+        return Err("CRX container does not contain a valid ZIP payload at declared offset.".to_string());
     }
     Err("File is neither a valid .crx nor a .zip Chromium extension archive.".to_string())
 }

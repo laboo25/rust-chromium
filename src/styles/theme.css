@@ -1,35 +1,35 @@
 /* Global UI Styling & Reusable Design Tokens for Kestrel Browser Simulator */
 
 :root {
-  --bg-canvas: #f5f7fa;
-  --bg-chrome: #e6ecf4;
+  --bg-canvas: #f5f5f7;
+  --bg-chrome: #ececef;
   --bg-surface: #ffffff;
-  --bg-subtle: #eff3f8;
-  --bg-page-dark: #0e1524;
-  --border-hairline: #d2dce8;
+  --bg-subtle: #f2f2f5;
+  --bg-page-dark: #161618;
+  --border-hairline: #dcdce2;
 
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-primary: #1d1d1f;
+  --text-secondary: #6e6e73;
+  --text-muted: #8e8e93;
   --text-on-accent: #ffffff;
 
-  --accent-primary: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: #dbeafe;
-  --accent-tint: rgba(37, 99, 235, 0.14);
+  --accent-primary: #007aff;
+  --accent-hover: #0066d6;
+  --accent-soft: #e8f2ff;
+  --accent-tint: rgba(0, 122, 255, 0.14);
 
-  --danger-primary: #dc2626;
-  --danger-hover: #b91c1c;
-  --danger-soft: rgba(220, 38, 38, 0.12);
+  --danger-primary: #ff3b30;
+  --danger-hover: #d70015;
+  --danger-soft: rgba(255, 59, 48, 0.12);
 
-  --success-primary: #16a34a;
-  --warning-primary: #d97706;
-  --incognito-accent: #8b5cf6;
-  --incognito-soft: #ede9fe;
+  --success-primary: #248a3d;
+  --warning-primary: #c97600;
+  --incognito-accent: #8944ab;
+  --incognito-soft: #f4ecfa;
 
-  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-body: "DM Sans", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "DM Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", SFMono-Regular, monospace;
 
   --fs-2xs: 10px;
   --fs-xs: 11px;
@@ -39,9 +39,9 @@
   --fs-lg: 16px;
   --fs-xl: 20px;
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 12px;
+  --radius-sm: 7px;
+  --radius-md: 11px;
+  --radius-lg: 14px;
   --radius-pill: 999px;
 
   --space-xs: 4px;
@@ -52,28 +52,28 @@
 }
 
 .dark {
-  --bg-canvas: #0b0f17;
-  --bg-chrome: #101622;
-  --bg-surface: #1a2233;
-  --bg-subtle: #242e44;
-  --bg-page-dark: #0e1524;
-  --border-hairline: #28344c;
+  --bg-canvas: #161618;
+  --bg-chrome: #1e1e21;
+  --bg-surface: #262629;
+  --bg-subtle: #2a2a2e;
+  --bg-page-dark: #161618;
+  --border-hairline: #38383d;
 
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-primary: #f5f5f7;
+  --text-secondary: #a1a1a6;
+  --text-muted: #8e8e93;
   --text-on-accent: #ffffff;
 
-  --accent-primary: #3b82f6;
-  --accent-hover: #2563eb;
-  --accent-soft: #1e3a8a;
-  --accent-tint: rgba(59, 130, 246, 0.18);
+  --accent-primary: #0a84ff;
+  --accent-hover: #409cff;
+  --accent-soft: rgba(10, 132, 255, 0.18);
+  --accent-tint: rgba(10, 132, 255, 0.22);
 
-  --danger-primary: #ef4444;
-  --danger-hover: #dc2626;
-  --danger-soft: rgba(239, 68, 68, 0.16);
+  --danger-primary: #ff453a;
+  --danger-hover: #ff6961;
+  --danger-soft: rgba(255, 69, 58, 0.16);
 
-  --incognito-soft: #2e1065;
+  --incognito-soft: rgba(191, 90, 242, 0.18);
 }
 
 @layer base {

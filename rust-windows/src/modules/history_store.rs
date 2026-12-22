@@ -2,11 +2,13 @@ use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::registry::{
-    is_internal_url, BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION,
+    atomic_write_json_file, is_internal_url, BrowserModule, ModuleDescriptor, ModulePhase,
+    ModuleRegistry, APP_VERSION,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +23,7 @@ pub struct HistoryEntry {
 pub struct HistoryStoreModule {
     storage_file: PathBuf,
     entries: RwLock<Vec<HistoryEntry>>,
+    change_epoch: AtomicU64,
 }
 
 impl HistoryStoreModule {
@@ -28,7 +31,12 @@ impl HistoryStoreModule {
         Self {
             storage_file,
             entries: RwLock::new(Vec::new()),
+            change_epoch: AtomicU64::new(1),
         }
+    }
+
+    pub fn change_epoch(&self) -> u64 {
+        self.change_epoch.load(Ordering::Relaxed)
     }
 
     pub fn record_visit(&self, url: &str, title: &str) {
@@ -74,6 +82,7 @@ impl HistoryStoreModule {
                 list.truncate(250);
             }
         }
+        self.change_epoch.fetch_add(1, Ordering::Relaxed);
         let _ = self.persist();
     }
 
@@ -93,6 +102,7 @@ impl HistoryStoreModule {
             removed = list.len() != before;
         }
         if removed {
+            self.change_epoch.fetch_add(1, Ordering::Relaxed);
             let _ = self.persist();
         }
         removed
@@ -102,6 +112,7 @@ impl HistoryStoreModule {
         if let Ok(mut list) = self.entries.write() {
             list.clear();
         }
+        self.change_epoch.fetch_add(1, Ordering::Relaxed);
         let _ = self.persist();
     }
 
@@ -129,6 +140,7 @@ impl HistoryStoreModule {
             removed = before.saturating_sub(list.len());
         }
         if removed > 0 {
+            self.change_epoch.fetch_add(1, Ordering::Relaxed);
             let _ = self.persist();
         }
         removed
@@ -146,18 +158,15 @@ impl HistoryStoreModule {
             removed = before.saturating_sub(list.len());
         }
         if removed > 0 {
+            self.change_epoch.fetch_add(1, Ordering::Relaxed);
             let _ = self.persist();
         }
         removed
     }
 
     fn persist(&self) -> Result<(), String> {
-        if let Some(parent) = self.storage_file.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let list = self.list();
-        let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-        fs::write(&self.storage_file, json).map_err(|e| e.to_string())
+        let list = self.entries.read().map_err(|_| "History lock poisoned")?;
+        atomic_write_json_file(&self.storage_file, &*list)
     }
 }
 

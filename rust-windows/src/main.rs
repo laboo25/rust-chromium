@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 
 use modules::bookmark_store::BookmarkStoreModule;
 use modules::browser_engine::{
@@ -28,10 +28,15 @@ use modules::download_store::{
 use modules::extension_host::ExtensionHostModule;
 use modules::favicon_cache::FaviconCacheModule;
 use modules::history_store::{matches_history_filter, HistoryStoreModule};
+use modules::password_store::{
+    generate_password, generate_totp_now, origin_matches_for_autofill, AutofillMatch,
+    GeneratorOptions, PasswordStoreModule, PendingLoginCapture, UpsertPasswordInput,
+};
 use modules::settings_store::{effective_download_dir, pick_download_folder, SettingsStoreModule};
 use modules::tab_manager::{derive_tab_title, TabManagerModule};
 use modules::webui_server::{
-    is_cef_webui_url, resolve_cef_url_for_internal, WebUiAction, WebUiServerModule,
+    is_cef_webui_url, resolve_cef_url_for_extension, resolve_cef_url_for_internal, WebUiAction,
+    WebUiServerModule,
 };
 use registry::{is_internal_url, BrowserModule, ModuleRegistry, APP_VERSION};
 
@@ -53,6 +58,7 @@ struct AppCtx {
     eh: Arc<ExtensionHostModule>,
     bs: Arc<BookmarkStoreModule>,
     hs: Arc<HistoryStoreModule>,
+    ps: Arc<PasswordStoreModule>,
     ss: Arc<SettingsStoreModule>,
     ds: Arc<DownloadStoreModule>,
     fc: Arc<FaviconCacheModule>,
@@ -64,7 +70,10 @@ struct AppCtx {
     last_synced_url_tab: Rc<RefCell<String>>,
     cached_bg_image: Rc<RefCell<(String, Option<slint::Image>)>>,
     cached_ext_icons: Rc<RefCell<HashMap<String, Option<slint::Image>>>>,
+    cached_ext_popup_sizes: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     pending_store_installs: Arc<Mutex<Vec<Result<modules::extension_host::LoadedExtension, String>>>>,
+    pending_ext_updates: Arc<Mutex<Vec<modules::extension_host::ExtensionUpdateResult>>>,
+    pending_save_login: Rc<RefCell<Option<PendingLoginCapture>>>,
     suppress_window_close_until: Rc<RefCell<Option<Instant>>>,
     dom_fs_tab_id: Rc<RefCell<Option<String>>>,
     was_win_fs_before_dom: Rc<Cell<bool>>,
@@ -96,6 +105,39 @@ impl AppCtx {
         self.eng.notify_webstore_tabs_installed();
         self.eng
             .attach_extension_flags(self.eh.cef_extension_flags());
+        self.sync_background_worker_host();
+    }
+
+    fn sync_background_worker_host(&self) {
+        let workers = self.eh.list_background_extensions();
+        if workers.is_empty() {
+            if self.eng.has_tab_browser_or_pending("__ext_bg__") {
+                self.eng.close_tab_browser("__ext_bg__");
+            }
+            return;
+        }
+        let Some(bg_url) = modules::webui_server::ext_bg_host_url() else {
+            return;
+        };
+        if let Some(ui) = self.ui() {
+            if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
+                if self.eng.has_tab_browser("__ext_bg__") {
+                    let _ = self.eng.navigate_existing_tab("__ext_bg__", &bg_url);
+                } else if !self.eng.has_tab_browser_or_pending("__ext_bg__") {
+                    self.eng.mount_tab_in_hwnd_full(
+                        "__ext_bg__",
+                        hwnd,
+                        &bg_url,
+                        0,
+                        0,
+                        1,
+                        1,
+                        false,
+                        false,
+                    );
+                }
+            }
+        }
     }
 
     fn refresh_download_prefs(&self) {
@@ -450,12 +492,18 @@ fn compute_ext_popup_fallback_rect(ui: &AppWindow) -> (i32, i32, i32, i32) {
     let scale = ui.window().scale_factor().max(1.0);
     let wl = (sz.width as f32 / scale).max(680.0);
     let hl = (sz.height as f32 / scale).max(460.0);
-    let w_log = 360.0_f32;
-    let x_log = (wl - w_log - 160.0).min(wl - w_log - 8.0).max(12.0) + 1.0;
+    let cw_log = ui
+        .get_active_ext_popup_width()
+        .clamp(260.0, 800.0)
+        .min((wl - 26.0).max(260.0));
+    let w_log = cw_log + 2.0;
+    let x_log = (wl - w_log - 162.0).min(wl - w_log - 8.0).max(12.0) + 1.0;
     let find_offset = if ui.get_find_bar_open() { 38.0 } else { 0.0 };
     let y_log = 76.0 + find_offset + 6.0 + 44.0;
-    let cw_log = 358.0_f32;
-    let ch_log = (430.0_f32.min((hl - 96.0).max(160.0)) - 45.0).max(160.0);
+    let ch_log = ui
+        .get_active_ext_popup_height()
+        .clamp(120.0, 600.0)
+        .min((hl - 137.0).max(120.0));
     (
         (x_log * scale).round() as i32,
         (y_log * scale).round() as i32,
@@ -506,7 +554,7 @@ fn sync_cef_viewport_for_active_tab_with_size(
             let status_cutout = compute_status_cutout(ui);
             let tooltip_cutout = compute_tooltip_cutout(ui);
             let (ext_popup_visible, ext_popup_rect) = compute_ext_popup_rect(ui);
-            eng.sync_viewports(&ViewportLayout {
+            let layout_changed = eng.sync_viewports(&ViewportLayout {
                 hwnd,
                 active_tab_id: active.id,
                 main_visible,
@@ -519,6 +567,9 @@ fn sync_cef_viewport_for_active_tab_with_size(
                 ext_popup_visible,
                 ext_popup_rect,
             });
+            if layout_changed {
+                ui.window().request_redraw();
+            }
         }
     }
 }
@@ -1323,6 +1374,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app_data_dir.join("bookmarks.json"),
     ));
     let history_store_arc = Arc::new(HistoryStoreModule::new(app_data_dir.join("history.json")));
+    let password_store_arc = Arc::new(PasswordStoreModule::new(
+        app_data_dir.join("passwords.vault"),
+    ));
     let settings_store_arc = Arc::new(SettingsStoreModule::new(
         app_data_dir.join("settings.json"),
     ));
@@ -1330,12 +1384,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app_data_dir.join("downloads.json"),
     ));
     let favicon_cache_arc = Arc::new(FaviconCacheModule::new());
+    let ext_storage_dir = app_data_dir.join("ext_storage");
     let webui_server_arc = Arc::new(WebUiServerModule::start(
         history_store_arc.clone(),
+        password_store_arc.clone(),
         tab_manager_arc.clone(),
         download_store_arc.clone(),
         settings_store_arc.clone(),
+        extension_host_arc.clone(),
+        ext_storage_dir,
     )?);
+    engine.set_password_store(password_store_arc.clone());
     let engine_arc = Arc::new(engine);
 
     let crash_reporter_arc = Arc::new(CrashReporterModule::new(primary_window));
@@ -1345,6 +1404,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     registry.register(ArcModuleBridge(extension_host_arc.clone()))?;
     registry.register(ArcModuleBridge(bookmark_store_arc.clone()))?;
     registry.register(ArcModuleBridge(history_store_arc.clone()))?;
+    registry.register(ArcModuleBridge(password_store_arc.clone()))?;
     registry.register(ArcModuleBridge(settings_store_arc.clone()))?;
     registry.register(ArcModuleBridge(download_store_arc.clone()))?;
     registry.register(ArcModuleBridge(favicon_cache_arc.clone()))?;
@@ -1442,6 +1502,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eh: extension_host_arc,
         bs: bookmark_store_arc,
         hs: history_store_arc,
+        ps: password_store_arc,
         ss: settings_store_arc,
         ds: download_store_arc,
         fc: favicon_cache_arc,
@@ -1453,7 +1514,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         last_synced_url_tab: Rc::new(RefCell::new(String::new())),
         cached_bg_image: Rc::new(RefCell::new((String::new(), None))),
         cached_ext_icons: Rc::new(RefCell::new(HashMap::new())),
+        cached_ext_popup_sizes: Rc::new(RefCell::new(HashMap::new())),
         pending_store_installs: Arc::new(Mutex::new(Vec::new())),
+        pending_ext_updates: Arc::new(Mutex::new(Vec::new())),
+        pending_save_login: Rc::new(RefCell::new(None)),
         suppress_window_close_until: Rc::new(RefCell::new(None)),
         dom_fs_tab_id: Rc::new(RefCell::new(None)),
         was_win_fs_before_dom: Rc::new(Cell::new(false)),
@@ -1778,6 +1842,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let pending_scale_sync: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let resize_scheduled: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let mouse_focus_scheduled: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let repaint_scheduled: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let move_repaint_scheduled: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         app.window().on_winit_window_event(move |_win, event| {
             // Never perform synchronous winit access, Win32 SetFocus/AttachThreadInput,
             // Slint callback invocations, or CEF HWND updates directly inside
@@ -1892,6 +1958,75 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 },
+                winit::event::WindowEvent::HoveredFile(path) => {
+                    let is_ext_pkg = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("crx") || e.eq_ignore_ascii_case("zip"))
+                        .unwrap_or(false);
+                    if is_ext_pkg {
+                        let c2 = c.clone();
+                        let fname = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("extension")
+                            .to_string();
+                        slint::Timer::single_shot(Duration::from_millis(0), move || {
+                            if let Some(ui) = c2.ui() {
+                                ui.set_ext_status_banner(SharedString::from(format!(
+                                    "Drop \"{}\" to install extension package.",
+                                    fname
+                                )));
+                            }
+                        });
+                    }
+                }
+                winit::event::WindowEvent::HoveredFileCancelled => {
+                    let c2 = c.clone();
+                    slint::Timer::single_shot(Duration::from_millis(0), move || {
+                        if let Some(ui) = c2.ui() {
+                            if ui
+                                .get_ext_status_banner()
+                                .as_str()
+                                .starts_with("Drop \"")
+                            {
+                                ui.set_ext_status_banner(SharedString::from(""));
+                            }
+                        }
+                    });
+                }
+                winit::event::WindowEvent::DroppedFile(path) => {
+                    let is_ext_pkg = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("crx") || e.eq_ignore_ascii_case("zip"))
+                        .unwrap_or(false);
+                    if is_ext_pkg {
+                        let dropped = path.clone();
+                        let c2 = c.clone();
+                        slint::Timer::single_shot(Duration::from_millis(0), move || {
+                            if let Some(ui) = c2.ui() {
+                                let fname = dropped
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("extension");
+                                ui.set_store_installing(true);
+                                ui.set_ext_status_banner(SharedString::from(format!(
+                                    "Verifying and installing \"{}\"...",
+                                    fname
+                                )));
+                            }
+                            let eh = c2.eh.clone();
+                            let queue = c2.pending_store_installs.clone();
+                            std::thread::spawn(move || {
+                                let res = eh.install_from_archive_file(&dropped);
+                                if let Ok(mut q) = queue.lock() {
+                                    q.push(res);
+                                }
+                            });
+                        });
+                    }
+                }
                 winit::event::WindowEvent::Resized(new_size) => {
                     pending_resize.set(Some((new_size.width as i32, new_size.height as i32)));
                     if !resize_scheduled.replace(true) {
@@ -1963,6 +2098,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     &c2.eng,
                                     override_sz,
                                 );
+                            }
+                        });
+                    }
+                }
+                winit::event::WindowEvent::Focused(true)
+                | winit::event::WindowEvent::Occluded(false) => {
+                    if !repaint_scheduled.replace(true) {
+                        let sched = repaint_scheduled.clone();
+                        let c2 = c.clone();
+                        slint::Timer::single_shot(Duration::from_millis(16), move || {
+                            sched.set(false);
+                            if let Some(ui) = c2.ui() {
+                                sync_cef_viewport_for_active_tab(&ui, &c2.tm, &c2.eng);
+                                if let Some(active) = c2.tm.active_tab() {
+                                    let split_vis = ui.get_split_tabs_enabled()
+                                        && !ui.get_split_url().trim().is_empty()
+                                        && tab_uses_cef(ui.get_split_url().as_str(), &c2.eng);
+                                    c2.eng
+                                        .request_active_viewport_repaint(&active.id, split_vis, false);
+                                }
+                            }
+                        });
+                    }
+                }
+                winit::event::WindowEvent::Moved(_) => {
+                    if !move_repaint_scheduled.replace(true) {
+                        let sched = move_repaint_scheduled.clone();
+                        let c2 = c.clone();
+                        slint::Timer::single_shot(Duration::from_millis(80), move || {
+                            sched.set(false);
+                            if let Some(ui) = c2.ui() {
+                                if let Some(active) = c2.tm.active_tab() {
+                                    let split_vis = ui.get_split_tabs_enabled()
+                                        && !ui.get_split_url().trim().is_empty()
+                                        && tab_uses_cef(ui.get_split_url().as_str(), &c2.eng);
+                                    c2.eng
+                                        .request_active_viewport_repaint(&active.id, split_vis, true);
+                                }
                             }
                         });
                     }
@@ -2208,6 +2381,175 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Password Manager & Autofill callbacks
+    {
+        let c = ctx.clone();
+        app.on_password_fill_requested(move |id| {
+            if let Some(active) = c.tm.get_active_tab() {
+                if let Ok(entry) = c.ps.get_entry_secret(id.as_str()) {
+                    let totp = if !entry.totp_secret.is_empty() {
+                        generate_totp_now(&entry.totp_secret)
+                            .map(|t| t.code)
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let cred = AutofillMatch {
+                        id: entry.id.clone(),
+                        username: entry.username,
+                        password: entry.password,
+                        totp,
+                    };
+                    let filled = c.eng.autofill_tab_credentials(&active.id, &entry.origin, &[cred]);
+                    if let Some(ui) = c.ui() {
+                        if filled {
+                            c.ps.mark_used(&entry.id);
+                            ui.set_pm_status_banner(SharedString::from(""));
+                            ui.set_active_panel(SharedString::from(""));
+                            ui.invoke_panel_changed(SharedString::from(""));
+                        } else {
+                            ui.set_pm_status_banner(SharedString::from(
+                                "Origin mismatch or page not ready — use Copy instead.",
+                            ));
+                        }
+                    }
+                }
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_password_copy_user_requested(move |id| {
+            if let Ok(entry) = c.ps.get_entry_secret(id.as_str()) {
+                copy_string_to_clipboard(&entry.username);
+                if let Some(ui) = c.ui() {
+                    ui.set_pm_status_banner(SharedString::from("Username copied"));
+                }
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_password_copy_pass_requested(move |id| {
+            if let Ok(entry) = c.ps.get_entry_secret(id.as_str()) {
+                copy_string_to_clipboard(&entry.password);
+                c.ps.mark_used(&entry.id);
+                if let Some(ui) = c.ui() {
+                    ui.set_pm_status_banner(SharedString::from("Password copied"));
+                }
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_password_copy_totp_requested(move |id| {
+            if let Ok(entry) = c.ps.get_entry_secret(id.as_str()) {
+                if let Some(code) = generate_totp_now(&entry.totp_secret) {
+                    copy_string_to_clipboard(&code.code);
+                    if let Some(ui) = c.ui() {
+                        ui.set_pm_status_banner(SharedString::from(format!(
+                            "2FA code {} copied ({}s left)",
+                            code.code, code.seconds_remaining
+                        )));
+                    }
+                }
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_password_generate_copy_requested(move || {
+            let gen = generate_password(&GeneratorOptions::default());
+            copy_string_to_clipboard(&gen.value);
+            if let Some(ui) = c.ui() {
+                ui.set_pm_status_banner(SharedString::from(format!(
+                    "Strong password copied ({} bits)",
+                    gen.entropy_bits
+                )));
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_password_lock_requested(move || {
+            c.ps.lock();
+            if let Some(ui) = c.ui() {
+                sync_site_passwords_popover(&ui, &c);
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_password_unlock_requested(move |pw| {
+            if let Some(ui) = c.ui() {
+                match c.ps.unlock(pw.as_str()) {
+                    Ok(()) => {
+                        ui.set_pm_unlock_password(SharedString::from(""));
+                        ui.set_pm_unlock_error(SharedString::from(""));
+                        ui.set_pm_status_banner(SharedString::from("Vault unlocked"));
+                        sync_site_passwords_popover(&ui, &c);
+                    }
+                    Err(err) => {
+                        ui.set_pm_unlock_error(SharedString::from(err));
+                    }
+                }
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_save_login_accept_requested(move || {
+            let cap_opt = c.pending_save_login.borrow_mut().take();
+            if let Some(cap) = cap_opt {
+                let _ = c.ps.upsert_entry(UpsertPasswordInput {
+                    id: cap.existing_id,
+                    title: String::new(),
+                    origin: cap.origin,
+                    username: cap.username,
+                    password: cap.password,
+                    notes: String::new(),
+                    totp_secret: String::new(),
+                    category: "login".to_string(),
+                    tags: Vec::new(),
+                    favorite: false,
+                });
+            }
+            if let Some(ui) = c.ui() {
+                if ui.get_active_panel() == "save-login" {
+                    ui.set_active_panel(SharedString::from(""));
+                    ui.invoke_panel_changed(SharedString::from(""));
+                }
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_save_login_never_requested(move || {
+            let cap_opt = c.pending_save_login.borrow_mut().take();
+            if let Some(cap) = cap_opt {
+                let _ = c.ps.add_never_save_origin(&cap.origin);
+            }
+            if let Some(ui) = c.ui() {
+                if ui.get_active_panel() == "save-login" {
+                    ui.set_active_panel(SharedString::from(""));
+                    ui.invoke_panel_changed(SharedString::from(""));
+                }
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_save_login_dismiss_requested(move || {
+            c.pending_save_login.borrow_mut().take();
+            if let Some(ui) = c.ui() {
+                if ui.get_active_panel() == "save-login" {
+                    ui.set_active_panel(SharedString::from(""));
+                    ui.invoke_panel_changed(SharedString::from(""));
+                }
+            }
+        });
+    }
+
     {
         let c = ctx.clone();
         app.on_start_search_requested(move |query, engine_name| {
@@ -2320,6 +2662,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 title,
                 c.is_incognito_window,
             );
+            c.persist_session();
             if let Some(ui) = c.ui() {
                 if ui.get_active_panel() == "omnibox" {
                     ui.set_active_panel(SharedString::from(""));
@@ -2357,6 +2700,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_duplicate_specific_tab_requested(move |tab_id| {
             if let Some(tab) = c.tm.duplicate_tab(tab_id.as_str()) {
+                c.persist_session();
                 if let Some(ui) = c.ui() {
                     c.nav_and_sync(&ui, &tab.id, &tab.url, true);
                 }
@@ -2654,10 +2998,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_select_tab_requested(move |tab_id| {
+            let was_already_active = c
+                .tm
+                .active_tab()
+                .map(|t| t.id == tab_id.as_str())
+                .unwrap_or(false);
             c.tm.set_active(tab_id.as_str());
             if let Some(ui) = c.ui() {
                 if let Some(active) = c.tm.active_tab() {
                     c.nav_and_sync(&ui, &active.id, &active.url, false);
+                    if was_already_active {
+                        let split_vis = ui.get_split_tabs_enabled()
+                            && !ui.get_split_url().trim().is_empty()
+                            && tab_uses_cef(ui.get_split_url().as_str(), &c.eng);
+                        c.eng
+                            .request_active_viewport_repaint(&active.id, split_vis, false);
+                    }
                 }
             }
         });
@@ -2730,9 +3086,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for closed_id in c.tm.close_other_tabs_except(keep_id.as_str()) {
                 c.eng.close_tab_browser(&closed_id);
             }
+            c.persist_session();
             if let Some(ui) = c.ui() {
                 if let Some(active) = c.tm.active_tab() {
                     c.nav_and_sync(&ui, &active.id, &active.url, false);
+                } else {
+                    c.sync(&ui, false);
                 }
             }
         });
@@ -2746,9 +3105,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for closed_id in c.tm.close_tabs_to_right(anchor_id.as_str()) {
                 c.eng.close_tab_browser(&closed_id);
             }
+            c.persist_session();
             if let Some(ui) = c.ui() {
                 if let Some(active) = c.tm.active_tab() {
                     c.nav_and_sync(&ui, &active.id, &active.url, false);
+                } else {
+                    c.sync(&ui, false);
                 }
             }
         });
@@ -2893,9 +3255,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_toggle_group_collapsed_requested(move |group_id| {
-            c.tm.toggle_group_collapsed(group_id.as_str());
+            let now_collapsed = c.tm.toggle_group_collapsed(group_id.as_str());
             c.persist_session();
             if let Some(ui) = c.ui() {
+                if let Some(col) = now_collapsed {
+                    if ui.get_active_group_id().as_str() == group_id.as_str() {
+                        ui.set_active_group_collapsed(col);
+                    }
+                }
                 if let Some(active) = c.tm.active_tab() {
                     c.nav_and_sync(&ui, &active.id, &active.url, false);
                 } else {
@@ -2906,14 +3273,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    fn sync_active_group_meta(ui: &AppWindow, tm: &TabManagerModule, group_id: &str) {
+        if let Some(grp) = tm.get_group(group_id) {
+            let tabs = tm.list_tabs();
+            let count = tabs
+                .iter()
+                .filter(|t| t.group_id.as_deref() == Some(grp.id.as_str()))
+                .count() as i32;
+            let start = tabs
+                .iter()
+                .position(|t| t.group_id.as_deref() == Some(grp.id.as_str()));
+            let end = tabs
+                .iter()
+                .rposition(|t| t.group_id.as_deref() == Some(grp.id.as_str()));
+            let can_left = start.map(|s| s > 0 && !tabs[s - 1].is_pinned).unwrap_or(false);
+            let can_right = end.map(|e| e + 1 < tabs.len()).unwrap_or(false);
+            ui.set_active_group_id(SharedString::from(grp.id));
+            ui.set_active_group_title(SharedString::from(grp.title));
+            ui.set_active_group_color(SharedString::from(grp.color));
+            ui.set_active_group_collapsed(grp.collapsed);
+            ui.set_active_group_count(count);
+            ui.set_active_group_can_move_left(can_left);
+            ui.set_active_group_can_move_right(can_right);
+        }
+    }
+
     {
         let c = ctx.clone();
         app.on_prepare_tab_group_menu(move |group_id| {
-            if let (Some(ui), Some(grp)) = (c.ui(), c.tm.get_group(group_id.as_str())) {
-                ui.set_active_group_id(SharedString::from(grp.id));
-                ui.set_active_group_title(SharedString::from(grp.title));
-                ui.set_active_group_color(SharedString::from(grp.color));
-                ui.set_active_group_collapsed(grp.collapsed);
+            if let Some(ui) = c.ui() {
+                sync_active_group_meta(&ui, &c.tm, group_id.as_str());
             }
         });
     }
@@ -2974,6 +3363,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_new_tab_in_group_requested(move |group_id| {
             if let Some(tab) = c.tm.open_new_tab_in_group(group_id.as_str(), "kestrel://start") {
+                c.persist_session();
                 if let Some(ui) = c.ui() {
                     c.nav_and_sync(&ui, &tab.id, &tab.url, false);
                 }
@@ -3034,6 +3424,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if c.tm.move_group_left(group_id.as_str()) {
                 c.persist_session();
                 if let Some(ui) = c.ui() {
+                    if ui.get_active_group_id().as_str() == group_id.as_str() {
+                        sync_active_group_meta(&ui, &c.tm, group_id.as_str());
+                    }
                     c.sync(&ui, false);
                 }
             }
@@ -3046,6 +3439,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if c.tm.move_group_right(group_id.as_str()) {
                 c.persist_session();
                 if let Some(ui) = c.ui() {
+                    if ui.get_active_group_id().as_str() == group_id.as_str() {
+                        sync_active_group_meta(&ui, &c.tm, group_id.as_str());
+                    }
                     c.sync(&ui, false);
                 }
             }
@@ -3767,8 +4163,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let settings = c.ss.get();
             let is_pinned = settings.pinned_extensions.iter().any(|p| p == &id);
-            let popup_url = c.eh.popup_url_for(&id);
-            let has_options = c.eh.options_url_for(&id).is_some();
+            let popup_url = c
+                .eh
+                .popup_rel_path_for(&id)
+                .and_then(|rel| resolve_cef_url_for_extension(&id, &rel, true))
+                .or_else(|| c.eh.popup_url_for(&id));
+            let has_options = c.eh.options_rel_path_for(&id).is_some()
+                || c.eh.options_url_for(&id).is_some();
             let icon_img = load_extension_icon_cached(&id, &c.eh, &c.cached_ext_icons);
             let monogram = ext
                 .manifest
@@ -3786,6 +4187,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     p.join(", ")
                 }
             };
+            let (init_w, init_h) = c
+                .cached_ext_popup_sizes
+                .borrow()
+                .get(&id)
+                .copied()
+                .unwrap_or((440.0, 440.0));
 
             ui.set_active_ext_popup_id(SharedString::from(id.as_str()));
             ui.set_active_ext_popup_title(SharedString::from(ext.manifest.name.as_str()));
@@ -3802,6 +4209,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_active_ext_popup_has_icon(icon_img.is_some());
             ui.set_active_ext_popup_icon(icon_img.unwrap_or_default());
             ui.set_active_ext_popup_monogram(SharedString::from(monogram));
+            ui.set_active_ext_popup_width(init_w.clamp(260.0, 800.0));
+            ui.set_active_ext_popup_height(init_h.clamp(120.0, 600.0));
             ui.set_active_panel(SharedString::from("ext-popup"));
 
             if let Some(url) = popup_url {
@@ -3828,7 +4237,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_open_extension_options_requested(move |ext_id| {
             let id = ext_id.to_string();
             c.eng.close_tab_browser("__ext_popup__");
-            if let Some(url) = c.eh.options_url_for(&id) {
+            let opt_url = c
+                .eh
+                .options_rel_path_for(&id)
+                .and_then(|rel| resolve_cef_url_for_extension(&id, &rel, false))
+                .or_else(|| c.eh.options_url_for(&id));
+            if let Some(url) = opt_url {
                 let title = c
                     .eh
                     .get_extension(&id)
@@ -3853,7 +4267,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_open_extension_popup_in_tab_requested(move |ext_id| {
             let id = ext_id.to_string();
             c.eng.close_tab_browser("__ext_popup__");
-            if let Some(url) = c.eh.popup_url_for(&id) {
+            let tab_popup_url = c
+                .eh
+                .popup_rel_path_for(&id)
+                .and_then(|rel| resolve_cef_url_for_extension(&id, &rel, false))
+                .or_else(|| c.eh.popup_url_for(&id));
+            if let Some(url) = tab_popup_url {
                 let title = c
                     .eh
                     .get_extension(&id)
@@ -4873,6 +5292,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     c2.eng.close_tab_browser("__ext_popup__");
                 }
                 if let Some(ui) = c2.ui() {
+                    if name.as_str() == "passwords" {
+                        ui.set_pm_status_banner(SharedString::from(""));
+                        ui.set_pm_unlock_error(SharedString::from(""));
+                        sync_site_passwords_popover(&ui, &c2);
+                    }
                     sync_cef_viewport_for_active_tab(&ui, &c2.tm, &c2.eng);
                 }
             });
@@ -5341,6 +5765,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "bookmarks" => {
                             ui.invoke_navigate_requested(SharedString::from("kestrel://bookmarks"))
                         }
+                        "autofill-login" => {
+                            if let Some(active) = c.tm.get_active_tab() {
+                                let creds = c.ps.matches_for_autofill(&active.url);
+                                if !c.ps.is_locked() && creds.len() == 1 {
+                                    if c.eng.autofill_tab_credentials(&active.id, &active.url, &creds) {
+                                        c.ps.mark_used(&creds[0].id);
+                                        continue;
+                                    }
+                                }
+                            }
+                            c.eng.set_ui_holds_focus(true);
+                            c.eng.focus_parent_window();
+                            ui.set_pm_status_banner(SharedString::from(""));
+                            ui.set_active_panel(SharedString::from("passwords"));
+                            ui.invoke_panel_changed(SharedString::from("passwords"));
+                        }
                         "extensions" => {
                             ui.invoke_navigate_requested(SharedString::from("kestrel://extensions"))
                         }
@@ -5714,6 +6154,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
 
+                // Check vault auto-lock & drain captured login submissions (never in Incognito)
+                if c.ps.check_auto_lock() && ui.get_active_panel() == "passwords" {
+                    sync_site_passwords_popover(&ui, &c);
+                }
+                for cap in c.eng.drain_password_captures() {
+                    if c.is_incognito_window {
+                        continue;
+                    }
+                    let is_tab_incog = c
+                        .tm
+                        .get_tab(&cap.tab_id)
+                        .map(|t| t.is_incognito)
+                        .unwrap_or(false);
+                    if is_tab_incog {
+                        continue;
+                    }
+                    if let Some(prompt) =
+                        c.ps
+                            .evaluate_login_capture(&cap.tab_id, &cap.origin, &cap.username, &cap.password)
+                    {
+                        ui.set_save_login_origin(SharedString::from(prompt.origin.clone()));
+                        ui.set_save_login_username(SharedString::from(prompt.username.clone()));
+                        ui.set_save_login_is_update(prompt.is_update);
+                        *c.pending_save_login.borrow_mut() = Some(prompt);
+                        if ui.get_active_panel().is_empty() {
+                            ui.set_active_panel(SharedString::from("save-login"));
+                            ui.invoke_panel_changed(SharedString::from("save-login"));
+                        }
+                    }
+                }
+
                 for act in c.webui.drain_actions() {
                     match act {
                         WebUiAction::UiDirty { persist_session } => {
@@ -5723,12 +6194,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui_dirty = true;
                         }
                         WebUiAction::OpenUrl { url, new_tab } => {
+                            if ui.get_active_panel() == "ext-popup" {
+                                c.eng.close_tab_browser("__ext_popup__");
+                                ui.set_active_panel(SharedString::from(""));
+                            }
                             if new_tab {
                                 ui.invoke_open_url_new_tab_requested(SharedString::from(url));
                             } else {
                                 ui.invoke_navigate_requested(SharedString::from(url));
                             }
                             ui_dirty = true;
+                        }
+                        WebUiAction::ResizeExtPopup {
+                            ext_id,
+                            width,
+                            height,
+                        } => {
+                            let w = width.clamp(260.0, 800.0);
+                            let h = height.clamp(120.0, 600.0);
+                            if !ext_id.is_empty() {
+                                c.cached_ext_popup_sizes
+                                    .borrow_mut()
+                                    .insert(ext_id.clone(), (w, h));
+                            }
+                            if ui.get_active_panel() == "ext-popup"
+                                && (ext_id.is_empty()
+                                    || ui.get_active_ext_popup_id().as_str() == ext_id)
+                            {
+                                let cur_w = ui.get_active_ext_popup_width();
+                                let cur_h = ui.get_active_ext_popup_height();
+                                if (w - cur_w).abs() >= 2.0 || (h - cur_h).abs() >= 2.0 {
+                                    ui.set_active_ext_popup_width(w);
+                                    ui.set_active_ext_popup_height(h);
+                                    sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                                    ui_dirty = true;
+                                }
+                            }
+                        }
+                        WebUiAction::CloseExtPopup => {
+                            if ui.get_active_panel() == "ext-popup" {
+                                c.eng.close_tab_browser("__ext_popup__");
+                                ui.set_active_panel(SharedString::from(""));
+                                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                                ui_dirty = true;
+                            }
                         }
                     }
                 }
@@ -5823,6 +6332,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     ui_dirty = true;
+                }
+
+                let finished_updates: Vec<modules::extension_host::ExtensionUpdateResult> =
+                    c.pending_ext_updates
+                        .lock()
+                        .map(|mut q| q.drain(..).collect())
+                        .unwrap_or_default();
+                if !finished_updates.is_empty() {
+                    let mut updated_names = Vec::new();
+                    for upd in finished_updates {
+                        if upd.updated {
+                            c.clear_ext_icon_cache(Some(&upd.ext_id));
+                            updated_names.push(format!(
+                                "{} v{}",
+                                upd.name,
+                                upd.new_version.unwrap_or_default()
+                            ));
+                        } else {
+                            tracing::debug!(ext = %upd.ext_id, msg = %upd.message, "Extension update skipped");
+                        }
+                    }
+                    if !updated_names.is_empty() {
+                        c.refresh_live_extensions();
+                        ui.set_ext_status_banner(SharedString::from(format!(
+                            "Auto-updated extensions: {}",
+                            updated_names.join(", ")
+                        )));
+                        ui_dirty = true;
+                    }
                 }
 
                 for popup in popups {
@@ -5995,24 +6533,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
 
-                let cur_popup_tuple = {
-                    let panel = ui.get_active_panel().to_string();
-                    let (px, py, pw, ph) = compute_popup_cutout(&ui).unwrap_or((0, 0, 0, 0));
-                    (panel, px, py, pw, ph)
+                let panel_ss = ui.get_active_panel();
+                let panel_str = panel_ss.as_str();
+                let (px, py, pw, ph) = if panel_str.is_empty() {
+                    (0, 0, 0, 0)
+                } else {
+                    compute_popup_cutout(&ui).unwrap_or((0, 0, 0, 0))
                 };
                 let popup_changed = {
                     let mut prev = last_popup.borrow_mut();
-                    if *prev != cur_popup_tuple {
-                        *prev = cur_popup_tuple;
+                    if prev.0.as_str() != panel_str
+                        || prev.1 != px
+                        || prev.2 != py
+                        || prev.3 != pw
+                        || prev.4 != ph
+                    {
+                        if prev.0.as_str() != panel_str {
+                            prev.0.clear();
+                            prev.0.push_str(panel_str);
+                        }
+                        prev.1 = px;
+                        prev.2 = py;
+                        prev.3 = pw;
+                        prev.4 = ph;
                         true
                     } else {
                         false
                     }
                 };
 
-                let cur_ext_tuple = {
+                let cur_ext_tuple = if panel_str == "ext-popup" {
                     let (ev, (ex, ey, ew, eh)) = compute_ext_popup_rect(&ui);
                     (ev, ex, ey, ew, eh)
+                } else {
+                    (false, 0, 0, 0, 0)
                 };
                 let ext_popup_changed = {
                     let mut prev = last_ext_popup.borrow_mut();
@@ -6036,33 +6590,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     let is_webui = is_cef_webui_url(&active.url) && c.eng.is_cef_ready();
                     let main_web = !is_internal_url(&active.url) || is_webui;
-                    let split_url = ui.get_split_url().to_string();
-                    let split_web = ui.get_split_tabs_enabled()
-                        && !split_url.trim().is_empty()
-                        && tab_uses_cef(&split_url, &c.eng);
-                    let (hover_url, hover_in_split, tip_text, tip_x_px, tip_y_px) =
-                        if main_web || split_web {
-                            c.eng.active_display_overlays(&active.id, main_web, split_web)
-                        } else {
-                            (String::new(), false, String::new(), 0, 0)
-                        };
-                    if ui.get_link_hover_url().as_str() != hover_url {
-                        ui.set_link_hover_url(SharedString::from(hover_url));
-                    }
-                    if ui.get_link_hover_in_split() != hover_in_split {
-                        ui.set_link_hover_in_split(hover_in_split);
-                    }
-                    let tip_x_log = (tip_x_px as f32) / scale;
-                    let tip_y_log = (tip_y_px as f32) / scale;
-                    if ui.get_html_tooltip_text().as_str() != tip_text {
-                        ui.set_html_tooltip_text(SharedString::from(tip_text.as_str()));
-                    }
-                    if !tip_text.is_empty() {
-                        if (ui.get_html_tooltip_x() - tip_x_log).abs() > 0.5 {
-                            ui.set_html_tooltip_x(tip_x_log);
+                    let split_web = if ui.get_split_tabs_enabled() {
+                        let split_ss = ui.get_split_url();
+                        let split_s = split_ss.as_str();
+                        !split_s.trim().is_empty() && tab_uses_cef(split_s, &c.eng)
+                    } else {
+                        false
+                    };
+                    if main_web || split_web {
+                        let (hover_url, hover_in_split, tip_text, tip_x_px, tip_y_px) =
+                            c.eng.active_display_overlays(&active.id, main_web, split_web);
+                        if ui.get_link_hover_url().as_str() != hover_url {
+                            ui.set_link_hover_url(SharedString::from(hover_url));
                         }
-                        if (ui.get_html_tooltip_y() - tip_y_log).abs() > 0.5 {
-                            ui.set_html_tooltip_y(tip_y_log);
+                        if ui.get_link_hover_in_split() != hover_in_split {
+                            ui.set_link_hover_in_split(hover_in_split);
+                        }
+                        if ui.get_html_tooltip_text().as_str() != tip_text {
+                            ui.set_html_tooltip_text(SharedString::from(tip_text.as_str()));
+                        }
+                        if !tip_text.is_empty() {
+                            let tip_x_log = (tip_x_px as f32) / scale;
+                            let tip_y_log = (tip_y_px as f32) / scale;
+                            if (ui.get_html_tooltip_x() - tip_x_log).abs() > 0.5 {
+                                ui.set_html_tooltip_x(tip_x_log);
+                            }
+                            if (ui.get_html_tooltip_y() - tip_y_log).abs() > 0.5 {
+                                ui.set_html_tooltip_y(tip_y_log);
+                            }
+                        }
+                    } else {
+                        if !ui.get_link_hover_url().is_empty() {
+                            ui.set_link_hover_url(SharedString::from(""));
+                        }
+                        if ui.get_link_hover_in_split() {
+                            ui.set_link_hover_in_split(false);
+                        }
+                        if !ui.get_html_tooltip_text().is_empty() {
+                            ui.set_html_tooltip_text(SharedString::from(""));
                         }
                     }
                 } else {
@@ -6074,7 +6639,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
 
-                let cur_status_tuple = compute_status_cutout(&ui).unwrap_or((0, 0, 0, 0));
+                let cur_status_tuple = if ui.get_link_hover_url().is_empty() {
+                    (0, 0, 0, 0)
+                } else {
+                    compute_status_cutout(&ui).unwrap_or((0, 0, 0, 0))
+                };
                 let status_cutout_changed = {
                     let mut prev = last_status_cutout.borrow_mut();
                     if *prev != cur_status_tuple {
@@ -6085,7 +6654,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
 
-                let cur_tooltip_tuple = compute_tooltip_cutout(&ui).unwrap_or((0, 0, 0, 0));
+                let cur_tooltip_tuple = if ui.get_html_tooltip_text().is_empty() {
+                    (0, 0, 0, 0)
+                } else {
+                    compute_tooltip_cutout(&ui).unwrap_or((0, 0, 0, 0))
+                };
                 let tooltip_cutout_changed = {
                     let mut prev = last_tooltip_cutout.borrow_mut();
                     if *prev != cur_tooltip_tuple {
@@ -6134,6 +6707,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Schedule non-blocking background extension auto-update check and start background workers.
+    {
+        let c_bg = ctx.clone();
+        slint::Timer::single_shot(Duration::from_millis(1200), move || {
+            c_bg.sync_background_worker_host();
+        });
+        let eh_upd = ctx.eh.clone();
+        let upd_queue = ctx.pending_ext_updates.clone();
+        slint::Timer::single_shot(Duration::from_secs(15), move || {
+            std::thread::spawn(move || {
+                let results = eh_upd.check_and_apply_updates();
+                if !results.is_empty() {
+                    if let Ok(mut q) = upd_queue.lock() {
+                        q.extend(results);
+                    }
+                }
+            });
+        });
+    }
+
     trace_log("app_run_enter");
     app.run()?;
     trace_log("app_run_exit");
@@ -6142,6 +6735,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     crash_reporter::mark_clean_exit(primary_window);
     trace_log("shutdown_done");
     Ok(())
+}
+
+#[derive(Default)]
+struct UiSyncCache {
+    settings_epoch: u64,
+    history_key: (u64, String, String, u64),
+    downloads_key: (u64, String, String, bool),
+    bookmarks_epoch: u64,
+    bookmarks_query: String,
+    active_profile_id: String,
+    manager_tabs_key: (u64, String),
+    tab_groups_epoch: u64,
+    closed_tabs_epoch: u64,
+    extensions_key: (u64, u64, String),
+    store_key: (u64, String, String),
+}
+
+thread_local! {
+    static UI_SYNC_CACHE: RefCell<UiSyncCache> = RefCell::new(UiSyncCache::default());
+}
+
+fn sync_site_passwords_popover(ui: &AppWindow, ctx: &AppCtx) {
+    let st = ctx.ps.status();
+    ui.set_pm_vault_locked(st.locked);
+    ui.set_pm_has_master_password(st.has_master_password);
+    if st.locked {
+        ui.set_site_passwords_count(0);
+        ui.set_site_passwords(ModelRc::from(Rc::new(VecModel::<PasswordSiteItemData>::default())));
+        return;
+    }
+    let active_url = ctx.tm.get_active_tab().map(|t| t.url).unwrap_or_default();
+    let list = ctx.ps.matches_for_site_popover(&active_url);
+    let items: Vec<PasswordSiteItemData> = list
+        .into_iter()
+        .map(|e| PasswordSiteItemData {
+            id: SharedString::from(e.id),
+            title: SharedString::from(e.title),
+            exact_match: origin_matches_for_autofill(&e.origin, &active_url),
+            origin: SharedString::from(e.origin),
+            username: SharedString::from(e.username),
+            has_totp: e.has_totp,
+            totp_code: SharedString::from(e.totp.map(|t| t.code).unwrap_or_default()),
+            strength_label: SharedString::from(e.strength_label),
+            is_weak: e.is_weak,
+        })
+        .collect();
+    ui.set_site_passwords_count(items.len() as i32);
+    ui.set_site_passwords(ModelRc::from(Rc::new(VecModel::from(items))));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6264,47 +6905,122 @@ fn sync_ui_from_state(
         });
     }
 
+    let tm_epoch = tm.change_epoch();
     let mgr_q = ui.get_tab_manager_search().to_string().to_ascii_lowercase();
-    let manager_tab_items: Vec<TabItemData> = tab_items
-        .iter()
-        .filter(|t| {
-            mgr_q.is_empty()
-                || t.title.to_string().to_ascii_lowercase().contains(&mgr_q)
-                || t.url.to_string().to_ascii_lowercase().contains(&mgr_q)
-                || t.group_title.to_string().to_ascii_lowercase().contains(&mgr_q)
-        })
-        .cloned()
-        .collect();
-
-    let tab_group_items: Vec<TabGroupData> = raw_groups
-        .into_iter()
-        .map(|g| TabGroupData {
-            count: group_counts.get(&g.id).copied().unwrap_or(0),
-            id: SharedString::from(g.id),
-            title: SharedString::from(g.title),
-            color: SharedString::from(g.color),
-            collapsed: g.collapsed,
-        })
-        .collect();
-
-    let closed_tab_items: Vec<ClosedTabData> = tm
-        .list_closed_tabs()
-        .into_iter()
-        .enumerate()
-        .map(|(idx, ct)| ClosedTabData {
-            index: idx as i32,
-            title: SharedString::from(ct.title),
-            url: SharedString::from(ct.url),
-            group_title: SharedString::from(ct.group_title.unwrap_or_default()),
-            group_color: SharedString::from(ct.group_color.unwrap_or_else(|| "blue".to_string())),
-        })
-        .collect();
+    let (need_mgr_tabs, need_tab_groups, need_closed_tabs) = UI_SYNC_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let mgr_key = (tm_epoch, mgr_q.clone());
+        let nm = if cache.manager_tabs_key != mgr_key {
+            cache.manager_tabs_key = mgr_key;
+            true
+        } else {
+            false
+        };
+        let ng = if cache.tab_groups_epoch != tm_epoch {
+            cache.tab_groups_epoch = tm_epoch;
+            true
+        } else {
+            false
+        };
+        let nc = if cache.closed_tabs_epoch != tm_epoch {
+            cache.closed_tabs_epoch = tm_epoch;
+            true
+        } else {
+            false
+        };
+        (nm, ng, nc)
+    });
 
     ui.set_pinned_tab_count(raw_tabs.iter().filter(|t| t.is_pinned).count() as i32);
-    ui.set_tabs(ModelRc::from(Rc::new(VecModel::from(tab_items))));
-    ui.set_manager_tabs(ModelRc::from(Rc::new(VecModel::from(manager_tab_items))));
-    ui.set_tab_groups(ModelRc::from(Rc::new(VecModel::from(tab_group_items))));
-    ui.set_closed_tabs(ModelRc::from(Rc::new(VecModel::from(closed_tab_items))));
+    // Update the existing VecModel in-place so Slint keeps BrowserTabItem instances alive
+    // and smoothly animates tab island collapse/expand transitions.
+    let existing_tabs_model = ui.get_tabs();
+    if let Some(vm) = existing_tabs_model
+        .as_any()
+        .downcast_ref::<VecModel<TabItemData>>()
+    {
+        let common = vm.row_count().min(tab_items.len());
+        for i in 0..common {
+            let next = &tab_items[i];
+            let changed = vm
+                .row_data(i)
+                .map(|cur| {
+                    cur.id != next.id
+                        || cur.title != next.title
+                        || cur.monogram != next.monogram
+                        || cur.url != next.url
+                        || cur.active != next.active
+                        || cur.pinned != next.pinned
+                        || cur.is_loading != next.is_loading
+                        || cur.has_favicon != next.has_favicon
+                        || cur.group_id != next.group_id
+                        || cur.group_title != next.group_title
+                        || cur.group_color != next.group_color
+                        || cur.group_collapsed != next.group_collapsed
+                        || cur.is_group_start != next.is_group_start
+                        || cur.is_group_end != next.is_group_end
+                        || cur.group_count != next.group_count
+                        || cur.incognito != next.incognito
+                        || cur.muted != next.muted
+                })
+                .unwrap_or(true);
+            if changed {
+                vm.set_row_data(i, next.clone());
+            }
+        }
+        while vm.row_count() < tab_items.len() {
+            let idx = vm.row_count();
+            vm.push(tab_items[idx].clone());
+        }
+        while vm.row_count() > tab_items.len() {
+            vm.remove(vm.row_count() - 1);
+        }
+    } else {
+        ui.set_tabs(ModelRc::from(Rc::new(VecModel::from(tab_items.clone()))));
+    }
+    if need_mgr_tabs {
+        let manager_tab_items: Vec<TabItemData> = tab_items
+            .iter()
+            .filter(|t| {
+                mgr_q.is_empty()
+                    || t.title.to_string().to_ascii_lowercase().contains(&mgr_q)
+                    || t.url.to_string().to_ascii_lowercase().contains(&mgr_q)
+                    || t.group_title.to_string().to_ascii_lowercase().contains(&mgr_q)
+            })
+            .cloned()
+            .collect();
+        ui.set_manager_tabs(ModelRc::from(Rc::new(VecModel::from(manager_tab_items))));
+    }
+    if need_tab_groups {
+        let tab_group_items: Vec<TabGroupData> = raw_groups
+            .into_iter()
+            .map(|g| TabGroupData {
+                count: group_counts.get(&g.id).copied().unwrap_or(0),
+                id: SharedString::from(g.id),
+                title: SharedString::from(g.title),
+                color: SharedString::from(g.color),
+                collapsed: g.collapsed,
+            })
+            .collect();
+        ui.set_tab_groups(ModelRc::from(Rc::new(VecModel::from(tab_group_items))));
+    }
+    if need_closed_tabs {
+        let closed_tab_items: Vec<ClosedTabData> = tm
+            .list_closed_tabs()
+            .into_iter()
+            .enumerate()
+            .map(|(idx, ct)| ClosedTabData {
+                index: idx as i32,
+                title: SharedString::from(ct.title),
+                url: SharedString::from(extract_display_domain(&ct.url)),
+                group_title: SharedString::from(ct.group_title.unwrap_or_default()),
+                group_color: SharedString::from(
+                    ct.group_color.unwrap_or_else(|| "blue".to_string()),
+                ),
+            })
+            .collect();
+        ui.set_closed_tabs(ModelRc::from(Rc::new(VecModel::from(closed_tab_items))));
+    }
 
     if let Some(tab) = active {
         let is_internal = tab.url.starts_with("kestrel://") || tab.url.is_empty();
@@ -6375,379 +7091,478 @@ fn sync_ui_from_state(
     ui.set_cef_runtime_ready(eng.is_cef_ready());
     ui.set_cef_error_message(SharedString::from(eng.last_error().unwrap_or_default()));
 
-    // Extensions + Pinned Toolbar Extensions + Filtered Extensions
-    let ext_list = eh.list_extensions();
-    let active_ext_count = ext_list.iter().filter(|e| e.enabled).count() as i32;
+    // Extensions + Pinned Toolbar Extensions + Filtered Extensions + Store (epoch-gated)
+    let ext_epoch = eh.change_epoch();
+    let ss_epoch_for_ext = ss.change_epoch();
     let ext_q = ui.get_ext_search_query().to_string().to_ascii_lowercase();
-
-    let all_ext_items: Vec<ExtensionItemData> = ext_list
-        .iter()
-        .map(|ext| {
-            let perm_list = ext.manifest.permission_names();
-            let perms = if perm_list.is_empty() {
-                "None requested".to_string()
-            } else {
-                perm_list.join(", ")
-            };
-            let prefs = ss.ext_prefs(&ext.id);
-            let is_pinned = settings.pinned_extensions.iter().any(|p| p == &ext.id);
-            let icon_img = load_extension_icon_cached(&ext.id, eh, cached_ext_icons);
-            let monogram = ext
-                .manifest
-                .name
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .unwrap_or('E')
-                .to_uppercase()
-                .to_string();
-            ExtensionItemData {
-                id: SharedString::from(ext.id.clone()),
-                name: SharedString::from(ext.manifest.name.clone()),
-                version: SharedString::from(ext.manifest.version.clone()),
-                description: SharedString::from(
-                    ext.manifest
-                        .description
-                        .clone()
-                        .unwrap_or_else(|| "Chromium Manifest extension installed in extensions/".to_string()),
-                ),
-                permissions: SharedString::from(perms),
-                source_kind: SharedString::from(ext.source_label.clone()),
-                enabled: ext.enabled,
-                pinned: is_pinned,
-                manifest_version: ext.manifest.manifest_version as i32,
-                allow_incognito: prefs.allow_incognito,
-                allow_file_urls: prefs.allow_file_urls,
-                site_access: SharedString::from(prefs.site_access),
-                has_popup: ext.manifest.popup_rel_path().is_some(),
-                has_options: ext.manifest.options_rel_path().is_some(),
-                has_icon: icon_img.is_some(),
-                icon: icon_img.unwrap_or_default(),
-                monogram: SharedString::from(monogram),
-            }
-        })
-        .collect();
-
-    let pinned_ext_items: Vec<ExtensionItemData> = settings
-        .pinned_extensions
-        .iter()
-        .filter_map(|pid| {
-            all_ext_items
-                .iter()
-                .find(|e| e.enabled && e.id.as_str() == pid.as_str())
-                .cloned()
-        })
-        .collect();
-
-    let filtered_ext_items: Vec<ExtensionItemData> = all_ext_items
-        .iter()
-        .filter(|e| {
-            ext_q.is_empty()
-                || e.name.to_string().to_ascii_lowercase().contains(&ext_q)
-                || e.description.to_string().to_ascii_lowercase().contains(&ext_q)
-                || e.permissions.to_string().to_ascii_lowercase().contains(&ext_q)
-        })
-        .cloned()
-        .collect();
-
-    let popup_id = ui.get_active_ext_popup_id().to_string();
-    if !popup_id.is_empty() {
-        let now_pinned = settings.pinned_extensions.iter().any(|p| p == &popup_id);
-        ui.set_active_ext_popup_pinned(now_pinned);
-    }
-
-    ui.set_active_extension_count(active_ext_count);
-    ui.set_pinned_extensions(ModelRc::from(Rc::new(VecModel::from(pinned_ext_items))));
-    ui.set_extensions(ModelRc::from(Rc::new(VecModel::from(all_ext_items))));
-    ui.set_filtered_extensions(ModelRc::from(Rc::new(VecModel::from(filtered_ext_items))));
-
-    // Extension Store Catalog
     let store_q = ui.get_store_search_query().to_string().to_ascii_lowercase();
     let store_cat = ui.get_store_category().to_string();
-    let store_items: Vec<StoreExtensionData> = eh
-        .store_catalog()
-        .iter()
-        .filter(|pkg| {
-            let cat_ok = store_cat.is_empty()
-                || store_cat == "All"
-                || (store_cat == "Chrome Web Store" && pkg.cws_id.is_some())
-                || pkg.category == store_cat;
-            let q_ok = store_q.is_empty()
-                || pkg.name.to_ascii_lowercase().contains(&store_q)
-                || pkg.description.to_ascii_lowercase().contains(&store_q)
-                || pkg.category.to_ascii_lowercase().contains(&store_q)
-                || pkg.source_badge.to_ascii_lowercase().contains(&store_q);
-            cat_ok && q_ok
-        })
-        .map(|pkg| {
-            let installed_entry = ext_list.iter().find(|e| e.id == pkg.id);
-            StoreExtensionData {
-                id: SharedString::from(pkg.id),
-                name: SharedString::from(pkg.name),
-                author: SharedString::from(pkg.author),
-                version: SharedString::from(pkg.version),
-                category: SharedString::from(pkg.category),
-                rating: SharedString::from(pkg.rating),
-                users_label: SharedString::from(pkg.users_label),
-                description: SharedString::from(pkg.description),
-                permissions: SharedString::from(pkg.permissions.join(", ")),
-                source_badge: SharedString::from(pkg.source_badge),
-                is_web_store: pkg.cws_id.is_some(),
-                accent: slint::Color::from_rgb_u8(
-                    pkg.accent_rgb.0,
-                    pkg.accent_rgb.1,
-                    pkg.accent_rgb.2,
-                ),
-                installed: installed_entry.is_some(),
-                enabled: installed_entry.map(|e| e.enabled).unwrap_or(false),
-            }
-        })
-        .collect();
-    ui.set_store_items(ModelRc::from(Rc::new(VecModel::from(store_items))));
+    let (need_ext_rebuild, need_store_rebuild) = UI_SYNC_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let ek = (ext_epoch, ss_epoch_for_ext, ext_q.clone());
+        let ne = if cache.extensions_key != ek {
+            cache.extensions_key = ek;
+            true
+        } else {
+            false
+        };
+        let sk = (ext_epoch, store_q.clone(), store_cat.clone());
+        let ns = if cache.store_key != sk {
+            cache.store_key = sk;
+            true
+        } else {
+            false
+        };
+        (ne, ns)
+    });
 
-    // History List (filtered & sorted)
+    if need_ext_rebuild || need_store_rebuild {
+        let ext_list = eh.list_extensions();
+        if need_ext_rebuild {
+            let active_ext_count = ext_list.iter().filter(|e| e.enabled).count() as i32;
+            let all_ext_items: Vec<ExtensionItemData> = ext_list
+                .iter()
+                .map(|ext| {
+                    let perm_list = ext.manifest.permission_names();
+                    let perms = if perm_list.is_empty() {
+                        "None requested".to_string()
+                    } else {
+                        perm_list.join(", ")
+                    };
+                    let prefs = ss.ext_prefs(&ext.id);
+                    let is_pinned = settings.pinned_extensions.iter().any(|p| p == &ext.id);
+                    let icon_img = load_extension_icon_cached(&ext.id, eh, cached_ext_icons);
+                    let monogram = ext
+                        .manifest
+                        .name
+                        .chars()
+                        .find(|c| c.is_alphanumeric())
+                        .unwrap_or('E')
+                        .to_uppercase()
+                        .to_string();
+                    ExtensionItemData {
+                        id: SharedString::from(ext.id.clone()),
+                        name: SharedString::from(ext.manifest.name.clone()),
+                        version: SharedString::from(ext.manifest.version.clone()),
+                        description: SharedString::from(ext.manifest.description.clone().unwrap_or_else(
+                            || "Chromium Manifest extension installed in extensions/".to_string(),
+                        )),
+                        permissions: SharedString::from(perms),
+                        source_kind: SharedString::from(ext.source_label.clone()),
+                        enabled: ext.enabled,
+                        pinned: is_pinned,
+                        manifest_version: ext.manifest.manifest_version as i32,
+                        allow_incognito: prefs.allow_incognito,
+                        allow_file_urls: prefs.allow_file_urls,
+                        site_access: SharedString::from(prefs.site_access),
+                        has_popup: ext.manifest.popup_rel_path().is_some(),
+                        has_options: ext.manifest.options_rel_path().is_some(),
+                        has_icon: icon_img.is_some(),
+                        icon: icon_img.unwrap_or_default(),
+                        monogram: SharedString::from(monogram),
+                    }
+                })
+                .collect();
+
+            let pinned_ext_items: Vec<ExtensionItemData> = settings
+                .pinned_extensions
+                .iter()
+                .filter_map(|pid| {
+                    all_ext_items
+                        .iter()
+                        .find(|e| e.enabled && e.id.as_str() == pid.as_str())
+                        .cloned()
+                })
+                .collect();
+
+            let filtered_ext_items: Vec<ExtensionItemData> = all_ext_items
+                .iter()
+                .filter(|e| {
+                    ext_q.is_empty()
+                        || e.name.to_string().to_ascii_lowercase().contains(&ext_q)
+                        || e.description.to_string().to_ascii_lowercase().contains(&ext_q)
+                        || e.permissions.to_string().to_ascii_lowercase().contains(&ext_q)
+                })
+                .cloned()
+                .collect();
+
+            ui.set_active_extension_count(active_ext_count);
+            ui.set_pinned_extensions(ModelRc::from(Rc::new(VecModel::from(pinned_ext_items))));
+            ui.set_extensions(ModelRc::from(Rc::new(VecModel::from(all_ext_items))));
+            ui.set_filtered_extensions(ModelRc::from(Rc::new(VecModel::from(filtered_ext_items))));
+        }
+
+        if need_store_rebuild {
+            let store_items: Vec<StoreExtensionData> = eh
+                .store_catalog()
+                .iter()
+                .filter(|pkg| {
+                    let cat_ok = store_cat.is_empty()
+                        || store_cat == "All"
+                        || (store_cat == "Chrome Web Store" && pkg.cws_id.is_some())
+                        || pkg.category == store_cat;
+                    let q_ok = store_q.is_empty()
+                        || pkg.name.to_ascii_lowercase().contains(&store_q)
+                        || pkg.description.to_ascii_lowercase().contains(&store_q)
+                        || pkg.category.to_ascii_lowercase().contains(&store_q)
+                        || pkg.source_badge.to_ascii_lowercase().contains(&store_q);
+                    cat_ok && q_ok
+                })
+                .map(|pkg| {
+                    let installed_entry = ext_list.iter().find(|e| e.id == pkg.id);
+                    StoreExtensionData {
+                        id: SharedString::from(pkg.id),
+                        name: SharedString::from(pkg.name),
+                        author: SharedString::from(pkg.author),
+                        version: SharedString::from(pkg.version),
+                        category: SharedString::from(pkg.category),
+                        rating: SharedString::from(pkg.rating),
+                        users_label: SharedString::from(pkg.users_label),
+                        description: SharedString::from(pkg.description),
+                        permissions: SharedString::from(pkg.permissions.join(", ")),
+                        source_badge: SharedString::from(pkg.source_badge),
+                        is_web_store: pkg.cws_id.is_some(),
+                        accent: slint::Color::from_rgb_u8(
+                            pkg.accent_rgb.0,
+                            pkg.accent_rgb.1,
+                            pkg.accent_rgb.2,
+                        ),
+                        installed: installed_entry.is_some(),
+                        enabled: installed_entry.map(|e| e.enabled).unwrap_or(false),
+                    }
+                })
+                .collect();
+            ui.set_store_items(ModelRc::from(Rc::new(VecModel::from(store_items))));
+        }
+    }
+
+    let popup_id = ui.get_active_ext_popup_id();
+    if !popup_id.is_empty() {
+        let now_pinned = settings
+            .pinned_extensions
+            .iter()
+            .any(|p| p == popup_id.as_str());
+        if ui.get_active_ext_popup_pinned() != now_pinned {
+            ui.set_active_ext_popup_pinned(now_pinned);
+        }
+    }
+
+    // History List (filtered & sorted) — skip rebuilding when epoch/filter/query/day-bucket unchanged
     let now_ts = now_unix();
     let hist_q = ui.get_history_search_query().to_string();
     let hist_filter = ui.get_history_filter().to_string();
-    let all_history = hs.list();
-    ui.set_history_total_count(all_history.len() as i32);
-    let mut filtered_history: Vec<_> = all_history
-        .into_iter()
-        .filter(|h| matches_history_filter(h, &hist_filter, &hist_q, now_ts))
-        .collect();
-    if hist_filter == "frequent" {
-        filtered_history.sort_by(|a, b| {
-            b.visit_count
-                .cmp(&a.visit_count)
-                .then_with(|| b.visited_at_unix.cmp(&a.visited_at_unix))
-        });
+    let hist_epoch = hs.change_epoch();
+    let hist_key = (hist_epoch, hist_filter.clone(), hist_q.clone(), now_ts / 60);
+    let need_history_rebuild = UI_SYNC_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.history_key != hist_key {
+            cache.history_key = hist_key;
+            true
+        } else {
+            false
+        }
+    });
+    if need_history_rebuild {
+        let all_history = hs.list();
+        ui.set_history_total_count(all_history.len() as i32);
+        let mut filtered_history: Vec<_> = all_history
+            .into_iter()
+            .filter(|h| matches_history_filter(h, &hist_filter, &hist_q, now_ts))
+            .collect();
+        if hist_filter == "frequent" {
+            filtered_history.sort_by(|a, b| {
+                b.visit_count
+                    .cmp(&a.visit_count)
+                    .then_with(|| b.visited_at_unix.cmp(&a.visited_at_unix))
+            });
+        }
+        let history_items: Vec<HistoryItemData> = filtered_history
+            .into_iter()
+            .map(|h| {
+                let domain = derive_tab_title(&h.url);
+                HistoryItemData {
+                    id: SharedString::from(h.id),
+                    title: SharedString::from(h.title),
+                    url: SharedString::from(h.url),
+                    domain: SharedString::from(domain),
+                    time_label: SharedString::from(format_relative_time(h.visited_at_unix)),
+                    visit_count: h.visit_count as i32,
+                }
+            })
+            .collect();
+        ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_items))));
     }
-    let history_items: Vec<HistoryItemData> = filtered_history
-        .into_iter()
-        .map(|h| {
-            let domain = derive_tab_title(&h.url);
-            HistoryItemData {
-                id: SharedString::from(h.id),
-                title: SharedString::from(h.title),
-                url: SharedString::from(h.url),
-                domain: SharedString::from(domain),
-                time_label: SharedString::from(format_relative_time(h.visited_at_unix)),
-                visit_count: h.visit_count as i32,
-            }
-        })
-        .collect();
-    ui.set_history_items(ModelRc::from(Rc::new(VecModel::from(history_items))));
 
+    // Downloads List — avoid running Path::exists() syscalls on every sync when unchanged
     let dl_q = ui.get_downloads_search_query().to_string().to_ascii_lowercase();
     let dl_filter = ui.get_downloads_filter().to_string();
-    let active_downloads = ds.active_count() as i32;
-    let dl_items: Vec<DownloadItemData> = ds
-        .list()
-        .into_iter()
-        .filter(|d| {
-            let filter_ok = match dl_filter.as_str() {
-                "active" => d.status == "in_progress" || d.status == "paused",
-                "completed" => d.status == "completed",
-                "interrupted" => d.status == "interrupted" || d.status == "canceled",
-                _ => true,
-            };
-            let q_ok = dl_q.is_empty()
-                || d.filename.to_ascii_lowercase().contains(&dl_q)
-                || d.url.to_ascii_lowercase().contains(&dl_q);
-            filter_ok && q_ok
-        })
-        .map(|d| {
-            let is_active = d.status == "in_progress";
-            let is_paused = d.status == "paused";
-            let is_completed = d.status == "completed";
-            let can_retry = d.status == "interrupted" || d.status == "canceled";
-            let file_exists = is_completed
-                && !d.save_path.trim().is_empty()
-                && std::path::Path::new(&d.save_path).exists();
-            let size_label = if is_active || is_paused {
-                if d.total_bytes > 0 {
-                    format!(
-                        "{} / {}",
-                        format_bytes(d.received_bytes),
-                        format_bytes(d.total_bytes)
-                    )
-                } else {
+    let dl_epoch = ds.change_epoch();
+    let downloads_visible = ui.get_active_panel().as_str() == "downloads"
+        || ui.get_active_page_url().as_str() == "kestrel://downloads";
+    let dl_key = (dl_epoch, dl_filter.clone(), dl_q.clone(), downloads_visible);
+    let need_downloads_rebuild = UI_SYNC_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.downloads_key != dl_key {
+            cache.downloads_key = dl_key;
+            true
+        } else {
+            false
+        }
+    });
+    if need_downloads_rebuild {
+        let active_downloads = ds.active_count() as i32;
+        let dl_items: Vec<DownloadItemData> = ds
+            .list()
+            .into_iter()
+            .filter(|d| {
+                let filter_ok = match dl_filter.as_str() {
+                    "active" => d.status == "in_progress" || d.status == "paused",
+                    "completed" => d.status == "completed",
+                    "interrupted" => d.status == "interrupted" || d.status == "canceled",
+                    _ => true,
+                };
+                let q_ok = dl_q.is_empty()
+                    || d.filename.to_ascii_lowercase().contains(&dl_q)
+                    || d.url.to_ascii_lowercase().contains(&dl_q);
+                filter_ok && q_ok
+            })
+            .map(|d| {
+                let is_active = d.status == "in_progress";
+                let is_paused = d.status == "paused";
+                let is_completed = d.status == "completed";
+                let can_retry = d.status == "interrupted" || d.status == "canceled";
+                // Only hit the filesystem when the Downloads UI is actually open.
+                let file_exists = downloads_visible
+                    && is_completed
+                    && !d.save_path.trim().is_empty()
+                    && std::path::Path::new(&d.save_path).exists();
+                let size_label = if is_active || is_paused {
+                    if d.total_bytes > 0 {
+                        format!(
+                            "{} / {}",
+                            format_bytes(d.received_bytes),
+                            format_bytes(d.total_bytes)
+                        )
+                    } else {
+                        format_bytes(d.received_bytes)
+                    }
+                } else if d.total_bytes > 0 {
+                    format_bytes(d.total_bytes)
+                } else if d.received_bytes > 0 {
                     format_bytes(d.received_bytes)
-                }
-            } else if d.total_bytes > 0 {
-                format_bytes(d.total_bytes)
-            } else if d.received_bytes > 0 {
-                format_bytes(d.received_bytes)
-            } else {
-                "Unknown size".to_string()
-            };
-            let speed_label = if is_active {
-                let spd = format_speed(d.speed_bps);
-                let eta = format_eta(d.received_bytes, d.total_bytes, d.speed_bps);
-                match (spd.is_empty(), eta.is_empty()) {
-                    (false, false) => format!("{} · {}", spd, eta),
-                    (false, true) => spd,
-                    (true, false) => eta,
-                    (true, true) => String::new(),
-                }
-            } else if is_paused {
-                "Paused".to_string()
-            } else {
-                String::new()
-            };
-            let status_label = match d.status.as_str() {
-                "in_progress" => {
-                    if d.percent >= 0 {
-                        format!("Downloading {}%", d.percent)
-                    } else {
-                        "Downloading".to_string()
+                } else {
+                    "Unknown size".to_string()
+                };
+                let speed_label = if is_active {
+                    let spd = format_speed(d.speed_bps);
+                    let eta = format_eta(d.received_bytes, d.total_bytes, d.speed_bps);
+                    match (spd.is_empty(), eta.is_empty()) {
+                        (false, false) => format!("{} · {}", spd, eta),
+                        (false, true) => spd,
+                        (true, false) => eta,
+                        (true, true) => String::new(),
                     }
-                }
-                "paused" => "Paused".to_string(),
-                "completed" => "Completed".to_string(),
-                "canceled" => "Canceled".to_string(),
-                "interrupted" => {
-                    if d.error_message.is_empty() {
-                        "Failed".to_string()
-                    } else {
-                        d.error_message.clone()
+                } else if is_paused {
+                    "Paused".to_string()
+                } else {
+                    String::new()
+                };
+                let status_label = match d.status.as_str() {
+                    "in_progress" => {
+                        if d.percent >= 0 {
+                            format!("Downloading {}%", d.percent)
+                        } else {
+                            "Downloading".to_string()
+                        }
                     }
+                    "paused" => "Paused".to_string(),
+                    "completed" => "Completed".to_string(),
+                    "canceled" => "Canceled".to_string(),
+                    "interrupted" => {
+                        if d.error_message.is_empty() {
+                            "Failed".to_string()
+                        } else {
+                            d.error_message.clone()
+                        }
+                    }
+                    other => other.to_string(),
+                };
+                let stamp = d.completed_at_unix.unwrap_or(d.started_at_unix);
+                DownloadItemData {
+                    id: SharedString::from(d.id),
+                    filename: SharedString::from(d.filename),
+                    url: SharedString::from(d.url),
+                    save_path: SharedString::from(d.save_path),
+                    size_label: SharedString::from(size_label),
+                    speed_label: SharedString::from(speed_label),
+                    status: SharedString::from(d.status),
+                    status_label: SharedString::from(status_label),
+                    percent: d.percent,
+                    is_active,
+                    is_paused,
+                    is_completed,
+                    can_retry,
+                    file_exists,
+                    time_label: SharedString::from(format_relative_time(stamp)),
+                    incognito: d.is_incognito,
                 }
-                other => other.to_string(),
-            };
-            let stamp = d.completed_at_unix.unwrap_or(d.started_at_unix);
-            DownloadItemData {
-                id: SharedString::from(d.id),
-                filename: SharedString::from(d.filename),
-                url: SharedString::from(d.url),
-                save_path: SharedString::from(d.save_path),
-                size_label: SharedString::from(size_label),
-                speed_label: SharedString::from(speed_label),
-                status: SharedString::from(d.status),
-                status_label: SharedString::from(status_label),
-                percent: d.percent,
-                is_active,
-                is_paused,
-                is_completed,
-                can_retry,
-                file_exists,
-                time_label: SharedString::from(format_relative_time(stamp)),
-                incognito: d.is_incognito,
-            }
-        })
-        .collect();
-    ui.set_active_downloads_count(active_downloads);
-    ui.set_downloads(ModelRc::from(Rc::new(VecModel::from(dl_items))));
+            })
+            .collect();
+        ui.set_active_downloads_count(active_downloads);
+        ui.set_downloads(ModelRc::from(Rc::new(VecModel::from(dl_items))));
+    }
 
-    let speed_dials: Vec<SpeedDialItemData> = settings
-        .newtab_shortcuts
-        .iter()
-        .take(12)
-        .map(|sc| {
-            let monogram = sc
-                .title
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .unwrap_or('K')
-                .to_uppercase()
-                .to_string();
-            SpeedDialItemData {
-                id: SharedString::from(sc.id.clone()),
-                title: SharedString::from(sc.title.clone()),
-                domain: SharedString::from(extract_display_domain(&sc.url)),
-                url: SharedString::from(sc.url.clone()),
-                monogram: SharedString::from(monogram),
-                accent: slint::Color::from_rgb_u8(
-                    sc.accent_rgb.0,
-                    sc.accent_rgb.1,
-                    sc.accent_rgb.2,
-                ),
-            }
-        })
-        .collect();
-    let speed_dials_count = speed_dials.len() as i32;
-    let row1: Vec<SpeedDialItemData> = speed_dials.iter().take(4).cloned().collect();
-    let row2: Vec<SpeedDialItemData> = speed_dials.iter().skip(4).take(4).cloned().collect();
-    let row3: Vec<SpeedDialItemData> = speed_dials.iter().skip(8).take(4).cloned().collect();
-    ui.set_speed_dials_count(speed_dials_count);
-    ui.set_speed_dials_row1(ModelRc::from(Rc::new(VecModel::from(row1))));
-    ui.set_speed_dials_row2(ModelRc::from(Rc::new(VecModel::from(row2))));
-    ui.set_speed_dials_row3(ModelRc::from(Rc::new(VecModel::from(row3))));
+    let settings_epoch = ss.change_epoch();
+    let need_speed_dials_rebuild = UI_SYNC_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.settings_epoch != settings_epoch {
+            cache.settings_epoch = settings_epoch;
+            true
+        } else {
+            false
+        }
+    });
+    if need_speed_dials_rebuild {
+        let speed_dials: Vec<SpeedDialItemData> = settings
+            .newtab_shortcuts
+            .iter()
+            .take(12)
+            .map(|sc| {
+                let monogram = sc
+                    .title
+                    .chars()
+                    .find(|c| c.is_alphanumeric())
+                    .unwrap_or('K')
+                    .to_uppercase()
+                    .to_string();
+                SpeedDialItemData {
+                    id: SharedString::from(sc.id.clone()),
+                    title: SharedString::from(sc.title.clone()),
+                    domain: SharedString::from(extract_display_domain(&sc.url)),
+                    url: SharedString::from(sc.url.clone()),
+                    monogram: SharedString::from(monogram),
+                    accent: slint::Color::from_rgb_u8(
+                        sc.accent_rgb.0,
+                        sc.accent_rgb.1,
+                        sc.accent_rgb.2,
+                    ),
+                }
+            })
+            .collect();
+        let speed_dials_count = speed_dials.len() as i32;
+        let row1: Vec<SpeedDialItemData> = speed_dials.iter().take(4).cloned().collect();
+        let row2: Vec<SpeedDialItemData> = speed_dials.iter().skip(4).take(4).cloned().collect();
+        let row3: Vec<SpeedDialItemData> = speed_dials.iter().skip(8).take(4).cloned().collect();
+        ui.set_speed_dials_count(speed_dials_count);
+        ui.set_speed_dials_row1(ModelRc::from(Rc::new(VecModel::from(row1))));
+        ui.set_speed_dials_row2(ModelRc::from(Rc::new(VecModel::from(row2))));
+        ui.set_speed_dials_row3(ModelRc::from(Rc::new(VecModel::from(row3))));
+    }
 
-    let all_bookmarks = bs.list();
-    let bookmark_dials: Vec<SpeedDialItemData> = all_bookmarks
-        .iter()
-        .take(4)
-        .enumerate()
-        .map(|(idx, bm)| {
-            let monogram = bm
-                .title
-                .chars()
-                .next()
-                .unwrap_or('B')
-                .to_uppercase()
-                .to_string();
-            SpeedDialItemData {
-                id: SharedString::from(format!("bm-{}", idx)),
-                title: SharedString::from(bm.title.clone()),
-                domain: SharedString::from(bm.url.clone()),
-                url: SharedString::from(bm.url.clone()),
-                monogram: SharedString::from(monogram),
-                accent: slint::Color::from_rgb_u8(22, 163, 74),
-            }
-        })
-        .collect();
-    ui.set_bookmark_dials(ModelRc::from(Rc::new(VecModel::from(bookmark_dials))));
-
+    let bm_epoch = bs.change_epoch();
     let bm_q = ui.get_bookmarks_search_query().to_string().to_ascii_lowercase();
-    let bookmark_list_items: Vec<SpeedDialItemData> = all_bookmarks
-        .into_iter()
-        .filter(|bm| {
-            bm_q.is_empty()
-                || bm.title.to_ascii_lowercase().contains(&bm_q)
-                || bm.url.to_ascii_lowercase().contains(&bm_q)
-        })
-        .enumerate()
-        .map(|(idx, bm)| {
-            let monogram = bm
-                .title
-                .chars()
-                .next()
-                .unwrap_or('B')
-                .to_uppercase()
-                .to_string();
-            SpeedDialItemData {
-                id: SharedString::from(format!("bml-{}", idx)),
-                title: SharedString::from(bm.title),
-                domain: SharedString::from(bm.url.clone()),
-                url: SharedString::from(bm.url),
-                monogram: SharedString::from(monogram),
-                accent: slint::Color::from_rgb_u8(37, 99, 235),
-            }
-        })
-        .collect();
-    ui.set_bookmark_list_items(ModelRc::from(Rc::new(VecModel::from(bookmark_list_items))));
+    let (need_bm_dials, need_bm_list) = UI_SYNC_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let epoch_changed = cache.bookmarks_epoch != bm_epoch;
+        let query_changed = cache.bookmarks_query != bm_q;
+        if epoch_changed {
+            cache.bookmarks_epoch = bm_epoch;
+        }
+        if query_changed {
+            cache.bookmarks_query = bm_q.clone();
+        }
+        (epoch_changed, epoch_changed || query_changed)
+    });
+    if need_bm_dials || need_bm_list {
+        let all_bookmarks = bs.list();
+        if need_bm_dials {
+            let bookmark_dials: Vec<SpeedDialItemData> = all_bookmarks
+                .iter()
+                .take(4)
+                .enumerate()
+                .map(|(idx, bm)| {
+                    let monogram = bm
+                        .title
+                        .chars()
+                        .next()
+                        .unwrap_or('B')
+                        .to_uppercase()
+                        .to_string();
+                    SpeedDialItemData {
+                        id: SharedString::from(format!("bm-{}", idx)),
+                        title: SharedString::from(bm.title.clone()),
+                        domain: SharedString::from(bm.url.clone()),
+                        url: SharedString::from(bm.url.clone()),
+                        monogram: SharedString::from(monogram),
+                        accent: slint::Color::from_rgb_u8(22, 163, 74),
+                    }
+                })
+                .collect();
+            ui.set_bookmark_dials(ModelRc::from(Rc::new(VecModel::from(bookmark_dials))));
+        }
+        if need_bm_list {
+            let bookmark_list_items: Vec<SpeedDialItemData> = all_bookmarks
+                .into_iter()
+                .filter(|bm| {
+                    bm_q.is_empty()
+                        || bm.title.to_ascii_lowercase().contains(&bm_q)
+                        || bm.url.to_ascii_lowercase().contains(&bm_q)
+                })
+                .enumerate()
+                .map(|(idx, bm)| {
+                    let monogram = bm
+                        .title
+                        .chars()
+                        .next()
+                        .unwrap_or('B')
+                        .to_uppercase()
+                        .to_string();
+                    SpeedDialItemData {
+                        id: SharedString::from(format!("bml-{}", idx)),
+                        title: SharedString::from(bm.title),
+                        domain: SharedString::from(bm.url.clone()),
+                        url: SharedString::from(bm.url),
+                        monogram: SharedString::from(monogram),
+                        accent: slint::Color::from_rgb_u8(37, 99, 235),
+                    }
+                })
+                .collect();
+            ui.set_bookmark_list_items(ModelRc::from(Rc::new(VecModel::from(bookmark_list_items))));
+        }
+    }
 
-    let profiles = vec![
-        UserProfileData {
-            id: SharedString::from("default"),
-            name: SharedString::from("Default"),
-            role: SharedString::from("Standard Profile"),
-            active: active_profile_id == "default",
-        },
-        UserProfileData {
-            id: SharedString::from("work"),
-            name: SharedString::from("Work"),
-            role: SharedString::from("Isolated Extension Sandbox"),
-            active: active_profile_id == "work",
-        },
-    ];
-    let active_label = profiles
-        .iter()
-        .find(|p| p.active)
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| SharedString::from("Default"));
-    ui.set_active_profile_name(active_label);
-    ui.set_profiles(ModelRc::from(Rc::new(VecModel::from(profiles))));
+    let need_profiles_rebuild = UI_SYNC_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.active_profile_id != active_profile_id {
+            cache.active_profile_id = active_profile_id.to_string();
+            true
+        } else {
+            false
+        }
+    });
+    if need_profiles_rebuild {
+        let profiles = vec![
+            UserProfileData {
+                id: SharedString::from("default"),
+                name: SharedString::from("Default"),
+                role: SharedString::from("Standard Profile"),
+                active: active_profile_id == "default",
+            },
+            UserProfileData {
+                id: SharedString::from("work"),
+                name: SharedString::from("Work"),
+                role: SharedString::from("Isolated Extension Sandbox"),
+                active: active_profile_id == "work",
+            },
+        ];
+        let active_label = profiles
+            .iter()
+            .find(|p| p.active)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| SharedString::from("Default"));
+        ui.set_active_profile_name(active_label);
+        ui.set_profiles(ModelRc::from(Rc::new(VecModel::from(profiles))));
+    }
 }
 
 struct ArcModuleBridge<M: BrowserModule + 'static>(Arc<M>);

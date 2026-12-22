@@ -34,6 +34,7 @@ export component SvgIconButton inherits Rectangle {
     in property <string> active-icon-commands: "";
     in property <bool> enabled: true;
     in property <bool> active: false;
+    in property <bool> danger: false;
     in property <length> icon-size: Theme.icon-md;
     in property <length> corner-radius: Theme.radius-btn;
     callback clicked();
@@ -41,7 +42,11 @@ export component SvgIconButton inherits Rectangle {
     width: Theme.btn-height-sm;
     height: Theme.btn-height-sm;
     border-radius: root.corner-radius;
-    background: active ? Theme.accent-subtle : (touch.has-hover && enabled ? Theme.bg-surface-hover : transparent);
+    background: active
+        ? Theme.accent-subtle
+        : (touch.has-hover && enabled
+            ? (root.danger ? Theme.status-danger-subtle : Theme.bg-surface-hover)
+            : transparent);
     animate background { duration: Theme.anim-fast; }
 
     touch := TouchArea {
@@ -62,8 +67,13 @@ export component SvgIconButton inherits Rectangle {
         viewbox-width: 24;
         viewbox-height: 24;
         commands: (root.active && root.active-icon-commands != "") ? root.active-icon-commands : root.icon-commands;
-        fill: root.enabled ? (root.active ? Theme.accent-primary : Theme.text-primary) : Theme.text-muted;
+        fill: root.enabled
+            ? (root.active
+                ? Theme.accent-primary
+                : ((root.danger && touch.has-hover) ? Theme.status-danger : Theme.text-primary))
+            : Theme.text-muted;
         stroke: transparent;
+        animate fill { duration: Theme.anim-fast; }
     }
 }
 
@@ -127,6 +137,7 @@ export component OmniboxInput inherits Rectangle {
     in property <string> placeholder: "Search or enter web address";
     in property <length> font-size: Theme.font-md;
     in property <bool> has-border: false;
+    in property <bool> is-password: false;
     out property <bool> has-focus: input.has-focus;
     callback edited(string);
     callback submitted(string);
@@ -182,6 +193,7 @@ export component OmniboxInput inherits Rectangle {
         height: parent.height;
         text <=> root.text;
         single-line: true;
+        input-type: root.is-password ? InputType.password : InputType.text;
         font-size: root.font-size;
         color: Theme.text-primary;
         selection-background-color: Theme.accent-subtle;
@@ -227,34 +239,40 @@ export component SearchPillInput inherits Rectangle {
     in-out property <string> text: "";
     in property <string> placeholder: "Search...";
     in property <bool> show-icon: false;
+    in property <bool> clearable: false;
+    in property <bool> is-password: false;
+    in property <length> input-height: Theme.input-height-md;
     in property <length> pill-radius: Theme.radius-search;
     in property <length> font-size: Theme.font-body;
+    in property <color> focus-border-color: Theme.accent-primary;
     out property <bool> has-focus: field.has-focus;
     callback edited(string);
     callback submitted(string);
     callback focused();
     callback escaped();
+    callback cleared();
 
     public function focus-input() {
         field.focus-input();
     }
 
-    height: Theme.input-height-md;
+    height: root.input-height;
     border-radius: root.pill-radius;
     background: Theme.bg-input;
     border-width: Theme.border-thin;
-    border-color: field.has-focus ? Theme.accent-primary : Theme.border-hairline;
+    border-color: field.has-focus ? root.focus-border-color : Theme.border-hairline;
+    animate border-color { duration: Theme.anim-fast; }
 
     HorizontalLayout {
         padding-left: 10px;
-        padding-right: 10px;
+        padding-right: (root.clearable && root.text != "") ? 6px : 10px;
         spacing: Theme.space-sm;
 
         if root.show-icon : VerticalLayout {
             alignment: center;
             VectorIcon {
                 icon-commands: RemixIcons.search-line;
-                icon-color: field.has-focus ? Theme.accent-primary : Theme.text-secondary;
+                icon-color: field.has-focus ? root.focus-border-color : Theme.text-muted;
                 icon-size: Theme.icon-sm;
             }
         }
@@ -264,11 +282,28 @@ export component SearchPillInput inherits Rectangle {
             height: parent.height - 2px;
             text <=> root.text;
             placeholder: root.placeholder;
+            is-password: root.is-password;
             font-size: root.font-size;
             focused => { root.focused(); }
             edited(val) => { root.edited(val); }
             submitted(val) => { root.submitted(val); }
             escaped => { root.escaped(); }
+        }
+
+        if root.clearable && root.text != "" : VerticalLayout {
+            alignment: center;
+            SvgIconButton {
+                width: 20px;
+                height: 20px;
+                corner-radius: Theme.radius-xs;
+                icon-size: 11px;
+                icon-commands: RemixIcons.close-line;
+                clicked => {
+                    root.text = "";
+                    root.edited("");
+                    root.cleared();
+                }
+            }
         }
     }
 }
@@ -435,8 +470,8 @@ export component WindowControlButton inherits Rectangle {
 
     width: 36px;
     height: 30px;
-    border-radius: Theme.radius-btn;
-    background: touch.has-hover ? (is-close ? Theme.window-close-hover : Theme.bg-surface-hover) : transparent;
+    border-radius: Theme.radius-pill;
+    background: touch.has-hover ? (is-close ? Theme.window-close-hover : Theme.bg-hover-subtle) : transparent;
     animate background { duration: Theme.anim-fast; }
 
     touch := TouchArea {
@@ -447,8 +482,8 @@ export component WindowControlButton inherits Rectangle {
     }
 
     Path {
-        width: Theme.icon-xs;
-        height: Theme.icon-xs;
+        width: 11px;
+        height: 11px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         viewbox-x: 0;
@@ -456,8 +491,9 @@ export component WindowControlButton inherits Rectangle {
         viewbox-width: 24;
         viewbox-height: 24;
         commands: root.icon-commands;
-        fill: (touch.has-hover && is-close) ? Theme.text-on-accent : Theme.text-primary;
+        fill: touch.has-hover ? (is-close ? Theme.text-on-accent : Theme.text-primary) : Theme.text-secondary;
         stroke: transparent;
+        animate fill { duration: Theme.anim-fast; }
     }
 }
 

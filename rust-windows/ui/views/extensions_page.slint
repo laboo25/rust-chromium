@@ -143,6 +143,11 @@ export component ExtensionsAndStorePage inherits Rectangle {
                     clicked => { root.navigate-page(Theme.url-settings); }
                 }
                 MenuRowButton {
+                    title: "Passwords";
+                    compact: true;
+                    clicked => { root.navigate-page(Theme.url-passwords); }
+                }
+                MenuRowButton {
                     title: "History";
                     compact: true;
                     clicked => { root.navigate-page(Theme.url-history); }

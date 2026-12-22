@@ -3,9 +3,13 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
-use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
+use crate::registry::{
+    atomic_write_json_file, BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry,
+    APP_VERSION,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtensionPermissionPrefs {
@@ -141,6 +145,7 @@ pub fn effective_download_dir(settings: &BrowserSettings) -> PathBuf {
 pub struct SettingsStoreModule {
     storage_file: PathBuf,
     settings: RwLock<BrowserSettings>,
+    change_epoch: AtomicU64,
 }
 
 impl SettingsStoreModule {
@@ -148,7 +153,12 @@ impl SettingsStoreModule {
         Self {
             storage_file,
             settings: RwLock::new(BrowserSettings::default()),
+            change_epoch: AtomicU64::new(1),
         }
+    }
+
+    pub fn change_epoch(&self) -> u64 {
+        self.change_epoch.load(Ordering::Relaxed)
     }
 
     pub fn get(&self) -> BrowserSettings {
@@ -162,6 +172,7 @@ impl SettingsStoreModule {
         } else {
             BrowserSettings::default()
         };
+        self.change_epoch.fetch_add(1, Ordering::Relaxed);
         let _ = self.persist_value(&snapshot);
         snapshot
     }
@@ -229,11 +240,7 @@ impl SettingsStoreModule {
     }
 
     fn persist_value(&self, value: &BrowserSettings) -> Result<(), String> {
-        if let Some(parent) = self.storage_file.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-        fs::write(&self.storage_file, json).map_err(|e| e.to_string())
+        atomic_write_json_file(&self.storage_file, value)
     }
 }
 

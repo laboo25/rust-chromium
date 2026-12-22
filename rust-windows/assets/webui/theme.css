@@ -1,27 +1,27 @@
 /* Global Design Tokens & Reusable UI Styles for Hybrid WebUI Pages (Kestrel Browser) */
 
 :root {
-  --bg: #f5f7fa;
+  --bg: #f5f5f7;
   --surface: #ffffff;
-  --chrome: #e6ecf4;
-  --border: #d2dce8;
-  --text: #0f172a;
-  --muted: #475569;
+  --chrome: #ececef;
+  --border: #dcdce2;
+  --text: #1d1d1f;
+  --muted: #6e6e73;
   --text-on-accent: #ffffff;
 
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: #dbeafe;
+  --accent: #007aff;
+  --accent-hover: #0066d6;
+  --accent-soft: #e8f2ff;
 
-  --danger: #dc2626;
-  --danger-hover: #b91c1c;
-  --danger-soft: rgba(220, 38, 38, 0.11);
+  --danger: #ff3b30;
+  --danger-hover: #d70015;
+  --danger-soft: rgba(255, 59, 48, 0.11);
 
-  --scrim: rgba(15, 23, 42, 0.52);
-  --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+  --scrim: rgba(0, 0, 0, 0.36);
+  --shadow: 0 12px 34px rgba(0, 0, 0, 0.11);
 
-  --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: ui-monospace, Consolas, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Consolas, monospace;
 
   --fs-2xs: 11px;
   --fs-xs: 11.5px;
@@ -33,11 +33,11 @@
   --fs-heading: 16px;
   --fs-page: 18px;
 
-  --radius-sm: 6px;
-  --radius-btn: 8px;
-  --radius-md: 10px;
-  --radius-lg: 12px;
-  --radius-xl: 14px;
+  --radius-sm: 7px;
+  --radius-btn: 9px;
+  --radius-md: 11px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
   --radius-pill: 999px;
 
   --space-xs: 6px;
@@ -53,23 +53,23 @@
 }
 
 html.dark {
-  --bg: #0b0f17;
-  --surface: #151d2c;
-  --chrome: #101622;
-  --border: #28344c;
-  --text: #f1f5f9;
-  --muted: #94a3b8;
+  --bg: #161618;
+  --surface: #1f1f23;
+  --chrome: #1e1e21;
+  --border: #38383d;
+  --text: #f5f5f7;
+  --muted: #a1a1a6;
 
-  --accent: #3b82f6;
-  --accent-hover: #60a5fa;
-  --accent-soft: rgba(59, 130, 246, 0.18);
+  --accent: #0a84ff;
+  --accent-hover: #409cff;
+  --accent-soft: rgba(10, 132, 255, 0.18);
 
-  --danger: #f87171;
-  --danger-hover: #ef4444;
-  --danger-soft: rgba(248, 113, 113, 0.14);
+  --danger: #ff453a;
+  --danger-hover: #ff6961;
+  --danger-soft: rgba(255, 69, 58, 0.16);
 
-  --scrim: rgba(0, 0, 0, 0.65);
-  --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --scrim: rgba(0, 0, 0, 0.58);
+  --shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
 }
 
 * { box-sizing: border-box; }

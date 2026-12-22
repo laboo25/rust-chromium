@@ -15,6 +15,7 @@ import {
     DownloadItemData,
     UserProfileData,
     SpeedDialItemData,
+    PasswordSiteItemData,
     SvgIconButton,
     VectorIcon,
     ToggleSwitch,
@@ -36,7 +37,14 @@ import {
     ToolbarExtensionButton,
     MenuRowButton,
     MenuDivider,
-    SitePermissionRow
+    SitePermissionRow,
+    CountPill,
+    SectionLabelRow,
+    MoveReorderStrip,
+    IslandColorPicker,
+    IslandOptionRow,
+    DialogFooter,
+    FormField
 } from "components/reusable.slint";
 
 export {
@@ -65,7 +73,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.70";
+    in-out property <string> app-version: "v0.1.0-alpha.80";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -121,6 +129,8 @@ export component AppWindow inherits Window {
     in-out property <bool> active-ext-popup-has-icon: false;
     in-out property <image> active-ext-popup-icon;
     in-out property <string> active-ext-popup-monogram: "E";
+    in-out property <length> active-ext-popup-width: 440px;
+    in-out property <length> active-ext-popup-height: 440px;
     in-out property <string> toast-extension-id: "";
     in-out property <string> toast-extension-name: "";
     in-out property <string> toast-extension-message: "";
@@ -257,6 +267,9 @@ export component AppWindow inherits Window {
     in-out property <string> active-group-title: "";
     in-out property <string> active-group-color: "blue";
     in-out property <bool> active-group-collapsed: false;
+    in-out property <int> active-group-count: 0;
+    in-out property <bool> active-group-can-move-left: false;
+    in-out property <bool> active-group-can-move-right: false;
     in-out property <length> group-menu-anchor-x: 100px;
 
     in-out property <bool> clipboard-has-text: false;
@@ -284,6 +297,17 @@ export component AppWindow inherits Window {
     in-out property <bool> ctx-can-cut: true;
     in-out property <bool> ctx-can-copy: true;
     in-out property <bool> ctx-can-paste: true;
+
+    in-out property <[PasswordSiteItemData]> site-passwords: [];
+    in-out property <int> site-passwords-count: 0;
+    in-out property <bool> pm-vault-locked: false;
+    in-out property <bool> pm-has-master-password: false;
+    in-out property <string> pm-status-banner: "";
+    in-out property <string> pm-unlock-password: "";
+    in-out property <string> pm-unlock-error: "";
+    in-out property <string> save-login-origin: "";
+    in-out property <string> save-login-username: "";
+    in-out property <bool> save-login-is-update: false;
     in-out property <bool> ctx-can-select-all: true;
     in-out property <bool> page-menu-more-open: false;
 
@@ -303,7 +327,7 @@ export component AppWindow inherits Window {
     out property <float> status-rect-w: root.has-visible-status ? link-preview-bar.width / 1px : 0.0;
     out property <float> status-rect-h: root.has-visible-status ? link-preview-bar.height / 1px : 0.0;
     out property <bool> has-visible-tooltip: root.html-tooltip-text != "" && !root.has-visible-popup && (!root.is-internal-page || root.split-tabs-enabled);
-    out property <bool> active-tab-uses-cef: !root.is-internal-page || (root.active-page-url == Theme.url-history && root.cef-runtime-ready);
+    out property <bool> active-tab-uses-cef: !root.is-internal-page || ((root.active-page-url == Theme.url-history || root.active-page-url == Theme.url-passwords) && root.cef-runtime-ready);
     out property <float> tooltip-rect-x: root.has-visible-tooltip ? html-tooltip-bubble.x / 1px : 0.0;
     out property <float> tooltip-rect-y: root.has-visible-tooltip ? html-tooltip-bubble.y / 1px : 0.0;
     out property <float> tooltip-rect-w: root.has-visible-tooltip ? html-tooltip-bubble.width / 1px : 0.0;
@@ -402,6 +426,17 @@ export component AppWindow inherits Window {
     callback clear-filtered-history-requested();
     callback clear-browsing-data-custom-requested(string, bool, bool, bool, bool, bool);
     callback bookmarks-search-edited(string);
+
+    callback password-fill-requested(string);
+    callback password-copy-user-requested(string);
+    callback password-copy-pass-requested(string);
+    callback password-copy-totp-requested(string);
+    callback password-generate-copy-requested();
+    callback password-lock-requested();
+    callback password-unlock-requested(string);
+    callback save-login-accept-requested();
+    callback save-login-never-requested();
+    callback save-login-dismiss-requested();
 
     callback toggle-extension-requested(string, bool);
     callback toggle-pin-extension-requested(string);
@@ -785,8 +820,7 @@ export component AppWindow inherits Window {
                         height: 30px;
                         border-radius: Theme.radius-island;
                         background: Theme.bg-tab-island;
-                        border-width: 1px;
-                        border-color: Theme.border-hairline;
+                        border-width: 0px;
                         clip: true;
 
                         HorizontalLayout {
@@ -986,8 +1020,15 @@ export component AppWindow inherits Window {
                 height: root.is-fullscreen ? 0px : Theme.nav-bar-height;
                 clip: true;
                 background: Theme.bg-surface;
-                border-width: root.is-fullscreen ? 0px : 1px;
-                border-color: Theme.border-hairline;
+                border-width: 0px;
+
+                if !root.is-fullscreen : Rectangle {
+                    x: 0px;
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: Theme.border-hairline;
+                }
 
                 HorizontalLayout {
                     padding-left: 8px;
@@ -1055,9 +1096,10 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         height: 30px;
                         border-radius: Theme.radius-island;
-                        background: Theme.bg-canvas;
-                        border-width: 1px;
-                        border-color: address-bar.has-focus ? Theme.accent-primary : Theme.border-hairline;
+                        background: address-bar.has-focus ? Theme.bg-surface : Theme.bg-input;
+                        border-width: address-bar.has-focus ? Theme.border-focus : 0px;
+                        border-color: address-bar.has-focus ? Theme.accent-primary : transparent;
+                        animate background, border-color { duration: Theme.anim-fast; }
 
                         HorizontalLayout {
                             padding-left: 10px;
@@ -1363,6 +1405,17 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                 }
+                            }
+
+                            SvgIconButton {
+                                width: 26px;
+                                height: 26px;
+                                corner-radius: 13px;
+                                icon-size: 15px;
+                                icon-commands: RemixIcons.key-2-line;
+                                active-icon-commands: RemixIcons.key-2-fill;
+                                active: root.active-panel == "passwords" || root.active-panel == "save-login" || root.active-page-url == Theme.url-passwords;
+                                clicked => { root.toggle-panel("passwords"); }
                             }
 
                             SvgIconButton {
@@ -1726,7 +1779,7 @@ export component AppWindow inherits Window {
                         reset-shortcuts => { root.reset-newtab-shortcuts-requested(); }
                     }
 
-                    if !root.is-internal-page || (root.active-page-url == Theme.url-history && root.cef-runtime-ready) : VerticalLayout {
+                    if !root.is-internal-page || ((root.active-page-url == Theme.url-history || root.active-page-url == Theme.url-passwords) && root.cef-runtime-ready) : VerticalLayout {
                         alignment: center;
                         padding: 24px;
                         spacing: 12px;
@@ -2095,13 +2148,15 @@ export component AppWindow inherits Window {
                    root.active-panel == "tab-menu" ? 256px :
                    root.active-panel == "url-menu" ? 244px :
                    root.active-panel == "tab-group-menu" ? 290px :
-                   root.active-panel == "tab-manager" ? 390px :
+                   root.active-panel == "tab-manager" ? 356px :
                    root.active-panel == "site-info" ? 316px :
                    root.active-panel == "omnibox" ? max(360px, min(680px, root.width - 340px)) :
-                   root.active-panel == "ext-popup" ? 360px :
+                   root.active-panel == "ext-popup" ? (root.active-ext-popup-has-html ? min(max(260px, root.active-ext-popup-width + 2px), min(802px, root.width - 24px)) : 360px) :
                    root.active-panel == "extensions" ? 344px :
                    root.active-panel == "ext-installed" ? 336px :
                    root.active-panel == "downloads" ? 356px :
+                   root.active-panel == "passwords" ? 344px :
+                   root.active-panel == "save-login" ? 336px :
                    root.active-panel == "history" ? 368px :
                    root.active-panel == "clear-history" ? 368px :
                    root.active-panel == "customize" ? min(360px, root.width - 32px) :
@@ -2115,8 +2170,8 @@ export component AppWindow inherits Window {
                    root.active-panel == "menu" ? 292px :
                                                    320px;
             height: min(
-                max(160px, root.height - 84px),
-                root.active-panel == "ext-popup" && root.active-ext-popup-has-html ? 430px : popup-body.preferred-height
+                max(165px, root.height - 92px),
+                root.active-panel == "ext-popup" && root.active-ext-popup-has-html ? min(max(165px, root.active-ext-popup-height + 45px), 645px) : popup-body.preferred-height
             );
             y: root.active-panel == "customize"
                 ? max((root.is-fullscreen ? 12px : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 8px)), root.height - self.height - 62px)
@@ -2147,6 +2202,7 @@ export component AppWindow inherits Window {
                                         : max(12px, min(root.width - self.width - 8px,
                                             (root.active-panel == "extensions" || root.active-panel == "ext-popup" || root.active-panel == "ext-installed") ? root.width - self.width - 162px :
                                             root.active-panel == "downloads"  ? root.width - self.width - 134px :
+                                            (root.active-panel == "passwords" || root.active-panel == "save-login") ? root.width - self.width - 122px :
                                             (root.active-panel == "history" || root.active-panel == "clear-history") ? root.width - self.width - 106px :
                                             root.active-panel == "customize"  ? root.width - self.width - 20px :
                                             root.active-panel == "users"      ? root.width - self.width - 40px :
@@ -2154,7 +2210,8 @@ export component AppWindow inherits Window {
 
             popup-body := VerticalLayout {
                 padding: root.active-panel == "ext-popup" ? 0px :
-                         ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? 6px : 12px);
+                         ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? 6px :
+                          root.active-panel == "tab-manager" ? 10px : 12px);
                 spacing: root.active-panel == "ext-popup" ? 0px :
                          ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? 2px : 8px);
                 alignment: start;
@@ -2306,37 +2363,16 @@ export component AppWindow inherits Window {
                     MenuDivider {}
 
                     // Tab reordering & Tab Islands
-                    HorizontalLayout {
-                        padding-left: 4px;
-                        padding-right: 4px;
-                        padding-top: 2px;
-                        padding-bottom: 2px;
-                        spacing: 4px;
-
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 26px;
-                            borderless: true;
-                            icon-commands: RemixIcons.arrow-left-s-line;
-                            label: "Move Left";
-                            enabled: root.context-tab-can-move-left;
-                            clicked => {
-                                root.move-tab-left-requested(root.context-tab-id);
-                                root.prepare-tab-context-menu(root.context-tab-id);
-                            }
+                    MoveReorderStrip {
+                        can-move-left: root.context-tab-can-move-left;
+                        can-move-right: root.context-tab-can-move-right;
+                        move-left => {
+                            root.move-tab-left-requested(root.context-tab-id);
+                            root.prepare-tab-context-menu(root.context-tab-id);
                         }
-
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 26px;
-                            borderless: true;
-                            icon-right-commands: RemixIcons.arrow-right-s-line;
-                            label: "Move Right";
-                            enabled: root.context-tab-can-move-right;
-                            clicked => {
-                                root.move-tab-right-requested(root.context-tab-id);
-                                root.prepare-tab-context-menu(root.context-tab-id);
-                            }
+                        move-right => {
+                            root.move-tab-right-requested(root.context-tab-id);
+                            root.prepare-tab-context-menu(root.context-tab-id);
                         }
                     }
 
@@ -2351,47 +2387,22 @@ export component AppWindow inherits Window {
                     }
 
                     if root.context-tab-group-id == "" && root.tab-groups.length > 0 : VerticalLayout {
-                        spacing: 3px;
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        padding-top: 3px;
-                        padding-bottom: 3px;
+                        spacing: 2px;
+                        padding-top: 2px;
+                        padding-bottom: 2px;
 
-                        Text {
-                            text: "Move into existing Island";
-                            color: Theme.text-muted;
-                            font-size: Theme.font-xs;
-                            font-weight: Theme.weight-medium;
+                        SectionLabelRow {
+                            label: "MOVE TO ISLAND";
+                            show-count: false;
                         }
-                        HorizontalLayout {
-                            spacing: 4px;
-                            alignment: start;
-                            for grp in root.tab-groups : Rectangle {
-                                height: 22px;
-                                border-radius: Theme.radius-chip;
-                                background: grp-chip-touch.has-hover ? Theme.island-accent(grp.color) : Theme.island-tint(grp.color);
 
-                                grp-chip-touch := TouchArea {
-                                    width: 100%;
-                                    height: 100%;
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.add-tab-to-group-requested(root.context-tab-id, grp.id);
-                                        root.toggle-panel("");
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    Text {
-                                        text: grp.title;
-                                        color: grp-chip-touch.has-hover ? Theme.text-on-accent : Theme.text-primary;
-                                        font-size: Theme.font-xs;
-                                        font-weight: Theme.weight-semibold;
-                                        vertical-alignment: center;
-                                    }
-                                }
+                        for grp in root.tab-groups : IslandOptionRow {
+                            title: grp.title;
+                            color-name: grp.color;
+                            count: grp.count;
+                            clicked => {
+                                root.add-tab-to-group-requested(root.context-tab-id, grp.id);
+                                root.toggle-panel("");
                             }
                         }
                     }
@@ -2401,7 +2412,7 @@ export component AppWindow inherits Window {
                         MenuRowButton {
                             compact: true;
                             icon-commands: RemixIcons.settings-3-line;
-                            title: "Edit Island (\"" + root.context-tab-group-title + "\")";
+                            title: "Edit Island (\"" + (root.context-tab-group-title == "" ? "Island" : root.context-tab-group-title) + "\")";
                             clicked => {
                                 root.open-tab-group-menu(root.context-tab-group-id, root.context-tab-anchor-x);
                             }
@@ -2413,6 +2424,29 @@ export component AppWindow inherits Window {
                             clicked => {
                                 root.new-tab-in-group-requested(root.context-tab-group-id);
                                 root.toggle-panel("");
+                            }
+                        }
+                        if root.tab-groups.length > 1 : VerticalLayout {
+                            spacing: 0px;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+
+                            SectionLabelRow {
+                                label: "SWITCH ISLAND";
+                                show-count: false;
+                            }
+
+                            for grp in root.tab-groups : VerticalLayout {
+                                padding-top: grp.id != root.context-tab-group-id ? 2px : 0px;
+                                if grp.id != root.context-tab-group-id : IslandOptionRow {
+                                    title: grp.title;
+                                    color-name: grp.color;
+                                    count: grp.count;
+                                    clicked => {
+                                        root.add-tab-to-group-requested(root.context-tab-id, grp.id);
+                                        root.toggle-panel("");
+                                    }
+                                }
                             }
                         }
                         MenuRowButton {
@@ -2464,44 +2498,130 @@ export component AppWindow inherits Window {
 
                 // TAB ISLAND / GROUP EDITOR POPOVER
                 if root.active-panel == "tab-group-menu" : VerticalLayout {
-                    spacing: 8px;
+                    spacing: 9px;
 
                     DrawerHeader {
                         compact: true;
                         title: "Edit Tab Island";
+                        subtitle: (root.active-group-count == 1 ? "1 tab" : (root.active-group-count + " tabs"))
+                            + " · "
+                            + (root.active-group-collapsed ? "Collapsed" : "Expanded");
+                        icon-commands: RemixIcons.stack-line;
+                        icon-color: Theme.island-accent(root.active-group-color);
+                        icon-bg: Theme.island-tint(root.active-group-color);
                         close-requested => { root.toggle-panel(""); }
+                    }
+
+                    // Live island chip preview matching the tab strip appearance
+                    Rectangle {
+                        height: 40px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-chrome;
+                        border-width: Theme.border-thin;
+                        border-color: Theme.border-hairline;
+
+                        HorizontalLayout {
+                            alignment: center;
+                            padding-left: 10px;
+                            padding-right: 10px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 26px;
+                                    border-radius: Theme.radius-tab;
+                                    background: Theme.island-tint(root.active-group-color);
+                                    border-width: Theme.border-thin;
+                                    border-color: Theme.island-border(root.active-group-color, true);
+                                    animate background, border-color { duration: Theme.anim-fast; }
+
+                                    Rectangle {
+                                        x: 10px;
+                                        y: parent.height - 2px;
+                                        width: max(0px, parent.width - 20px);
+                                        height: 2px;
+                                        border-radius: 1px;
+                                        background: Theme.island-accent(root.active-group-color);
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: 9px;
+                                        padding-right: 7px;
+                                        spacing: 5px;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 10px;
+                                                height: 10px;
+                                                border-radius: 5px;
+                                                background: Theme.island-accent(root.active-group-color).with-alpha(0.24);
+                                                Rectangle {
+                                                    width: 6px;
+                                                    height: 6px;
+                                                    x: 2px;
+                                                    y: 2px;
+                                                    border-radius: 3px;
+                                                    background: Theme.island-accent(root.active-group-color);
+                                                }
+                                            }
+                                        }
+
+                                        Text {
+                                            text: root.active-group-title == "" ? "Island" : root.active-group-title;
+                                            color: Theme.text-primary;
+                                            font-size: Theme.font-sm;
+                                            font-weight: Theme.weight-semibold;
+                                            vertical-alignment: center;
+                                            max-width: 140px;
+                                            overflow: elide;
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            CountPill {
+                                                count: root.active-group-count;
+                                                pill-height: 15px;
+                                                pill-bg: Theme.island-accent(root.active-group-color).with-alpha(0.20);
+                                                text-color: Theme.island-accent(root.active-group-color);
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            VectorIcon {
+                                                width: 12px;
+                                                height: 12px;
+                                                icon-size: 11px;
+                                                icon-commands: root.active-group-collapsed ? RemixIcons.arrow-right-s-line : RemixIcons.arrow-down-s-line;
+                                                icon-color: Theme.text-secondary;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     HorizontalLayout {
                         spacing: 6px;
 
-                        Rectangle {
+                        SearchPillInput {
                             horizontal-stretch: 1;
-                            height: 30px;
-                            border-radius: Theme.radius-sm;
-                            background: Theme.bg-input;
-                            border-width: 1px;
-                            border-color: Theme.island-accent(root.active-group-color);
-
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                OmniboxInput {
-                                    horizontal-stretch: 1;
-                                    height: 28px;
-                                    text <=> root.active-group-title;
-                                    placeholder: "Island name...";
-                                    font-size: Theme.font-ui;
-                                    focused => { root.focus-parent-window-requested(); }
-                                    submitted(val) => {
-                                        root.rename-tab-group-requested(root.active-group-id, val);
-                                        root.toggle-panel("");
-                                    }
-                                    escaped => {
-                                        root.toggle-panel("");
-                                        root-scope.focus();
-                                    }
-                                }
+                            input-height: 30px;
+                            pill-radius: Theme.radius-sm;
+                            font-size: Theme.font-ui;
+                            text <=> root.active-group-title;
+                            placeholder: "Island name...";
+                            focus-border-color: Theme.island-accent(root.active-group-color);
+                            focused => { root.focus-parent-window-requested(); }
+                            submitted(val) => {
+                                root.rename-tab-group-requested(root.active-group-id, val);
+                                root.toggle-panel("");
+                            }
+                            escaped => {
+                                root.toggle-panel("");
+                                root-scope.focus();
                             }
                         }
 
@@ -2516,28 +2636,12 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // 7 Color Swatches
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: space-between;
-
-                        for cname in ["blue", "purple", "green", "amber", "rose", "teal", "slate"] : Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            border-radius: Theme.radius-lg;
-                            background: Theme.island-accent(cname);
-                            border-width: root.active-group-color == cname ? 2.5px : 0px;
-                            border-color: Theme.text-primary;
-
-                            TouchArea {
-                                width: 100%;
-                                height: 100%;
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.active-group-color = cname;
-                                    root.set-tab-group-color-requested(root.active-group-id, cname);
-                                }
-                            }
+                    // Reusable 7-swatch island color picker with label & focus halo
+                    IslandColorPicker {
+                        show-label: true;
+                        selected-color <=> root.active-group-color;
+                        color-selected(cname) => {
+                            root.set-tab-group-color-requested(root.active-group-id, cname);
                         }
                     }
 
@@ -2563,28 +2667,12 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    HorizontalLayout {
-                        spacing: 4px;
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 28px;
-                            borderless: true;
-                            icon-commands: RemixIcons.arrow-left-s-line;
-                            label: "Move Left";
-                            clicked => {
-                                root.move-group-left-requested(root.active-group-id);
-                            }
-                        }
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 28px;
-                            borderless: true;
-                            icon-right-commands: RemixIcons.arrow-right-s-line;
-                            label: "Move Right";
-                            clicked => {
-                                root.move-group-right-requested(root.active-group-id);
-                            }
-                        }
+                    MoveReorderStrip {
+                        strip-height: 28px;
+                        can-move-left: root.active-group-can-move-left;
+                        can-move-right: root.active-group-can-move-right;
+                        move-left => { root.move-group-left-requested(root.active-group-id); }
+                        move-right => { root.move-group-right-requested(root.active-group-id); }
                     }
 
                     MenuDivider {}
@@ -2611,193 +2699,265 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // TAB MANAGER, TAB ISLANDS & TAB RESTORE DRAWER
+                // TAB MANAGER, TAB ISLANDS & RECENTLY CLOSED
                 if root.active-panel == "tab-manager" : VerticalLayout {
                     spacing: 8px;
 
                     DrawerHeader {
-                        title: "Tab Manager & Islands (" + root.tabs.length + " open)";
+                        title: "Tab Manager";
+                        compact: true;
                         close-requested => { root.toggle-panel(""); }
                     }
 
-                    Rectangle {
-                        height: 32px;
-                        border-radius: Theme.radius-xl;
-                        background: Theme.bg-input;
-                        border-width: 1px;
-                        border-color: Theme.border-hairline;
-
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            spacing: 6px;
-
-                            VerticalLayout {
-                                alignment: center;
-                                VectorIcon {
-                                    icon-commands: RemixIcons.search-line;
-                                    icon-color: Theme.text-muted;
-                                    icon-size: 13px;
-                                }
-                            }
-
-                            OmniboxInput {
-                                horizontal-stretch: 1;
-                                height: 30px;
-                                text <=> root.tab-manager-search;
-                                placeholder: "Search open tabs & islands... (Ctrl+Shift+A)";
-                                font-size: Theme.font-ui;
-                                focused => { root.focus-parent-window-requested(); }
-                                edited(q) => { root.tab-manager-search-edited(q); }
-                                escaped => {
-                                    root.toggle-panel("");
-                                    root-scope.focus();
-                                }
-                            }
+                    // Reusable clearable search input
+                    SearchPillInput {
+                        text <=> root.tab-manager-search;
+                        placeholder: "Search tabs...";
+                        show-icon: true;
+                        clearable: true;
+                        input-height: 32px;
+                        pill-radius: Theme.radius-md;
+                        font-size: Theme.font-ui;
+                        focused => { root.focus-parent-window-requested(); }
+                        edited(q) => { root.tab-manager-search-edited(q); }
+                        escaped => {
+                            root.toggle-panel("");
+                            root-scope.focus();
                         }
                     }
 
+                    // Subtle, balanced quick-action bar
                     HorizontalLayout {
                         spacing: 6px;
 
                         CompactActionButton {
                             horizontal-stretch: 1;
                             height: 28px;
-                            label: "Auto-Group Domains";
-                            primary: true;
-                            clicked => { root.auto-group-tabs-requested(); }
-                        }
-
-                        CompactActionButton {
-                            height: 28px;
-                            label: "New Tab";
+                            label: "New tab";
+                            icon-commands: RemixIcons.add-line;
                             clicked => {
                                 root.new-tab-requested();
                                 root.toggle-panel("");
                             }
                         }
 
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            height: 28px;
+                            label: "Group";
+                            icon-commands: RemixIcons.stack-line;
+                            borderless: true;
+                            active: true;
+                            clicked => { root.auto-group-tabs-requested(); }
+                        }
+
                         if root.has-closed-tab : CompactActionButton {
                             height: 28px;
-                            label: "Restore Last";
-                            clicked => {
-                                root.reopen-closed-tab-requested();
-                            }
+                            label: "Restore";
+                            icon-commands: RemixIcons.arrow-go-back-line;
+                            clicked => { root.reopen-closed-tab-requested(); }
                         }
                     }
 
                     ScrollView {
-                        height: min(360px, max(160px, root.height - 230px));
+                        height: min(410px, max(160px, root.height - 216px));
 
                         VerticalLayout {
-                            spacing: 6px;
-                            padding-right: 12px;
+                            spacing: 2px;
+                            padding-right: 6px;
                             alignment: start;
 
-                            // Active Tab Islands quick chips
-                            if root.tab-groups.length > 0 : VerticalLayout {
-                                spacing: 4px;
+                            // Tab Islands (hidden while searching to keep results focused)
+                            if root.tab-manager-search == "" && root.tab-groups.length > 0 : VerticalLayout {
+                                spacing: 3px;
+                                padding-bottom: 6px;
 
-                                Text {
-                                    text: "TAB ISLANDS (" + root.tab-groups.length + ")";
-                                    color: Theme.text-muted;
-                                    font-size: Theme.font-xs;
-                                    font-weight: 700;
+                                SectionLabelRow {
+                                    label: "ISLANDS";
+                                    count: root.tab-groups.length;
                                 }
 
                                 for grp in root.tab-groups : Rectangle {
-                                    height: 30px;
-                                    border-radius: Theme.radius-btn;
-                                    background: Theme.island-tint(grp.color);
-                                    border-width: 1px;
-                                    border-color: Theme.island-accent(grp.color);
+                                    height: 34px;
+                                    border-radius: Theme.radius-sm;
+                                    clip: true;
+                                    background: mgr-grp-touch.has-hover
+                                        ? Theme.island-hover(grp.color)
+                                        : (grp.collapsed ? Theme.island-rail(grp.color) : Theme.island-tint(grp.color));
+                                    border-width: Theme.border-thin;
+                                    border-color: Theme.island-border(grp.color, mgr-grp-touch.has-hover || grp.collapsed);
+                                    animate background, border-color { duration: Theme.anim-fast; }
+
+                                    // Left accent bar identifying each island card
+                                    Rectangle {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: 3px;
+                                        height: parent.height;
+                                        background: Theme.island-accent(grp.color);
+                                        opacity: grp.collapsed ? 0.65 : 1.0;
+                                    }
 
                                     HorizontalLayout {
-                                        padding-left: 8px;
-                                        padding-right: 6px;
-                                        spacing: 6px;
+                                        padding-left: 10px;
+                                        padding-right: 4px;
+                                        spacing: 3px;
 
-                                        VerticalLayout {
-                                            alignment: center;
-                                            Rectangle {
-                                                width: 8px;
-                                                height: 8px;
-                                                border-radius: Theme.radius-xs;
-                                                background: Theme.island-accent(grp.color);
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            background: transparent;
+
+                                            mgr-grp-touch := TouchArea {
+                                                width: 100%;
+                                                height: 100%;
+                                                mouse-cursor: pointer;
+                                                clicked => { root.toggle-group-collapsed-requested(grp.id); }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 7px;
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle {
+                                                        width: 10px;
+                                                        height: 10px;
+                                                        border-radius: 5px;
+                                                        background: Theme.island-accent(grp.color).with-alpha(0.22);
+                                                        Rectangle {
+                                                            width: 6px;
+                                                            height: 6px;
+                                                            x: 2px;
+                                                            y: 2px;
+                                                            border-radius: 3px;
+                                                            background: Theme.island-accent(grp.color);
+                                                        }
+                                                    }
+                                                }
+
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    text: grp.title == "" ? "Island" : grp.title;
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-ui-sm;
+                                                    font-weight: Theme.weight-semibold;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+
+                                                if grp.collapsed : Text {
+                                                    text: "Collapsed";
+                                                    color: Theme.text-muted;
+                                                    font-size: Theme.font-2xs;
+                                                    font-weight: Theme.weight-medium;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    CountPill {
+                                                        count: grp.count;
+                                                        pill-height: 16px;
+                                                        pill-bg: Theme.island-accent(grp.color).with-alpha(0.20);
+                                                        text-color: Theme.island-accent(grp.color);
+                                                    }
+                                                }
                                             }
                                         }
 
-                                        Text {
-                                            horizontal-stretch: 1;
-                                            text: grp.title + " (" + grp.count + " tabs)";
-                                            color: Theme.text-primary;
-                                            font-size: Theme.font-ui-sm;
-                                            font-weight: 700;
-                                            vertical-alignment: center;
-                                            overflow: elide;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            SvgIconButton {
+                                                width: 22px;
+                                                height: 22px;
+                                                corner-radius: Theme.radius-xs;
+                                                icon-size: 12px;
+                                                icon-commands: grp.collapsed ? RemixIcons.arrow-right-s-line : RemixIcons.arrow-down-s-line;
+                                                clicked => { root.toggle-group-collapsed-requested(grp.id); }
+                                            }
                                         }
 
-                                        SvgIconButton {
-                                            width: 22px;
-                                            height: 22px;
-                                            corner-radius: 6px;
-                                            icon-size: 12px;
-                                            icon-commands: grp.collapsed ? RemixIcons.arrow-down-s-line : RemixIcons.arrow-up-s-line;
-                                            clicked => { root.toggle-group-collapsed-requested(grp.id); }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            SvgIconButton {
+                                                width: 22px;
+                                                height: 22px;
+                                                corner-radius: Theme.radius-xs;
+                                                icon-size: 12px;
+                                                icon-commands: RemixIcons.more-2-fill;
+                                                clicked => { root.open-tab-group-menu(grp.id, max(12px, root.width - 420px)); }
+                                            }
                                         }
 
-                                        SvgIconButton {
-                                            width: 22px;
-                                            height: 22px;
-                                            corner-radius: 6px;
-                                            icon-size: 12px;
-                                            icon-commands: RemixIcons.settings-3-line;
-                                            clicked => { root.open-tab-group-menu(grp.id, root.width - 390px); }
-                                        }
-
-                                        SvgIconButton {
-                                            width: 22px;
-                                            height: 22px;
-                                            corner-radius: 6px;
-                                            icon-size: 12px;
-                                            icon-commands: RemixIcons.close-line;
-                                            clicked => { root.close-tab-group-requested(grp.id); }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            SvgIconButton {
+                                                width: 22px;
+                                                height: 22px;
+                                                corner-radius: Theme.radius-xs;
+                                                icon-size: 11px;
+                                                danger: true;
+                                                icon-commands: RemixIcons.close-line;
+                                                clicked => { root.close-tab-group-requested(grp.id); }
+                                            }
                                         }
                                     }
                                 }
-
-                                MenuDivider {}
                             }
 
-                            // Open Tabs (search-filtered from Rust)
-                            Text {
-                                text: "OPEN TABS (" + root.manager-tabs.length + ")";
-                                color: Theme.text-muted;
-                                font-size: Theme.font-xs;
-                                font-weight: 700;
+                            // Open Tabs Section Header
+                            SectionLabelRow {
+                                label: root.tab-manager-search == "" ? "OPEN TABS" : "RESULTS";
+                                count: root.manager-tabs.length;
                             }
 
+                            // Empty search state
+                            if root.manager-tabs.length == 0 : Rectangle {
+                                height: 68px;
+                                background: transparent;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        VectorIcon {
+                                            icon-commands: RemixIcons.search-line;
+                                            icon-color: Theme.text-muted;
+                                            icon-size: 15px;
+                                        }
+                                    }
+                                    Text {
+                                        text: "No matching tabs";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-ui-sm;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+
+                            // Borderless modern tab rows with favicons
                             for t in root.manager-tabs : Rectangle {
                                 height: 34px;
-                                border-radius: Theme.radius-btn;
-                                background: t.active ? Theme.accent-subtle : (mgr-tab-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
-                                border-width: 1px;
-                                border-color: t.active ? Theme.accent-primary : Theme.border-hairline;
+                                border-radius: Theme.radius-sm;
+                                background: t.active
+                                    ? (t.incognito ? Theme.incognito-subtle : Theme.accent-subtle)
+                                    : (mgr-tab-touch.has-hover ? Theme.bg-surface-hover : transparent);
+                                animate background { duration: Theme.anim-fast; }
+
+                                // Subtle left active indicator bar
+                                if t.active : Rectangle {
+                                    x: 0px;
+                                    y: 8px;
+                                    width: 3px;
+                                    height: parent.height - 16px;
+                                    border-radius: 1.5px;
+                                    background: t.incognito ? Theme.incognito-accent : Theme.accent-primary;
+                                }
 
                                 HorizontalLayout {
                                     padding-left: 8px;
                                     padding-right: 4px;
                                     spacing: 6px;
-
-                                    if t.group_id != "" : VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            width: 4px;
-                                            height: 18px;
-                                            border-radius: Theme.radius-2xs;
-                                            background: Theme.island-accent(t.group_color);
-                                        }
-                                    }
 
                                     mgr-tab-touch := TouchArea {
                                         horizontal-stretch: 1;
@@ -2809,111 +2969,191 @@ export component AppWindow inherits Window {
                                         }
 
                                         HorizontalLayout {
-                                            spacing: 6px;
+                                            width: 100%;
+                                            spacing: 8px;
 
+                                            // Tab Favicon
                                             VerticalLayout {
                                                 alignment: center;
-                                                Text {
-                                                    text: t.title;
-                                                    color: Theme.text-primary;
-                                                    font-size: Theme.font-ui-sm;
-                                                    font-weight: t.active ? 700 : 500;
-                                                    overflow: elide;
+                                                Rectangle {
+                                                    width: 15px;
+                                                    height: 15px;
+                                                    background: transparent;
+
+                                                    if t.has_favicon : Image {
+                                                        width: 14px;
+                                                        height: 14px;
+                                                        x: 0.5px;
+                                                        y: 0.5px;
+                                                        source: t.favicon;
+                                                        image-fit: contain;
+                                                    }
+
+                                                    if !t.has_favicon : VectorIcon {
+                                                        width: 14px;
+                                                        height: 14px;
+                                                        icon-commands: t.incognito ? RemixIcons.spy-line : RemixIcons.global-line;
+                                                        icon-color: t.incognito ? Theme.incognito-accent : Theme.text-muted;
+                                                        icon-size: 13px;
+                                                    }
+                                                }
+                                            }
+
+                                            // Tab Title
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: t.title;
+                                                color: t.incognito ? Theme.incognito-text : (t.active ? Theme.text-primary : Theme.text-secondary);
+                                                font-size: Theme.font-ui-sm;
+                                                font-weight: t.active ? Theme.weight-semibold : Theme.weight-medium;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            if t.pinned : VerticalLayout {
+                                                alignment: center;
+                                                VectorIcon {
+                                                    icon-commands: RemixIcons.pushpin-2-fill;
+                                                    icon-color: Theme.text-muted;
+                                                    icon-size: 10px;
+                                                }
+                                            }
+
+                                            if t.muted : VerticalLayout {
+                                                alignment: center;
+                                                VectorIcon {
+                                                    icon-commands: RemixIcons.volume-mute-line;
+                                                    icon-color: Theme.text-muted;
+                                                    icon-size: 11px;
                                                 }
                                             }
                                         }
                                     }
 
+                                    // Compact group pill with matching dot & crisp border
                                     if t.group_id != "" : VerticalLayout {
                                         alignment: center;
                                         Rectangle {
                                             height: 18px;
-                                            border-radius: Theme.radius-badge;
+                                            border-radius: 9px;
                                             background: Theme.island-tint(t.group_color);
+                                            border-width: Theme.border-thin;
+                                            border-color: Theme.island-border(t.group_color, false);
                                             HorizontalLayout {
-                                                padding-left: 6px;
+                                                padding-left: 5px;
                                                 padding-right: 6px;
+                                                spacing: 4px;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle {
+                                                        width: 5px;
+                                                        height: 5px;
+                                                        border-radius: 2.5px;
+                                                        background: Theme.island-accent(t.group_color);
+                                                    }
+                                                }
                                                 Text {
-                                                    text: t.group_title;
+                                                    text: t.group_title == "" ? "Island" : t.group_title;
                                                     color: Theme.island-accent(t.group_color);
                                                     font-size: Theme.font-2xs;
-                                                    font-weight: 700;
+                                                    font-weight: Theme.weight-semibold;
                                                     vertical-alignment: center;
-                                                    max-width: 56px;
+                                                    max-width: 72px;
                                                     overflow: elide;
                                                 }
                                             }
                                         }
                                     }
 
-                                    SvgIconButton {
-                                        width: 22px;
-                                        height: 22px;
-                                        corner-radius: 6px;
-                                        icon-size: 12px;
-                                        icon-commands: RemixIcons.arrow-left-s-line;
-                                        clicked => { root.move-tab-left-requested(t.id); }
+                                    // Reorder controls shown cleanly on the active tab row
+                                    if t.active : VerticalLayout {
+                                        alignment: center;
+                                        SvgIconButton {
+                                            width: 20px;
+                                            height: 20px;
+                                            corner-radius: Theme.radius-xs;
+                                            icon-size: 12px;
+                                            icon-commands: RemixIcons.arrow-left-s-line;
+                                            clicked => { root.move-tab-left-requested(t.id); }
+                                        }
                                     }
 
-                                    SvgIconButton {
-                                        width: 22px;
-                                        height: 22px;
-                                        corner-radius: 6px;
-                                        icon-size: 12px;
-                                        icon-commands: RemixIcons.arrow-right-s-line;
-                                        clicked => { root.move-tab-right-requested(t.id); }
+                                    if t.active : VerticalLayout {
+                                        alignment: center;
+                                        SvgIconButton {
+                                            width: 20px;
+                                            height: 20px;
+                                            corner-radius: Theme.radius-xs;
+                                            icon-size: 12px;
+                                            icon-commands: RemixIcons.arrow-right-s-line;
+                                            clicked => { root.move-tab-right-requested(t.id); }
+                                        }
                                     }
 
-                                    SvgIconButton {
-                                        width: 22px;
-                                        height: 22px;
-                                        corner-radius: 6px;
-                                        icon-size: 12px;
-                                        icon-commands: t.group_id == "" ? RemixIcons.folder-add-line : RemixIcons.pushpin-2-fill;
-                                        clicked => {
-                                            if (t.group_id == "") {
-                                                root.create-tab-group-requested(t.id);
-                                            } else {
-                                                root.remove-tab-from-group-requested(t.id);
+                                    // Add to island / Remove from island (fixes misleading pin icon)
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SvgIconButton {
+                                            width: 22px;
+                                            height: 22px;
+                                            corner-radius: Theme.radius-xs;
+                                            icon-size: 12px;
+                                            icon-commands: t.group_id == "" ? RemixIcons.folder-add-line : RemixIcons.subtract-line;
+                                            clicked => {
+                                                if (t.group_id == "") {
+                                                    root.create-tab-group-requested(t.id);
+                                                } else {
+                                                    root.remove-tab-from-group-requested(t.id);
+                                                }
                                             }
                                         }
                                     }
 
-                                    SvgIconButton {
-                                        width: 22px;
-                                        height: 22px;
-                                        corner-radius: 6px;
-                                        icon-size: 12px;
-                                        icon-commands: RemixIcons.close-line;
-                                        clicked => { root.close-tab-requested(t.id); }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SvgIconButton {
+                                            width: 22px;
+                                            height: 22px;
+                                            corner-radius: Theme.radius-xs;
+                                            icon-size: 11px;
+                                            icon-commands: RemixIcons.close-line;
+                                            clicked => { root.close-tab-requested(t.id); }
+                                        }
                                     }
                                 }
                             }
 
-                            // Recently Closed & Restore Section
-                            if root.closed-tabs.length > 0 : VerticalLayout {
-                                spacing: 4px;
-                                padding-top: 6px;
+                            // Recently Closed Section (hidden while searching)
+                            if root.tab-manager-search == "" && root.closed-tabs.length > 0 : VerticalLayout {
+                                spacing: 2px;
+                                padding-top: 8px;
+
+                                MenuDivider {}
 
                                 HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 2px;
+                                    padding-top: 6px;
+                                    padding-bottom: 2px;
                                     alignment: space-between;
-                                    Text {
-                                        text: "RECENTLY CLOSED (" + root.closed-tabs.length + ")";
-                                        color: Theme.text-muted;
-                                        font-size: Theme.font-xs;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
+
+                                    SectionLabelRow {
+                                        label: "RECENTLY CLOSED";
+                                        count: root.closed-tabs.length;
                                     }
 
                                     HorizontalLayout {
-                                        spacing: 4px;
+                                        spacing: 2px;
                                         CompactActionButton {
-                                            height: 22px;
-                                            label: "Restore All";
+                                            height: 20px;
+                                            borderless: true;
+                                            active: true;
+                                            label: "Restore all";
                                             clicked => { root.restore-all-closed-tabs-requested(); }
                                         }
                                         CompactActionButton {
-                                            height: 22px;
+                                            height: 20px;
+                                            borderless: true;
                                             label: "Clear";
                                             clicked => { root.clear-closed-tabs-requested(); }
                                         }
@@ -2921,11 +3161,10 @@ export component AppWindow inherits Window {
                                 }
 
                                 for ct in root.closed-tabs : Rectangle {
-                                    height: 36px;
-                                    border-radius: Theme.radius-btn;
-                                    background: ct-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface;
-                                    border-width: 1px;
-                                    border-color: Theme.border-hairline;
+                                    height: 38px;
+                                    border-radius: Theme.radius-sm;
+                                    background: ct-touch.has-hover ? Theme.bg-surface-hover : transparent;
+                                    animate background { duration: Theme.anim-fast; }
 
                                     ct-touch := TouchArea {
                                         width: 100%;
@@ -2945,7 +3184,7 @@ export component AppWindow inherits Window {
                                             alignment: center;
                                             VectorIcon {
                                                 icon-commands: RemixIcons.arrow-go-back-line;
-                                                icon-color: ct.group_title != "" ? Theme.island-accent(ct.group_color) : Theme.accent-primary;
+                                                icon-color: ct.group_title != "" ? Theme.island-accent(ct.group_color) : Theme.text-muted;
                                                 icon-size: 13px;
                                             }
                                         }
@@ -2954,18 +3193,60 @@ export component AppWindow inherits Window {
                                             horizontal-stretch: 1;
                                             alignment: center;
                                             spacing: 1px;
+
                                             Text {
                                                 text: ct.title;
                                                 color: Theme.text-primary;
                                                 font-size: Theme.font-ui-sm;
-                                                font-weight: 600;
+                                                font-weight: Theme.weight-medium;
                                                 overflow: elide;
                                             }
-                                            Text {
-                                                text: ct.group_title != "" ? ("[" + ct.group_title + "] " + ct.url) : ct.url;
-                                                color: Theme.text-muted;
-                                                font-size: Theme.font-micro;
-                                                overflow: elide;
+
+                                            HorizontalLayout {
+                                                spacing: 5px;
+                                                alignment: start;
+
+                                                if ct.group_title != "" : VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle {
+                                                        height: 14px;
+                                                        border-radius: 7px;
+                                                        background: Theme.island-tint(ct.group_color);
+                                                        border-width: Theme.border-thin;
+                                                        border-color: Theme.island-border(ct.group_color, false);
+                                                        HorizontalLayout {
+                                                            padding-left: 4px;
+                                                            padding-right: 5px;
+                                                            spacing: 3px;
+                                                            VerticalLayout {
+                                                                alignment: center;
+                                                                Rectangle {
+                                                                    width: 4.5px;
+                                                                    height: 4.5px;
+                                                                    border-radius: 2.25px;
+                                                                    background: Theme.island-accent(ct.group_color);
+                                                                }
+                                                            }
+                                                            Text {
+                                                                text: ct.group_title;
+                                                                color: Theme.island-accent(ct.group_color);
+                                                                font-size: 8.5px;
+                                                                font-weight: Theme.weight-semibold;
+                                                                vertical-alignment: center;
+                                                                max-width: 58px;
+                                                                overflow: elide;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    text: ct.url;
+                                                    color: Theme.text-muted;
+                                                    font-size: Theme.font-2xs;
+                                                    overflow: elide;
+                                                }
                                             }
                                         }
                                     }
@@ -3924,6 +4205,18 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
+                                    if root.active-ext-popup-has-html : SvgIconButton {
+                                        width: 26px;
+                                        height: 26px;
+                                        corner-radius: 6px;
+                                        icon-size: 13px;
+                                        icon-commands: RemixIcons.external-link-line;
+                                        clicked => {
+                                            root.open-extension-popup-in-tab-requested(root.active-ext-popup-id);
+                                            root.toggle-panel("");
+                                        }
+                                    }
+
                                     SvgIconButton {
                                         width: 26px;
                                         height: 26px;
@@ -3943,7 +4236,7 @@ export component AppWindow inherits Window {
                     }
 
                     if root.active-ext-popup-has-html : Rectangle {
-                        height: 385px;
+                        height: max(120px, popup-card.height - 45px);
                         background: Theme.bg-canvas;
                         border-bottom-left-radius: Theme.radius-lg;
                         border-bottom-right-radius: Theme.radius-lg;
@@ -4238,6 +4531,197 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // QUICK PASSWORDS & AUTOFILL POPOVER
+                if root.active-panel == "passwords" : VerticalLayout {
+                    spacing: 8px;
+
+                    DrawerHeader {
+                        title: root.pm-vault-locked ? "Passwords (Locked)" : "Passwords (" + root.site-passwords-count + ")";
+                        close-requested => { root.toggle-panel(""); }
+                    }
+
+                    if root.pm-status-banner != "" : StatusBanner {
+                        message: root.pm-status-banner;
+                    }
+
+                    if root.pm-vault-locked : VerticalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            text: "Enter your master password to unlock saved logins and auto-fill.";
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-sm;
+                            wrap: word-wrap;
+                        }
+
+                        FormField {
+                            label: "Master Password";
+                            placeholder: "Master password...";
+                            text <=> root.pm-unlock-password;
+                            is-password: true;
+                            submitted(v) => { root.password-unlock-requested(v); }
+                        }
+
+                        if root.pm-unlock-error != "" : Text {
+                            text: root.pm-unlock-error;
+                            color: Theme.status-danger;
+                            font-size: Theme.font-sm;
+                            wrap: word-wrap;
+                        }
+
+                        CompactActionButton {
+                            primary: true;
+                            label: "Unlock Vault";
+                            clicked => { root.password-unlock-requested(root.pm-unlock-password); }
+                        }
+                    }
+
+                    if !root.pm-vault-locked && root.site-passwords-count == 0 : VerticalLayout {
+                        spacing: 6px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+
+                        Text {
+                            text: "No saved logins match this website yet.";
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-ui;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if !root.pm-vault-locked && root.site-passwords-count > 0 : ScrollView {
+                        height: min(260px, root.site-passwords-count * 84px);
+                        VerticalLayout {
+                            spacing: 6px;
+                            for pw in root.site-passwords : SectionCard {
+                                VerticalLayout {
+                                    spacing: 5px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 6px;
+                                        VerticalLayout {
+                                            spacing: 1px;
+                                            Text {
+                                                text: pw.title;
+                                                color: Theme.text-primary;
+                                                font-size: Theme.font-ui;
+                                                font-weight: Theme.weight-semibold;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: pw.username != "" ? pw.username : pw.origin;
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.font-xs;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        if pw.has-totp && pw.totp-code != "" : BadgeChip {
+                                            label: pw.totp-code;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        CompactActionButton {
+                                            height: 24px;
+                                            primary: true;
+                                            label: "Fill";
+                                            clicked => { root.password-fill-requested(pw.id); }
+                                        }
+                                        CompactActionButton {
+                                            height: 24px;
+                                            label: "User";
+                                            clicked => { root.password-copy-user-requested(pw.id); }
+                                        }
+                                        CompactActionButton {
+                                            height: 24px;
+                                            label: "Pass";
+                                            clicked => { root.password-copy-pass-requested(pw.id); }
+                                        }
+                                        if pw.has-totp : CompactActionButton {
+                                            height: 24px;
+                                            label: "2FA";
+                                            clicked => { root.password-copy-totp-requested(pw.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    MenuDivider {}
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: space-between;
+                        CompactActionButton {
+                            height: 26px;
+                            label: "Generate Strong";
+                            clicked => { root.password-generate-copy-requested(); }
+                        }
+                        if root.pm-has-master-password && !root.pm-vault-locked : CompactActionButton {
+                            height: 26px;
+                            label: "Lock";
+                            clicked => { root.password-lock-requested(); }
+                        }
+                        CompactActionButton {
+                            height: 26px;
+                            primary: true;
+                            label: "Manage...";
+                            clicked => {
+                                root.toggle-panel("");
+                                root.navigate-requested(Theme.url-passwords);
+                            }
+                        }
+                    }
+                }
+
+                // SAVE / UPDATE LOGIN PROMPT
+                if root.active-panel == "save-login" : VerticalLayout {
+                    spacing: 8px;
+
+                    DrawerHeader {
+                        title: root.save-login-is-update ? "Update saved password?" : "Save password?";
+                        close-requested => { root.save-login-dismiss-requested(); }
+                    }
+
+                    Text {
+                        text: root.save-login-origin;
+                        color: Theme.text-primary;
+                        font-size: Theme.font-ui;
+                        font-weight: Theme.weight-semibold;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: root.save-login-username != "" ? ("Account: " + root.save-login-username) : "No username detected — password will be saved for this site.";
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-sm;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+                        CompactActionButton {
+                            height: 28px;
+                            borderless: true;
+                            label: "Never";
+                            clicked => { root.save-login-never-requested(); }
+                        }
+                        CompactActionButton {
+                            height: 28px;
+                            label: "Not now";
+                            clicked => { root.save-login-dismiss-requested(); }
+                        }
+                        CompactActionButton {
+                            height: 28px;
+                            primary: true;
+                            label: root.save-login-is-update ? "Update" : "Save";
+                            clicked => { root.save-login-accept-requested(); }
                         }
                     }
                 }
@@ -4743,70 +5227,24 @@ export component AppWindow inherits Window {
                         close-requested => { root.toggle-panel(""); }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.space-xs;
-                        Text {
-                            text: "Name";
-                            color: Theme.text-secondary;
-                            font-size: Theme.font-ui-sm;
-                            font-weight: Theme.weight-semibold;
-                        }
-                        Rectangle {
-                            height: Theme.input-height-sm;
-                            border-radius: Theme.radius-sm;
-                            background: Theme.bg-input;
-                            border-width: Theme.border-thin;
-                            border-color: Theme.border-hairline;
-
-                            HorizontalLayout {
-                                padding-left: Theme.space-md;
-                                padding-right: Theme.space-md;
-                                OmniboxInput {
-                                    horizontal-stretch: 1;
-                                    height: 30px;
-                                    text <=> root.customize-shortcut-title;
-                                    placeholder: "e.g. YouTube";
-                                    font-size: Theme.font-ui;
-                                    focused => { root.focus-parent-window-requested(); }
-                                }
-                            }
-                        }
+                    FormField {
+                        label: "Name";
+                        text <=> root.customize-shortcut-title;
+                        placeholder: "e.g. YouTube";
+                        focused => { root.focus-parent-window-requested(); }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.space-xs;
-                        Text {
-                            text: "URL";
-                            color: Theme.text-secondary;
-                            font-size: Theme.font-ui-sm;
-                            font-weight: Theme.weight-semibold;
-                        }
-                        Rectangle {
-                            height: Theme.input-height-sm;
-                            border-radius: Theme.radius-sm;
-                            background: Theme.bg-input;
-                            border-width: Theme.border-thin;
-                            border-color: Theme.border-hairline;
-
-                            HorizontalLayout {
-                                padding-left: Theme.space-md;
-                                padding-right: Theme.space-md;
-                                OmniboxInput {
-                                    horizontal-stretch: 1;
-                                    height: 30px;
-                                    text <=> root.customize-shortcut-url;
-                                    placeholder: "e.g. youtube.com";
-                                    font-size: Theme.font-ui;
-                                    focused => { root.focus-parent-window-requested(); }
-                                    submitted(u) => {
-                                        if (u != "" && root.speed-dials-count < 12) {
-                                            root.add-newtab-shortcut-requested(root.customize-shortcut-title, u);
-                                            root.customize-shortcut-title = "";
-                                            root.customize-shortcut-url = "";
-                                            root.toggle-panel("");
-                                        }
-                                    }
-                                }
+                    FormField {
+                        label: "URL";
+                        text <=> root.customize-shortcut-url;
+                        placeholder: "e.g. youtube.com";
+                        focused => { root.focus-parent-window-requested(); }
+                        submitted(u) => {
+                            if (u != "" && root.speed-dials-count < 12) {
+                                root.add-newtab-shortcut-requested(root.customize-shortcut-title, u);
+                                root.customize-shortcut-title = "";
+                                root.customize-shortcut-url = "";
+                                root.toggle-panel("");
                             }
                         }
                     }
@@ -4823,24 +5261,18 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        HorizontalLayout {
-                            spacing: Theme.space-sm;
-
-                            CompactActionButton {
-                                label: "Cancel";
-                                clicked => { root.toggle-panel(""); }
-                            }
-
-                            CompactActionButton {
-                                label: "Add";
-                                primary: true;
-                                clicked => {
-                                    if (root.customize-shortcut-url != "" && root.speed-dials-count < 12) {
-                                        root.add-newtab-shortcut-requested(root.customize-shortcut-title, root.customize-shortcut-url);
-                                        root.customize-shortcut-title = "";
-                                        root.customize-shortcut-url = "";
-                                        root.toggle-panel("");
-                                    }
+                        DialogFooter {
+                            stretch-buttons: false;
+                            cancel-label: "Cancel";
+                            confirm-label: "Add";
+                            confirm-enabled: root.customize-shortcut-url != "" && root.speed-dials-count < 12;
+                            cancel-clicked => { root.toggle-panel(""); }
+                            confirm-clicked => {
+                                if (root.customize-shortcut-url != "" && root.speed-dials-count < 12) {
+                                    root.add-newtab-shortcut-requested(root.customize-shortcut-title, root.customize-shortcut-url);
+                                    root.customize-shortcut-title = "";
+                                    root.customize-shortcut-url = "";
+                                    root.toggle-panel("");
                                 }
                             }
                         }
@@ -5273,6 +5705,16 @@ export component AppWindow inherits Window {
                             }
                             MenuRowButton {
                                 compact: true;
+                                icon-commands: RemixIcons.key-2-line;
+                                title: "Passwords";
+                                shortcut: "Ctrl+Shift+L";
+                                clicked => {
+                                    root.navigate-requested(Theme.url-passwords);
+                                    root.toggle-panel("");
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
                                 icon-commands: RemixIcons.history-line;
                                 title: "History";
                                 shortcut: "Ctrl+H";
@@ -5467,22 +5909,13 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                     }
 
-                    HorizontalLayout {
-                        spacing: Theme.space-md;
-
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            label: "Back to Safety";
-                            primary: true;
-                            clicked => { root.cancel-cert-error-requested(root.ssl-warning-prompt-id); }
-                        }
-
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            label: "Proceed (Unsafe)";
-                            danger: true;
-                            clicked => { root.allow-cert-error-requested(root.ssl-warning-prompt-id); }
-                        }
+                    DialogFooter {
+                        cancel-label: "Back to Safety";
+                        cancel-primary: true;
+                        confirm-label: "Proceed (Unsafe)";
+                        confirm-danger: true;
+                        cancel-clicked => { root.cancel-cert-error-requested(root.ssl-warning-prompt-id); }
+                        confirm-clicked => { root.allow-cert-error-requested(root.ssl-warning-prompt-id); }
                     }
                 }
 
@@ -5545,27 +5978,19 @@ export component AppWindow inherits Window {
                         toggled(val) => { root.js-dialog-suppress-checked = val; }
                     }
 
-                    HorizontalLayout {
-                        spacing: Theme.space-md;
-
-                        if root.js-dialog-kind != "alert" : CompactActionButton {
-                            horizontal-stretch: 1;
-                            label: root.js-dialog-kind == "beforeunload" ? "Stay" : "Cancel";
-                            clicked => {
-                                root.cancel-js-dialog-requested(root.js-dialog-id, root.js-dialog-suppress-checked);
-                            }
+                    DialogFooter {
+                        show-cancel: root.js-dialog-kind != "alert";
+                        cancel-label: root.js-dialog-kind == "beforeunload" ? "Stay" : "Cancel";
+                        confirm-label: root.js-dialog-kind == "beforeunload"
+                            ? (root.js-dialog-title == "Reload site?" ? "Reload" : "Leave")
+                            : "OK";
+                        confirm-primary: root.js-dialog-kind != "beforeunload";
+                        confirm-danger: root.js-dialog-kind == "beforeunload";
+                        cancel-clicked => {
+                            root.cancel-js-dialog-requested(root.js-dialog-id, root.js-dialog-suppress-checked);
                         }
-
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            label: root.js-dialog-kind == "beforeunload"
-                                ? (root.js-dialog-title == "Reload site?" ? "Reload" : "Leave")
-                                : "OK";
-                            primary: root.js-dialog-kind != "beforeunload";
-                            danger: root.js-dialog-kind == "beforeunload";
-                            clicked => {
-                                root.accept-js-dialog-requested(root.js-dialog-id, root.js-dialog-input, root.js-dialog-suppress-checked);
-                            }
+                        confirm-clicked => {
+                            root.accept-js-dialog-requested(root.js-dialog-id, root.js-dialog-input, root.js-dialog-suppress-checked);
                         }
                     }
                 }
@@ -5662,25 +6087,15 @@ export component AppWindow inherits Window {
                         icon-commands: RemixIcons.spy-line;
                     }
 
-                    HorizontalLayout {
-                        spacing: Theme.space-md;
-
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            label: "Block";
-                            danger: true;
-                            clicked => {
-                                root.respond-site-permission-requested(root.perm-prompt-id, "block", root.perm-prompt-remember);
-                            }
+                    DialogFooter {
+                        cancel-label: "Block";
+                        cancel-danger: true;
+                        confirm-label: "Allow";
+                        cancel-clicked => {
+                            root.respond-site-permission-requested(root.perm-prompt-id, "block", root.perm-prompt-remember);
                         }
-
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            label: "Allow";
-                            primary: true;
-                            clicked => {
-                                root.respond-site-permission-requested(root.perm-prompt-id, "allow", root.perm-prompt-remember);
-                            }
+                        confirm-clicked => {
+                            root.respond-site-permission-requested(root.perm-prompt-id, "allow", root.perm-prompt-remember);
                         }
                     }
                 }
@@ -5784,24 +6199,14 @@ export component AppWindow inherits Window {
                         icon-commands: RemixIcons.spy-line;
                     }
 
-                    HorizontalLayout {
-                        spacing: Theme.space-md;
-
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            label: "Cancel";
-                            clicked => {
-                                root.respond-external-protocol-requested(root.ext-proto-prompt-id, false, false);
-                            }
+                    DialogFooter {
+                        cancel-label: "Cancel";
+                        confirm-label: "Open " + (root.ext-proto-app-label != "" ? root.ext-proto-app-label : "App");
+                        cancel-clicked => {
+                            root.respond-external-protocol-requested(root.ext-proto-prompt-id, false, false);
                         }
-
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            label: "Open " + (root.ext-proto-app-label != "" ? root.ext-proto-app-label : "App");
-                            primary: true;
-                            clicked => {
-                                root.respond-external-protocol-requested(root.ext-proto-prompt-id, true, root.ext-proto-remember);
-                            }
+                        confirm-clicked => {
+                            root.respond-external-protocol-requested(root.ext-proto-prompt-id, true, root.ext-proto-remember);
                         }
                     }
                 }

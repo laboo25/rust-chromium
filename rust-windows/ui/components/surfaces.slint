@@ -1,7 +1,7 @@
 import { Theme } from "../styles/theme.slint";
 import { RemixIcons } from "../styles/remix_icons.slint";
 import { SpeedDialItemData } from "./types.slint";
-import { SvgIconButton, ToggleSwitch, VectorIcon } from "./inputs.slint";
+import { SvgIconButton, ToggleSwitch, VectorIcon, CompactActionButton, SearchPillInput } from "./inputs.slint";
 
 export component SurfaceCard inherits Rectangle {
     in property <length> card-radius: Theme.radius-lg;
@@ -240,8 +240,8 @@ export component PopupCard inherits Rectangle {
     background: Theme.bg-popover;
     border-width: Theme.border-thin;
     border-color: Theme.border-hairline;
-    drop-shadow-blur: 24px;
-    drop-shadow-offset-y: 8px;
+    drop-shadow-blur: 32px;
+    drop-shadow-offset-y: 12px;
     drop-shadow-color: Theme.shadow-card;
 
     TouchArea {
@@ -422,3 +422,314 @@ export component ShortcutRowItem inherits Rectangle {
         }
     }
 }
+
+export component CountPill inherits Rectangle {
+    in property <int> count: 0;
+    in property <color> pill-bg: Theme.bg-hover-subtle;
+    in property <color> text-color: Theme.text-secondary;
+    in property <length> pill-height: 15px;
+
+    height: root.pill-height;
+    min-width: root.pill-height + 2px;
+    border-radius: root.pill-height / 2;
+    background: root.pill-bg;
+
+    HorizontalLayout {
+        padding-left: 4.5px;
+        padding-right: 4.5px;
+
+        Text {
+            text: root.count;
+            color: root.text-color;
+            font-size: Theme.font-2xs;
+            font-weight: Theme.weight-semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component SectionLabelRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <int> count: 0;
+    in property <bool> show-count: true;
+
+    padding-left: 6px;
+    padding-right: 4px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+    spacing: 6px;
+    alignment: start;
+
+    Text {
+        text: root.label;
+        color: Theme.text-muted;
+        font-size: Theme.font-2xs;
+        font-weight: Theme.weight-bold;
+        vertical-alignment: center;
+    }
+
+    if root.show-count : VerticalLayout {
+        alignment: center;
+        CountPill {
+            count: root.count;
+        }
+    }
+}
+
+export component MoveReorderStrip inherits HorizontalLayout {
+    in property <string> left-label: "Move Left";
+    in property <string> right-label: "Move Right";
+    in property <bool> can-move-left: true;
+    in property <bool> can-move-right: true;
+    in property <length> strip-height: 26px;
+    callback move-left();
+    callback move-right();
+
+    padding-left: 4px;
+    padding-right: 4px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+    spacing: 4px;
+
+    CompactActionButton {
+        horizontal-stretch: 1;
+        height: root.strip-height;
+        borderless: true;
+        icon-commands: RemixIcons.arrow-left-s-line;
+        label: root.left-label;
+        enabled: root.can-move-left;
+        clicked => { root.move-left(); }
+    }
+
+    CompactActionButton {
+        horizontal-stretch: 1;
+        height: root.strip-height;
+        borderless: true;
+        icon-right-commands: RemixIcons.arrow-right-s-line;
+        label: root.right-label;
+        enabled: root.can-move-right;
+        clicked => { root.move-right(); }
+    }
+}
+
+export component IslandColorPicker inherits VerticalLayout {
+    in-out property <string> selected-color: "blue";
+    in property <bool> show-label: false;
+    callback color-selected(string);
+
+    spacing: root.show-label ? 6px : 0px;
+
+    if root.show-label : HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 2px;
+        alignment: space-between;
+
+        Text {
+            text: "ISLAND COLOR";
+            color: Theme.text-muted;
+            font-size: Theme.font-2xs;
+            font-weight: Theme.weight-bold;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: Theme.island-label(root.selected-color);
+            color: Theme.island-accent(root.selected-color);
+            font-size: Theme.font-xs;
+            font-weight: Theme.weight-semibold;
+            vertical-alignment: center;
+            animate color { duration: Theme.anim-fast; }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: space-between;
+
+        for cname in ["blue", "purple", "green", "amber", "rose", "teal", "slate"] : Rectangle {
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            background: root.selected-color == cname
+                ? Theme.island-accent(cname).with-alpha(Theme.dark-mode ? 0.28 : 0.18)
+                : (swatch-touch.has-hover ? Theme.island-accent(cname).with-alpha(0.14) : transparent);
+            border-width: root.selected-color == cname ? Theme.border-focus : 0px;
+            border-color: Theme.island-accent(cname);
+            animate background, border-width { duration: Theme.anim-fast; }
+
+            Rectangle {
+                width: swatch-touch.has-hover ? 22px : 20px;
+                height: swatch-touch.has-hover ? 22px : 20px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: self.width / 2;
+                background: Theme.island-accent(cname);
+                animate width, height { duration: Theme.anim-fast; easing: ease-out; }
+
+                Rectangle {
+                    visible: root.selected-color == cname;
+                    width: 7px;
+                    height: 7px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 3.5px;
+                    background: Theme.text-on-accent;
+                    drop-shadow-blur: 2px;
+                    drop-shadow-color: #00000038;
+                }
+            }
+
+            swatch-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                clicked => {
+                    root.selected-color = cname;
+                    root.color-selected(cname);
+                }
+            }
+        }
+    }
+}
+
+export component IslandOptionRow inherits Rectangle {
+    in property <string> title;
+    in property <string> color-name: "blue";
+    in property <int> count: 0;
+    in property <bool> show-count: true;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 29px;
+    border-radius: Theme.radius-sm;
+    background: root.active
+        ? Theme.island-hover(root.color-name)
+        : (row-touch.has-hover ? Theme.island-tint(root.color-name) : transparent);
+    border-width: Theme.border-thin;
+    border-color: (root.active || row-touch.has-hover)
+        ? Theme.island-border(root.color-name, root.active)
+        : transparent;
+    animate background, border-color { duration: Theme.anim-fast; }
+
+    row-touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 8px;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 12px;
+                height: 12px;
+                border-radius: 6px;
+                background: Theme.island-accent(root.color-name).with-alpha(row-touch.has-hover ? 0.28 : 0.16);
+                animate background { duration: Theme.anim-fast; }
+
+                Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    x: 3px;
+                    y: 3px;
+                    border-radius: 3px;
+                    background: Theme.island-accent(root.color-name);
+                }
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.title == "" ? "Island" : root.title;
+            color: Theme.text-primary;
+            font-size: Theme.font-ui-sm;
+            font-weight: root.active ? Theme.weight-semibold : Theme.weight-medium;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.show-count : VerticalLayout {
+            alignment: center;
+            CountPill {
+                count: root.count;
+                pill-bg: Theme.island-accent(root.color-name).with-alpha(0.18);
+                text-color: Theme.island-accent(root.color-name);
+            }
+        }
+    }
+}
+
+export component DialogFooter inherits HorizontalLayout {
+    in property <bool> show-cancel: true;
+    in property <string> cancel-label: "Cancel";
+    in property <string> confirm-label: "OK";
+    in property <bool> confirm-primary: true;
+    in property <bool> confirm-danger: false;
+    in property <bool> cancel-primary: false;
+    in property <bool> cancel-danger: false;
+    in property <bool> confirm-enabled: true;
+    in property <bool> stretch-buttons: true;
+    callback cancel-clicked();
+    callback confirm-clicked();
+
+    spacing: Theme.space-md;
+    alignment: root.stretch-buttons ? space-between : end;
+
+    if root.show-cancel : CompactActionButton {
+        horizontal-stretch: root.stretch-buttons ? 1 : 0;
+        label: root.cancel-label;
+        primary: root.cancel-primary && !root.cancel-danger;
+        danger: root.cancel-danger;
+        clicked => { root.cancel-clicked(); }
+    }
+
+    CompactActionButton {
+        horizontal-stretch: root.stretch-buttons ? 1 : 0;
+        label: root.confirm-label;
+        primary: root.confirm-primary && !root.confirm-danger;
+        danger: root.confirm-danger;
+        enabled: root.confirm-enabled;
+        clicked => { root.confirm-clicked(); }
+    }
+}
+
+export component FormField inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text: "";
+    in property <string> placeholder: "";
+    in property <bool> is-password: false;
+    in property <length> input-height: Theme.input-height-sm;
+    callback focused();
+    callback edited(string);
+    callback submitted(string);
+    callback escaped();
+
+    spacing: Theme.space-xs;
+
+    Text {
+        text: root.label;
+        color: Theme.text-secondary;
+        font-size: Theme.font-ui-sm;
+        font-weight: Theme.weight-semibold;
+    }
+
+    SearchPillInput {
+        text <=> root.text;
+        placeholder: root.placeholder;
+        is-password: root.is-password;
+        input-height: root.input-height;
+        pill-radius: Theme.radius-sm;
+        font-size: Theme.font-ui;
+        focused => { root.focused(); }
+        edited(val) => { root.edited(val); }
+        submitted(val) => { root.submitted(val); }
+        escaped => { root.escaped(); }
+    }
+}
+

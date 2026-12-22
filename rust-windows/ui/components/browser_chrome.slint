@@ -27,8 +27,15 @@ export component BrowserTabItem inherits HorizontalLayout {
     private property <bool> in-group: tab.group_id != "";
     private property <bool> show-island-chip: root.in-group && tab.is_group_start;
     private property <bool> show-tab-body: !root.in-group || !tab.group_collapsed || tab.active;
+    private property <bool> expanded-in-group: root.in-group && !tab.group_collapsed;
     private property <color> island-color: Theme.island-accent(tab.group_color);
     private property <color> island-bg: Theme.island-tint(tab.group_color);
+    private property <color> island-rail-bg: Theme.island-rail(tab.group_color);
+    private property <color> island-hover-bg: Theme.island-hover(tab.group_color);
+    private property <string> island-title: tab.group_title == "" ? "Island" : tab.group_title;
+    private property <length> body-min-w: root.show-tab-body ? (tab.pinned ? 44px : 114px) : 0px;
+    private property <length> body-pref-w: root.show-tab-body ? (tab.pinned ? 46px : 154px) : 0px;
+    private property <length> body-max-w: root.show-tab-body ? (tab.pinned ? 50px : 196px) : 0px;
 
     private property <bool> is-any-dragging: root.dragging-tab-id != "";
     private property <bool> is-this-dragging: root.is-any-dragging && root.dragging-tab-id == tab.id;
@@ -43,29 +50,93 @@ export component BrowserTabItem inherits HorizontalLayout {
     private property <bool> show-drop-left:
         root.is-any-dragging
         && !root.is-this-dragging
+        && root.show-tab-body
         && root.dragging-tab-index > root.drag-target-index
         && root.tab-index == root.drag-target-index;
     private property <bool> show-drop-right:
         root.is-any-dragging
         && !root.is-this-dragging
+        && root.show-tab-body
         && root.dragging-tab-index < root.drag-target-index
         && root.tab-index == root.drag-target-index;
 
-    spacing: (root.show-island-chip && root.show-tab-body) ? Theme.space-2xs : 0px;
+    spacing: 0px;
     height: Theme.tab-height;
     padding-top: 0px;
     padding-bottom: 0px;
     padding-left: 0px;
-    padding-right: (root.show-island-chip || root.show-tab-body) ? Theme.space-2xs : 0px;
-    visible: root.show-island-chip || root.show-tab-body;
+    padding-right: (root.show-island-chip || root.show-tab-body)
+        ? ((root.expanded-in-group && !tab.is_group_end) ? 0px : Theme.space-xs)
+        : 0px;
+    // Keep mounted at 0px width when collapsed so Slint animates smoothly in-place.
+    visible: true;
+
+    animate padding-right {
+        duration: Theme.anim-island;
+        easing: ease-in-out;
+    }
 
     if root.show-island-chip : Rectangle {
         height: Theme.tab-height;
-        border-radius: Theme.radius-tab;
-        background: chip-touch.has-hover ? root.island-color : root.island-bg;
-        border-width: Theme.border-thin;
-        border-color: root.island-color;
-        animate background { duration: Theme.anim-fast; }
+        border-top-left-radius: Theme.radius-tab;
+        border-bottom-left-radius: Theme.radius-tab;
+        border-top-right-radius: tab.group_collapsed ? Theme.radius-tab : 0px;
+        border-bottom-right-radius: tab.group_collapsed ? Theme.radius-tab : 0px;
+        background: chip-touch.has-hover
+            ? root.island-hover-bg
+            : (tab.group_collapsed ? root.island-bg : root.island-rail-bg);
+        border-width: tab.group_collapsed ? Theme.border-thin : 0px;
+        border-color: tab.group_collapsed
+            ? Theme.island-border(tab.group_color, chip-touch.has-hover || tab.active)
+            : transparent;
+        drop-shadow-blur: tab.group_collapsed ? 5px : 0px;
+        drop-shadow-offset-y: tab.group_collapsed ? 1px : 0px;
+        drop-shadow-color: tab.group_collapsed ? Theme.shadow-tab : transparent;
+        animate background, border-color { duration: Theme.anim-fast; }
+
+        // Top & left subtle capsule outline uniting expanded island chip with member rail
+        if !tab.group_collapsed : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 1px;
+            background: Theme.island-border(tab.group_color, false);
+        }
+
+        if !tab.group_collapsed : Rectangle {
+            x: 0px;
+            y: 1px;
+            width: 1px;
+            height: max(0px, parent.height - 2px);
+            background: Theme.island-border(tab.group_color, false);
+        }
+
+        // Subtle inner pill divider separating chip label from first member tab
+        if !tab.group_collapsed : Rectangle {
+            x: parent.width - 1px;
+            y: 5px;
+            width: 1px;
+            height: max(0px, parent.height - 10px);
+            background: root.island-color.with-alpha(Theme.dark-mode ? 0.30 : 0.24);
+        }
+
+        // Continuous bottom accent connector uniting the chip with expanded member tabs
+        Rectangle {
+            x: tab.group_collapsed ? 10px : 10px;
+            y: parent.height - 2px;
+            width: max(0px, parent.width - (tab.group_collapsed ? 20px : 10px));
+            height: 2px;
+            border-top-left-radius: 1px;
+            border-bottom-left-radius: 1px;
+            border-top-right-radius: tab.group_collapsed ? 1px : 0px;
+            border-bottom-right-radius: tab.group_collapsed ? 1px : 0px;
+            background: root.island-color;
+            opacity: tab.group_collapsed ? 0.90 : 0.85;
+            animate opacity {
+                duration: Theme.anim-smooth;
+                easing: ease-out;
+            }
+        }
 
         chip-touch := TouchArea {
             width: 100%;
@@ -83,35 +154,84 @@ export component BrowserTabItem inherits HorizontalLayout {
         }
 
         HorizontalLayout {
-            padding-left: Theme.space-md;
-            padding-right: Theme.space-md;
+            padding-left: 9px;
+            padding-right: tab.group_collapsed ? 6px : 8px;
             spacing: Theme.space-xs;
 
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: 7px;
-                    height: 7px;
-                    border-radius: 3.5px;
-                    background: chip-touch.has-hover ? Theme.text-on-accent : root.island-color;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: root.island-color.with-alpha(chip-touch.has-hover ? 0.32 : 0.20);
+                    animate background { duration: Theme.anim-fast; }
+
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        x: 2px;
+                        y: 2px;
+                        border-radius: 3px;
+                        background: root.island-color;
+                    }
                 }
             }
 
             Text {
-                text: tab.group_collapsed
-                    ? (tab.group_title + " (" + tab.group_count + ")")
-                    : tab.group_title;
-                color: chip-touch.has-hover ? Theme.text-on-accent : Theme.text-primary;
+                text: root.island-title;
+                color: Theme.text-primary;
                 font-size: Theme.font-sm;
-                font-weight: Theme.weight-bold;
+                font-weight: Theme.weight-semibold;
                 vertical-alignment: center;
-                max-width: 92px;
+                max-width: 96px;
                 overflow: elide;
+            }
+
+            if tab.group_collapsed : VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 15px;
+                    min-width: 16px;
+                    border-radius: 7.5px;
+                    background: root.island-color.with-alpha(Theme.dark-mode ? 0.28 : 0.18);
+                    border-width: Theme.border-thin;
+                    border-color: root.island-color.with-alpha(0.45);
+
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        Text {
+                            text: tab.group_count;
+                            color: Theme.island-accent(tab.group_color);
+                            font-size: Theme.font-2xs;
+                            font-weight: Theme.weight-bold;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Path {
+                    width: 11px;
+                    height: 11px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: tab.group_collapsed ? RemixIcons.arrow-right-s-line : RemixIcons.arrow-down-s-line;
+                    fill: chip-touch.has-hover ? Theme.text-primary : Theme.text-secondary;
+                    stroke: transparent;
+                    animate fill { duration: Theme.anim-fast; }
+                }
             }
         }
     }
 
-    if root.show-tab-body : tab-slot := Rectangle {
+    tab-slot := Rectangle {
         private property <bool> drag-armed: false;
         private property <bool> is-dragging: false;
         private property <length> drag-start-abs-x: 0px;
@@ -121,16 +241,59 @@ export component BrowserTabItem inherits HorizontalLayout {
             ? max(0, root.pinned-tab-count - 1)
             : max(root.pinned-tab-count, root.total-tab-count - 1);
 
-        min-width: tab.pinned ? 44px : 114px;
-        preferred-width: tab.pinned ? 46px : 154px;
-        max-width: tab.pinned ? 50px : 196px;
+        min-width: root.body-min-w;
+        preferred-width: root.body-pref-w;
+        max-width: root.body-max-w;
         height: Theme.tab-height;
-        background: transparent;
+        background: root.expanded-in-group ? root.island-rail-bg : transparent;
+        border-top-right-radius: (root.expanded-in-group && tab.is_group_end) ? Theme.radius-tab : 0px;
+        border-bottom-right-radius: (root.expanded-in-group && tab.is_group_end) ? Theme.radius-tab : 0px;
+        opacity: root.show-tab-body ? 1.0 : 0.0;
+        clip: true;
+
+        animate min-width, preferred-width, max-width {
+            duration: Theme.anim-island;
+            easing: ease-in-out;
+        }
+        animate opacity {
+            duration: Theme.anim-smooth;
+            easing: ease-out;
+        }
+
+        // Top & trailing border completing the continuous island capsule
+        if root.expanded-in-group : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 1px;
+            background: Theme.island-border(tab.group_color, false);
+        }
+
+        if root.expanded-in-group && tab.is_group_end : Rectangle {
+            x: max(0px, parent.width - 1px);
+            y: 1px;
+            width: 1px;
+            height: max(0px, parent.height - 2px);
+            background: Theme.island-border(tab.group_color, false);
+        }
+
+        // Continuous bottom accent rail uniting every tab inside the expanded island
+        if root.expanded-in-group : Rectangle {
+            x: 0px;
+            y: parent.height - 2px;
+            width: max(0px, parent.width - (tab.is_group_end ? 10px : 0px));
+            height: 2px;
+            border-top-right-radius: tab.is_group_end ? 1px : 0px;
+            border-bottom-right-radius: tab.is_group_end ? 1px : 0px;
+            background: root.island-color;
+            opacity: 0.85;
+        }
 
         // Stationary pointer capture layer so sliding visuals never jitter mouse-x.
         touch := TouchArea {
             width: 100%;
             height: 100%;
+            enabled: root.show-tab-body;
             mouse-cursor: is-dragging ? grabbing : pointer;
             pointer-event(ev) => {
                 if (ev.kind == PointerEventKind.down) {
@@ -188,49 +351,54 @@ export component BrowserTabItem inherits HorizontalLayout {
 
         // Subtle drop slot indicator on the exact edge where the dragged tab will land.
         if root.show-drop-left : Rectangle {
-            x: -2px;
+            x: 0px;
             y: 3px;
             width: 2.5px;
             height: parent.height - 6px;
             border-radius: 1.25px;
-            background: Theme.accent-primary;
+            background: root.in-group ? root.island-color : Theme.accent-primary;
         }
 
         if root.show-drop-right : Rectangle {
-            x: parent.width - 0.5px;
+            x: max(0px, parent.width - 2.5px);
             y: 3px;
             width: 2.5px;
             height: parent.height - 6px;
             border-radius: 1.25px;
-            background: Theme.accent-primary;
+            background: root.in-group ? root.island-color : Theme.accent-primary;
         }
 
         // Subtle placeholder outline left behind in the origin slot while floating ghost moves.
         if root.is-this-dragging : Rectangle {
-            width: 100%;
-            height: 100%;
-            border-radius: Theme.radius-tab;
+            x: root.expanded-in-group ? 2px : 0px;
+            y: root.expanded-in-group ? 2px : 0px;
+            width: max(0px, parent.width - (root.expanded-in-group ? 4px : 0px));
+            height: max(0px, parent.height - (root.expanded-in-group ? 4px : 0px));
+            border-radius: root.expanded-in-group ? 10px : Theme.radius-tab;
             background: root.in-group ? root.island-bg : Theme.bg-hover-subtle;
             border-width: Theme.border-thin;
-            border-color: Theme.accent-primary;
-            opacity: 0.45;
+            border-color: root.in-group ? root.island-color : Theme.accent-primary;
+            opacity: 0.55;
         }
 
-        // Animated visual tab card (slides smoothly out of the way of dragged tab).
+        // Animated visual tab card (slides smoothly out of the way of dragged tab,
+        // and keeps minimum content width during island collapse so text never squishes).
         Rectangle {
-            x: root.slide-offset-x;
-            y: 0px;
-            width: 100%;
-            height: 100%;
+            x: root.slide-offset-x + (root.expanded-in-group ? 2px : 0px);
+            y: root.expanded-in-group ? 2px : 0px;
+            width: max(parent.width - (root.expanded-in-group ? (tab.is_group_end ? 5px : 4px) : 0px), tab.pinned ? 44px : 110px);
+            height: root.expanded-in-group ? max(0px, parent.height - 5px) : parent.height;
             opacity: root.is-this-dragging ? 0.0 : 1.0;
-            border-radius: Theme.radius-tab;
+            border-radius: root.expanded-in-group ? 10px : Theme.radius-tab;
             background: tab.active
                 ? (tab.incognito ? Theme.incognito-subtle : Theme.bg-surface)
-                : ((!root.is-any-dragging && touch.has-hover) ? Theme.bg-surface-hover : (root.in-group ? root.island-bg : (tab.incognito ? Theme.incognito-subtle : transparent)));
-            border-width: (tab.active || root.in-group || tab.incognito) ? Theme.border-thin : 0px;
+                : ((!root.is-any-dragging && touch.has-hover)
+                    ? (root.in-group ? root.island-hover-bg : Theme.bg-surface-hover)
+                    : (root.expanded-in-group ? transparent : (root.in-group ? root.island-bg : (tab.incognito ? Theme.incognito-subtle : transparent))));
+            border-width: (tab.incognito || (root.in-group && (tab.active || (!root.expanded-in-group)))) ? Theme.border-thin : 0px;
             border-color: tab.incognito
                 ? Theme.incognito-accent
-                : (root.in-group ? root.island-color : (tab.active ? Theme.border-hairline : transparent));
+                : (root.in-group ? Theme.island-border(tab.group_color, tab.active) : transparent);
             drop-shadow-blur: tab.active && !root.is-this-dragging ? 5px : 0px;
             drop-shadow-offset-y: tab.active && !root.is-this-dragging ? 1px : 0px;
             drop-shadow-color: tab.active && !root.is-this-dragging ? Theme.shadow-tab : transparent;
@@ -239,15 +407,26 @@ export component BrowserTabItem inherits HorizontalLayout {
                 duration: root.is-any-dragging ? Theme.anim-tab-slide : 0ms;
                 easing: ease-out;
             }
-            animate background { duration: Theme.anim-fast; }
+            animate background, border-color { duration: Theme.anim-fast; }
 
-            if root.in-group : Rectangle {
-                x: 10px;
-                y: parent.height - 2.5px;
-                width: parent.width - 20px;
+            // Subtle trailing hairline separating consecutive inactive tabs inside an expanded island
+            if root.expanded-in-group && !tab.is_group_end && !tab.active && !touch.has-hover : Rectangle {
+                x: max(0px, parent.width + 1px);
+                y: 4px;
+                width: 1px;
+                height: max(0px, parent.height - 8px);
+                background: root.island-color.with-alpha(Theme.dark-mode ? 0.28 : 0.22);
+            }
+
+            // Bottom accent bar when a collapsed island shows its lone active tab beside the chip
+            if root.in-group && tab.group_collapsed : Rectangle {
+                x: 8px;
+                y: parent.height - 2px;
+                width: max(0px, parent.width - 16px);
                 height: 2px;
                 border-radius: 1px;
                 background: root.island-color;
+                opacity: 0.95;
             }
 
             if tab.pinned : HorizontalLayout {
@@ -305,7 +484,7 @@ export component BrowserTabItem inherits HorizontalLayout {
                             x: 9px;
                             y: 9px;
                             border-radius: 2.5px;
-                            background: Theme.accent-primary;
+                            background: root.in-group ? root.island-color : Theme.accent-primary;
                         }
                     }
                 }
@@ -350,7 +529,7 @@ export component BrowserTabItem inherits HorizontalLayout {
                             x: 9.5px;
                             y: 9.5px;
                             border-radius: 2.5px;
-                            background: Theme.accent-primary;
+                            background: root.in-group ? root.island-color : Theme.accent-primary;
                         }
                     }
                 }
@@ -407,7 +586,7 @@ export component BrowserTabItem inherits HorizontalLayout {
                         close-touch := TouchArea {
                             width: 100%;
                             height: 100%;
-                            enabled: !root.is-any-dragging;
+                            enabled: root.show-tab-body && !root.is-any-dragging;
                             mouse-cursor: pointer;
                             clicked => { root.close-tab(tab.id); }
                         }
@@ -437,6 +616,9 @@ export component FloatingTabGhost inherits Rectangle {
     in property <length> ghost-width: 154px;
     in property <length> ghost-x: 0px;
 
+    private property <bool> in-group: tab.group_id != "";
+    private property <color> ghost-accent: root.in-group ? Theme.island-accent(tab.group_color) : Theme.accent-primary;
+
     x: root.ghost-x;
     y: 0px;
     width: root.ghost-width;
@@ -444,11 +626,20 @@ export component FloatingTabGhost inherits Rectangle {
     border-radius: Theme.radius-tab;
     background: tab.incognito ? Theme.incognito-subtle : Theme.bg-surface;
     border-width: Theme.border-focus;
-    border-color: Theme.accent-primary;
-    drop-shadow-blur: 10px;
-    drop-shadow-offset-y: 3px;
+    border-color: root.ghost-accent;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 4px;
     drop-shadow-color: Theme.shadow-tab;
     opacity: 0.96;
+
+    if root.in-group : Rectangle {
+        x: 10px;
+        y: parent.height - 2px;
+        width: max(0px, parent.width - 20px);
+        height: 2px;
+        border-radius: 1px;
+        background: root.ghost-accent;
+    }
 
     if tab.pinned : HorizontalLayout {
         padding-left: 7px;
@@ -466,7 +657,7 @@ export component FloatingTabGhost inherits Rectangle {
                 viewbox-width: 24;
                 viewbox-height: 24;
                 commands: RemixIcons.pushpin-2-fill;
-                fill: Theme.accent-primary;
+                fill: root.ghost-accent;
                 stroke: transparent;
             }
         }

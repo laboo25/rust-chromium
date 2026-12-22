@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::modules::cef_bindings::{
     assign_cef_string_utf16, cef_string_to_rust, consume_cef_userfree_string,
@@ -38,6 +38,9 @@ use crate::modules::cef_bindings::{
 };
 use crate::modules::download_store::{unique_download_path, CefDownloadSnapshot};
 use crate::modules::extension_host::LiveExtensionScript;
+use crate::modules::password_store::{
+    normalize_origin, origin_matches_for_autofill, AutofillMatch, PasswordStoreModule,
+};
 use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
 
 #[derive(Debug, Clone)]
@@ -406,6 +409,30 @@ struct CefRuntimeShared {
     tracking_prevention: String,
     do_not_track: bool,
     block_third_party_cookies: bool,
+    active_main_tab_id: String,
+    main_viewport_visible: bool,
+    password_store: Option<Arc<PasswordStoreModule>>,
+    pending_login_captures: Vec<RawLoginCapture>,
+    incognito_tab_ids: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawLoginCapture {
+    pub tab_id: String,
+    pub origin: String,
+    pub username: String,
+    pub password: String,
+}
+
+static PM_BRIDGE_PREFIX: OnceLock<String> = OnceLock::new();
+
+fn pm_bridge_prefix() -> &'static str {
+    PM_BRIDGE_PREFIX
+        .get_or_init(|| {
+            let id = uuid::Uuid::new_v4().as_simple().to_string();
+            format!("__KESTREL_PM_{}__:", id)
+        })
+        .as_str()
 }
 
 static CEF_SHARED: OnceLock<Mutex<CefRuntimeShared>> = OnceLock::new();
@@ -870,6 +897,16 @@ unsafe extern "system" fn app_on_before_command_line_processing(
         for sw in [
             "disable-extensions",
             "disable-component-extensions-with-background-pages",
+            // Keep D3D11/ANGLE GPU acceleration & WebGL active while preventing Chromium's
+            // independent DirectComposition visual tree from ghosting/blending past Win32
+            // SetWindowRgn cutouts and SW_HIDE transitions on Windows 11 borderless hosts.
+            "disable-direct-composition",
+            "disable-direct-composition-video-overlays",
+            // Reduce idle background CPU/network overhead in embedded browser sessions.
+            "disable-background-networking",
+            "disable-component-update",
+            "disable-default-apps",
+            "disable-sync",
         ] {
             let key_s = OwnedCefString::from_str(sw);
             f(command_line, &key_s.raw);
@@ -1103,9 +1140,23 @@ unsafe extern "system" fn lsh_on_after_created(
         add_ref(&mut (*browser).base);
     }
 
+    let is_ext_bg = tab_id == "__ext_bg__";
+    let is_superseded_tab = !is_popup_window
+        && !is_ext_bg
+        && tab_id != "__ext_popup__"
+        && tab_id != "__split_pane__"
+        && shared_state()
+            .lock()
+            .map(|s| {
+                !s.active_main_tab_id.is_empty()
+                    && (!s.main_viewport_visible || s.active_main_tab_id != tab_id)
+            })
+            .unwrap_or(false);
+    let effective_initially_visible = initially_visible && !is_superseded_tab && !is_ext_bg;
+
     let should_unfocus_new_browser = !is_popup_window
         && tab_id != "__ext_popup__"
-        && (!initially_visible
+        && (!effective_initially_visible
             || shared_state()
                 .lock()
                 .map(|s| {
@@ -1119,15 +1170,27 @@ unsafe extern "system" fn lsh_on_after_created(
     let child_hwnd = if let Some(get_host) = (*browser).get_host {
         let host = get_host(browser);
         if !host.is_null() {
+            let hwnd = (*host)
+                .get_window_handle
+                .map(|f| f(host))
+                .filter(|&h| h != 0);
+            if !effective_initially_visible && !is_popup_window && tab_id != "__ext_popup__" {
+                #[cfg(target_os = "windows")]
+                if let Some(h_val) = hwnd {
+                    if is_valid_win32_window(h_val) {
+                        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+                        ShowWindow(h_val as windows_sys::Win32::Foundation::HWND, SW_HIDE);
+                    }
+                }
+                if let Some(was_hidden) = (*host).was_hidden {
+                    was_hidden(host, 1);
+                }
+            }
             if should_unfocus_new_browser {
                 if let Some(set_focus) = (*host).set_focus {
                     set_focus(host, 0);
                 }
             }
-            let hwnd = (*host)
-                .get_window_handle
-                .map(|f| f(host))
-                .filter(|&h| h != 0);
             if let Some(rel) = (*host).base.release {
                 rel(&mut (*host).base);
             }
@@ -2072,26 +2135,70 @@ unsafe extern "system" fn ft_execute(self_: *mut CefTask) {
     }
 }
 
+fn cutout_generations() -> &'static Mutex<HashMap<isize, u64>> {
+    static MAP: OnceLock<Mutex<HashMap<isize, u64>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_cutout_generation(child_hwnd: isize) -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let gen = SEQ.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut map) = cutout_generations().lock() {
+        map.insert(child_hwnd, gen);
+    }
+    gen
+}
+
+fn is_latest_cutout_generation(child_hwnd: isize, gen: u64) -> bool {
+    cutout_generations()
+        .lock()
+        .map(|map| map.get(&child_hwnd).copied() == Some(gen))
+        .unwrap_or(false)
+}
+
+fn clear_cutout_generation(child_hwnd: isize) {
+    if let Ok(mut map) = cutout_generations().lock() {
+        map.remove(&child_hwnd);
+    }
+}
+
 #[repr(C)]
 struct KestrelHwndCutoutTask {
     raw: CefTask,
     ref_count: AtomicUsize,
+    tab_id: String,
     child_hwnd: isize,
+    visible: bool,
     child_x: i32,
     child_y: i32,
     child_w: i32,
     child_h: i32,
     cutouts: [Option<(i32, i32, i32, i32)>; 3],
+    generation: u64,
+    update_region: bool,
+    bring_to_top: bool,
+    visibility_action: i8,
+    notify_moved: bool,
+    force_surface_reset: bool,
 }
 
 impl KestrelHwndCutoutTask {
+    #[allow(clippy::too_many_arguments)]
     fn new_raw(
+        tab_id: String,
         child_hwnd: isize,
+        visible: bool,
         child_x: i32,
         child_y: i32,
         child_w: i32,
         child_h: i32,
         cutouts: [Option<(i32, i32, i32, i32)>; 3],
+        generation: u64,
+        update_region: bool,
+        bring_to_top: bool,
+        visibility_action: i8,
+        notify_moved: bool,
+        force_surface_reset: bool,
     ) -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefTask {
@@ -2105,12 +2212,20 @@ impl KestrelHwndCutoutTask {
                 execute: Some(hct_execute),
             },
             ref_count: AtomicUsize::new(1),
+            tab_id,
             child_hwnd,
+            visible,
             child_x,
             child_y,
             child_w,
             child_h,
             cutouts,
+            generation,
+            update_region,
+            bring_to_top,
+            visibility_action,
+            notify_moved,
+            force_surface_reset,
         }))
     }
 }
@@ -2174,14 +2289,155 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
     if !is_valid_win32_window(this.child_hwnd) {
         return;
     }
-    apply_hwnd_cutouts(
-        this.child_hwnd,
-        this.child_x,
-        this.child_y,
-        this.child_w,
-        this.child_h,
-        &this.cutouts,
-    );
+    // Discard stale out-of-order cutout/visibility/bounds tasks so an older popup hole
+    // or hidden tab transition can never blend over a newly activated tab.
+    if !is_latest_cutout_generation(this.child_hwnd, this.generation) {
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    let h = this.child_hwnd as windows_sys::Win32::Foundation::HWND;
+
+    if !this.visible {
+        // Hide strictly in sequence on TID_UI: clear stale region first, hide HWND, then notify CEF.
+        if this.update_region {
+            apply_hwnd_cutouts(
+                this.child_hwnd,
+                this.child_x,
+                this.child_y,
+                this.child_w,
+                this.child_h,
+                &[],
+                false,
+            );
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+            ShowWindow(h, SW_HIDE);
+        }
+    } else {
+        // Apply/clear window region BEFORE positioning & showing so no stale clip hole flashes.
+        if this.update_region {
+            apply_hwnd_cutouts(
+                this.child_hwnd,
+                this.child_x,
+                this.child_y,
+                this.child_w,
+                this.child_h,
+                &this.cutouts,
+                this.visibility_action > 0 || this.force_surface_reset,
+            );
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER,
+                SWP_SHOWWINDOW, SW_SHOWNA,
+            };
+            let insert_after = if this.bring_to_top {
+                HWND_TOP
+            } else {
+                std::ptr::null_mut()
+            };
+            let mut flags = SWP_NOACTIVATE | SWP_NOCOPYBITS;
+            if !this.bring_to_top {
+                flags |= SWP_NOZORDER;
+            }
+            if this.visibility_action > 0 {
+                flags |= SWP_SHOWWINDOW;
+            }
+            SetWindowPos(
+                h,
+                insert_after,
+                this.child_x,
+                this.child_y,
+                this.child_w.max(200),
+                this.child_h.max(160),
+                flags,
+            );
+            if this.visibility_action > 0 {
+                ShowWindow(h, SW_SHOWNA);
+            }
+        }
+    }
+
+    if this.visibility_action != 0 || this.notify_moved || this.force_surface_reset {
+        let browser_ptr = shared_state().lock().ok().and_then(|s| {
+            let entry = s.tabs.get(&this.tab_id)?;
+            let b = entry.browser_ptr as *mut CefBrowser;
+            if !b.is_null() {
+                if let Some(add_ref) = (*b).base.add_ref {
+                    add_ref(&mut (*b).base);
+                }
+                Some(entry.browser_ptr)
+            } else {
+                None
+            }
+        });
+        if let Some(bptr) = browser_ptr {
+            let browser = bptr as *mut CefBrowser;
+            if let Some(get_host) = (*browser).get_host {
+                let host = get_host(browser);
+                if !host.is_null() {
+                    if this.notify_moved {
+                        if let Some(f) = (*host).notify_move_or_resize_started {
+                            f(host);
+                        }
+                    }
+                    if !this.visible || this.visibility_action < 0 {
+                        if let Some(f) = (*host).was_hidden {
+                            f(host, 1);
+                        }
+                    } else if this.force_surface_reset {
+                        // Force Chromium's DelegatedFrameHost to tear down & re-acquire a fresh
+                        // swapchain frame after Alt+Tab / occlusion recovery on Windows 11.
+                        if let Some(f) = (*host).was_hidden {
+                            f(host, 1);
+                            f(host, 0);
+                        }
+                        if let Some(f) = (*host).was_resized {
+                            f(host);
+                        }
+                        if let Some(f) = (*host).invalidate {
+                            f(host, 0); // PET_VIEW
+                        }
+                    } else if this.visibility_action > 0 {
+                        if let Some(f) = (*host).was_hidden {
+                            f(host, 0);
+                        }
+                        if let Some(f) = (*host).was_resized {
+                            f(host);
+                        }
+                        if let Some(f) = (*host).invalidate {
+                            f(host, 0); // PET_VIEW
+                        }
+                    }
+                    if let Some(rel) = (*host).base.release {
+                        rel(&mut (*host).base);
+                    }
+                }
+            }
+            if let Some(rel) = (*browser).base.release {
+                rel(&mut (*browser).base);
+            }
+        }
+        #[cfg(target_os = "windows")]
+        if this.visible
+            && (this.visibility_action > 0 || this.force_surface_reset)
+            && is_valid_win32_window(this.child_hwnd)
+        {
+            use windows_sys::Win32::Graphics::Gdi::{
+                RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
+            };
+            RedrawWindow(
+                h,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
+        }
+    }
 }
 
 unsafe extern "system" fn lh_on_load_start(
@@ -2275,7 +2531,9 @@ unsafe extern "system" fn lh_on_load_start(
         dismiss_and_release_permission_callback(kind, cb_ptr);
     }
 
-    if tab_id == "__ext_popup__" || frame_url.starts_with("file:///") {
+    if (tab_id == "__ext_popup__" && !frame_url.starts_with("http://127.0.0.1:"))
+        || frame_url.starts_with("file:///")
+    {
         let shim = build_chrome_api_shim(&active_url, &active_title);
         let code_s = OwnedCefString::from_str(&shim);
         let src_s = OwnedCefString::from_str("kestrel://extension-shim");
@@ -2352,7 +2610,9 @@ unsafe extern "system" fn lh_on_load_end(
         return;
     };
 
-    if tab_id == "__ext_popup__" || frame_url.starts_with("file:///") {
+    if (tab_id == "__ext_popup__" && !frame_url.starts_with("http://127.0.0.1:"))
+        || frame_url.starts_with("file:///")
+    {
         let shim = build_chrome_api_shim(&active_url, &active_title);
         let code_s = OwnedCefString::from_str(&shim);
         let src_s = OwnedCefString::from_str("kestrel://extension-shim");
@@ -2375,21 +2635,53 @@ unsafe extern "system" fn lh_on_load_end(
         .iter()
         .filter(|r| r.site_access != "On click" && rule_matches_url(r, &frame_url))
         .collect();
-    if matching.is_empty() {
-        return;
+    if !matching.is_empty() {
+        let shim = build_chrome_api_shim(&frame_url, "");
+        let shim_s = OwnedCefString::from_str(&shim);
+        let shim_src = OwnedCefString::from_str("kestrel://extension-shim");
+        exec_js(frame, &shim_s.raw, &shim_src.raw, 0);
+
+        for rule in matching {
+            let payload = build_extension_inject_js(rule);
+            let code_s = OwnedCefString::from_str(&payload);
+            let src_url = format!("kestrel://extension/{}", rule.ext_id);
+            let src_s = OwnedCefString::from_str(&src_url);
+            exec_js(frame, &code_s.raw, &src_s.raw, 0);
+        }
     }
 
-    let shim = build_chrome_api_shim(&frame_url, "");
-    let shim_s = OwnedCefString::from_str(&shim);
-    let shim_src = OwnedCefString::from_str("kestrel://extension-shim");
-    exec_js(frame, &shim_s.raw, &shim_src.raw, 0);
-
-    for rule in matching {
-        let payload = build_extension_inject_js(rule);
-        let code_s = OwnedCefString::from_str(&payload);
-        let src_url = format!("kestrel://extension/{}", rule.ext_id);
-        let src_s = OwnedCefString::from_str(&src_url);
-        exec_js(frame, &code_s.raw, &src_s.raw, 0);
+    // Built-in Password Manager Autofill & Save-Login Capture (main frame only, never on WebUI/extension hosts)
+    if tab_id != "__ext_popup__"
+        && tab_id != "__ext_bg__"
+        && !crate::modules::webui_server::is_extension_http_url(&frame_url)
+        && !crate::modules::webui_server::is_webui_http_url(&frame_url)
+    {
+        let (pm_opt, is_incog) = shared_state()
+            .lock()
+            .map(|s| (s.password_store.clone(), s.incognito_tab_ids.contains(&tab_id)))
+            .unwrap_or((None, false));
+        if let Some(pm) = pm_opt {
+            let settings = pm.settings();
+            let never_save = pm.is_origin_never_saved(&frame_url);
+            let matches = if settings.autofill_enabled {
+                pm.matches_for_autofill(&frame_url)
+            } else {
+                Vec::new()
+            };
+            let should_capture = !is_incog && settings.offer_save_enabled && !never_save;
+            if !matches.is_empty() || should_capture {
+                let js = build_autofill_script(
+                    &matches,
+                    pm_bridge_prefix(),
+                    false,
+                    settings.autofill_enabled,
+                    should_capture,
+                );
+                let code_s = OwnedCefString::from_str(&js);
+                let src_s = OwnedCefString::from_str("kestrel://password-autofill");
+                exec_js(frame, &code_s.raw, &src_s.raw, 0);
+            }
+        }
     }
 }
 
@@ -2509,7 +2801,9 @@ fn build_chrome_api_shim(active_url: &str, active_title: &str) -> String {
     let title_json = serde_json::to_string(active_title).unwrap_or_else(|_| "\"\"".to_string());
     format!(
         r#"(function(){{
+  if (window.__kestrelPolyfillLoaded) return;
   var c = window.chrome = window.chrome || {{}};
+  window.browser = window.browser || c;
   if (!c.runtime) {{
     c.runtime = {{
       id: 'kestrel-ext',
@@ -2572,7 +2866,9 @@ fn build_chrome_api_shim(active_url: &str, active_title: &str) -> String {
     c.storage = {{
       local: makeArea('kestrel_ext_local_'),
       sync: makeArea('kestrel_ext_sync_'),
-      onChanged: {{ addListener: function(){{}}, removeListener: function(){{}} }}
+      session: makeArea('kestrel_ext_session_'),
+      managed: makeArea('kestrel_ext_managed_'),
+      onChanged: {{ addListener: function(){{}}, removeListener: function(){{}}, hasListener: function(){{ return false; }}, hasListeners: function(){{ return false; }} }}
     }};
   }}
   if (!c.tabs) {{
@@ -2892,7 +3188,7 @@ impl KestrelDisplayHandler {
                 on_fullscreen_mode_change: Some(dh_on_fullscreen_mode_change),
                 on_tooltip: Some(dh_on_tooltip),
                 on_status_message: Some(dh_on_status_message),
-                on_console_message: std::ptr::null(),
+                on_console_message: Some(dh_on_console_message),
                 on_auto_resize: std::ptr::null(),
                 on_loading_progress_change: Some(dh_on_loading_progress_change),
                 on_cursor_change: std::ptr::null(),
@@ -3213,6 +3509,352 @@ unsafe extern "system" fn dh_on_status_message(
             shared.status_messages.insert(tab_id, msg);
         }
     }
+}
+
+unsafe extern "system" fn dh_on_console_message(
+    _self: *mut CefDisplayHandler,
+    browser: *mut CefBrowser,
+    _level: c_int,
+    message: *const CefStringUtf16,
+    _source: *const CefStringUtf16,
+    _line: c_int,
+) -> c_int {
+    if browser.is_null() || message.is_null() {
+        return 0;
+    }
+    let msg = cef_string_to_rust(message);
+    let prefix = pm_bridge_prefix();
+    let Some(json_str) = msg.strip_prefix(prefix) else {
+        return 0;
+    };
+    // Always suppress internal bridge messages from DevTools console
+    if json_str.len() > 8192 {
+        return 1;
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) else {
+        return 1;
+    };
+    if val.get("type").and_then(|v| v.as_str()) != Some("submit") {
+        return 1;
+    }
+    let username = val
+        .get("username")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let password = val
+        .get("password")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if password.is_empty() || password.len() > 512 || username.len() > 256 {
+        return 1;
+    }
+
+    // Trust the live main-frame URL from CEF rather than any JS-reported origin string
+    let frame_url = if let Some(get_main) = (*browser).get_main_frame {
+        let frame = get_main(browser);
+        if frame.is_null() {
+            String::new()
+        } else {
+            let u = (*frame)
+                .get_url
+                .map(|f| consume_cef_userfree_string(f(frame)))
+                .unwrap_or_default();
+            if let Some(rel) = (*frame).base.release {
+                rel(&mut (*frame).base);
+            }
+            u
+        }
+    } else {
+        String::new()
+    };
+    let Some(origin) = normalize_origin(&frame_url) else {
+        return 1;
+    };
+
+    let bptr = browser as usize;
+    let bid = cef_browser_id(browser);
+    if let Ok(mut shared) = shared_state().lock() {
+        if is_popup_browser(&shared, bid, bptr) {
+            return 1;
+        }
+        let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) else {
+            return 1;
+        };
+        if tab_id == "__ext_popup__"
+            || tab_id == "__ext_bg__"
+            || shared.incognito_tab_ids.contains(&tab_id)
+        {
+            return 1;
+        }
+        if shared.pending_login_captures.len() < 16 {
+            shared.pending_login_captures.push(RawLoginCapture {
+                tab_id,
+                origin,
+                username,
+                password,
+            });
+        }
+    }
+    1
+}
+
+fn build_autofill_script(
+    creds: &[AutofillMatch],
+    prefix: &str,
+    force_fill: bool,
+    auto_fill_enabled: bool,
+    offer_save_enabled: bool,
+) -> String {
+    let creds_json = serde_json::to_string(creds).unwrap_or_else(|_| "[]".to_string());
+    let prefix_json = serde_json::to_string(prefix).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(function(){{
+  var CREDS = {creds_json};
+  var PREFIX = {prefix_json};
+  var FORCE = {force};
+  var AUTOFILL = {autofill};
+  var CAPTURE = {capture};
+
+  function isVisible(el) {{
+    if (!el || el.disabled || el.readOnly) return false;
+    var t = (el.type || '').toLowerCase();
+    if (t === 'hidden' || t === 'submit' || t === 'button' || t === 'checkbox' || t === 'radio' || t === 'file') return false;
+    if (el.getAttribute('aria-hidden') === 'true') return false;
+    var st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+    if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0)) return false;
+    var r = el.getBoundingClientRect ? el.getBoundingClientRect() : {{ width: 1, height: 1 }};
+    return r.width > 4 && r.height > 4;
+  }}
+
+  function setNativeValue(el, val) {{
+    if (!el) return false;
+    try {{
+      var proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+      if (proto && proto.set) {{
+        proto.set.call(el, val);
+      }} else {{
+        el.value = val;
+      }}
+      el.dispatchEvent(new Event('input', {{ bubbles: true, cancelable: true }}));
+      el.dispatchEvent(new Event('change', {{ bubbles: true, cancelable: true }}));
+      el.dispatchEvent(new Event('blur', {{ bubbles: true, cancelable: true }}));
+      el.setAttribute('data-kestrel-filled', '1');
+      return true;
+    }} catch (_e) {{
+      return false;
+    }}
+  }}
+
+  function attrHint(el) {{
+    return [
+      el.getAttribute('autocomplete') || '',
+      el.name || '',
+      el.id || '',
+      el.placeholder || '',
+      el.getAttribute('aria-label') || ''
+    ].join(' ').toLowerCase();
+  }}
+
+  function isCreditCardOrNoise(el) {{
+    var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    if (ac.indexOf('cc-') === 0) return true;
+    if ((el.type || '').toLowerCase() === 'search') return true;
+    var h = attrHint(el);
+    if (/\b(search|query|coupon|promo|captcha)\b/.test(h)) return true;
+    return false;
+  }}
+
+  function findPasswordInputs(root) {{
+    var all = (root || document).querySelectorAll('input[type="password"], input[autocomplete="current-password"]');
+    var out = [];
+    for (var i = 0; i < all.length; i++) {{
+      if (isVisible(all[i]) && !isCreditCardOrNoise(all[i])) out.push(all[i]);
+    }}
+    return out;
+  }}
+
+  function scoreUsernameCandidate(el) {{
+    if (!isVisible(el) || isCreditCardOrNoise(el)) return -999;
+    var t = (el.type || 'text').toLowerCase();
+    if (t === 'password') return -999;
+    if (t !== 'text' && t !== 'email' && t !== 'tel' && t !== 'number' && t !== '') return -999;
+    var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    var h = attrHint(el);
+    if (ac.indexOf('one-time-code') !== -1) return -999;
+    var score = 0;
+    if (ac === 'username' || ac.indexOf('username') !== -1) score += 120;
+    if (ac === 'email' || ac.indexOf('email') !== -1) score += 100;
+    if (t === 'email') score += 70;
+    if (/\b(email|e-mail|user|username|login|signin|account|identifier|phone|mobile)\b/.test(h)) score += 50;
+    if (/\b(totp|otp|2fa|mfa|code|pin)\b/.test(h)) score -= 80;
+    if (/\b(first|last|fname|lname|city|zip|postal|address)\b/.test(h)) score -= 70;
+    return score;
+  }}
+
+  function findUsernameForPassword(pwEl) {{
+    var scope = (pwEl && pwEl.form) || document;
+    var inputs = scope.querySelectorAll('input');
+    var best = null;
+    var bestScore = -1;
+    var pwPos = -1;
+    for (var i = 0; i < inputs.length; i++) {{
+      if (inputs[i] === pwEl) {{ pwPos = i; break; }}
+    }}
+    for (var j = 0; j < inputs.length; j++) {{
+      if (pwPos !== -1 && j > pwPos) continue;
+      var sc = scoreUsernameCandidate(inputs[j]);
+      if (sc > bestScore) {{
+        bestScore = sc;
+        best = inputs[j];
+      }}
+    }}
+    if (!best && scope !== document) {{
+      return findUsernameForPassword(null);
+    }}
+    return bestScore >= 0 ? best : null;
+  }}
+
+  function findStandaloneUsername() {{
+    var inputs = document.querySelectorAll('input');
+    var best = null;
+    var bestScore = 30;
+    for (var i = 0; i < inputs.length; i++) {{
+      var sc = scoreUsernameCandidate(inputs[i]);
+      if (sc > bestScore) {{ bestScore = sc; best = inputs[i]; }}
+    }}
+    return best;
+  }}
+
+  function findTotpInput() {{
+    var inputs = document.querySelectorAll('input');
+    for (var i = 0; i < inputs.length; i++) {{
+      var el = inputs[i];
+      if (!isVisible(el)) continue;
+      var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+      var h = attrHint(el);
+      if (ac.indexOf('one-time-code') !== -1 || /\b(totp|otp|2fa|mfa|auth.*code|verification.*code)\b/.test(h)) {{
+        return el;
+      }}
+    }}
+    return null;
+  }}
+
+  function tryFill(forceNow) {{
+    if (!CREDS || CREDS.length === 0) return false;
+    if (!AUTOFILL && !forceNow) return false;
+    var cred = CREDS[0];
+    var pws = findPasswordInputs(document);
+    var filledAny = false;
+    if (pws.length > 0) {{
+      var pw = pws[0];
+      var ac = (pw.getAttribute('autocomplete') || '').toLowerCase();
+      if (!forceNow && ac === 'new-password') return false;
+      var u = findUsernameForPassword(pw);
+      if (u && cred.username && (forceNow || (!u.value && !u.getAttribute('data-kestrel-filled')))) {{
+        filledAny = setNativeValue(u, cred.username) || filledAny;
+      }}
+      if (cred.password && (forceNow || (!pw.value && !pw.getAttribute('data-kestrel-filled')))) {{
+        filledAny = setNativeValue(pw, cred.password) || filledAny;
+      }}
+    }} else if (forceNow) {{
+      var standalone = findStandaloneUsername();
+      if (standalone && cred.username) {{
+        filledAny = setNativeValue(standalone, cred.username) || filledAny;
+      }}
+    }}
+    if (cred.totp) {{
+      var otp = findTotpInput();
+      if (otp && (forceNow || !otp.value)) {{
+        filledAny = setNativeValue(otp, cred.totp) || filledAny;
+      }}
+    }}
+    return filledAny;
+  }}
+
+  if (FORCE) {{
+    tryFill(true);
+  }} else if (AUTOFILL && CREDS.length > 0) {{
+    tryFill(false);
+    setTimeout(function(){{ tryFill(false); }}, 350);
+    setTimeout(function(){{ tryFill(false); }}, 1100);
+    if (!window.__kestrelPmObserver && window.MutationObserver && document.documentElement) {{
+      var obsTimer = null;
+      var mo = new MutationObserver(function(){{
+        if (obsTimer) return;
+        obsTimer = setTimeout(function(){{
+          obsTimer = null;
+          tryFill(false);
+        }}, 180);
+      }});
+      mo.observe(document.documentElement, {{ childList: true, subtree: true }});
+      window.__kestrelPmObserver = mo;
+      setTimeout(function(){{ try {{ mo.disconnect(); }} catch(_e){{}} window.__kestrelPmObserver = null; }}, 15000);
+    }}
+  }}
+
+  if (CAPTURE && !window.__kestrelPmCaptureReady) {{
+    window.__kestrelPmCaptureReady = true;
+    var lastUser = '';
+    var lastSentKey = '';
+    var lastSentAt = 0;
+
+    function rememberUser(el) {{
+      if (!el || el.tagName !== 'INPUT') return;
+      if (scoreUsernameCandidate(el) >= 20 && el.value && el.value.trim().length > 0 && el.value.trim().length <= 200) {{
+        lastUser = el.value.trim();
+      }}
+    }}
+
+    document.addEventListener('input', function(e){{ rememberUser(e.target); }}, true);
+    document.addEventListener('change', function(e){{ rememberUser(e.target); }}, true);
+
+    function emitCapture(pwEl) {{
+      if (!pwEl || !pwEl.value) return;
+      var pw = pwEl.value;
+      var uEl = findUsernameForPassword(pwEl);
+      var user = (uEl && uEl.value ? uEl.value.trim() : '') || lastUser;
+      var key = user + '\n' + pw;
+      var now = Date.now();
+      if (key === lastSentKey && now - lastSentAt < 2500) return;
+      lastSentKey = key;
+      lastSentAt = now;
+      try {{
+        console.debug(PREFIX + JSON.stringify({{ type: 'submit', username: user, password: pw }}));
+      }} catch (_e) {{}}
+    }}
+
+    document.addEventListener('submit', function(e){{
+      var form = e.target;
+      var pws = findPasswordInputs(form && form.querySelectorAll ? form : document);
+      if (pws.length > 0) emitCapture(pws[0]);
+    }}, true);
+
+    document.addEventListener('keydown', function(e){{
+      if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && (e.target.type || '').toLowerCase() === 'password') {{
+        emitCapture(e.target);
+      }}
+    }}, true);
+
+    document.addEventListener('click', function(e){{
+      var btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"], [role="button"]') : null;
+      if (!btn) return;
+      var txt = (btn.innerText || btn.value || btn.getAttribute('aria-label') || '').toLowerCase();
+      if ((btn.type || '').toLowerCase() === 'submit' || /(sign\s*in|log\s*in|login|submit|continue|next|verify)/.test(txt)) {{
+        var pws = findPasswordInputs(btn.form || document);
+        if (pws.length > 0 && pws[0].value) emitCapture(pws[0]);
+      }}
+    }}, true);
+  }}
+}})();"#,
+        creds_json = creds_json,
+        prefix_json = prefix_json,
+        force = if force_fill { "true" } else { "false" },
+        autofill = if auto_fill_enabled { "true" } else { "false" },
+        capture = if offer_save_enabled { "true" } else { "false" }
+    )
 }
 
 unsafe extern "system" fn dh_on_loading_progress_change(
@@ -4090,6 +4732,7 @@ unsafe extern "system" fn kh_on_pre_key_event(
             0x41 => Some("tab-manager"),
             0x54 => Some("reopen-closed"),
             0x4F => Some("bookmarks"),
+            0x4C => Some("autofill-login"),
             0x45 => Some("extensions"),
             0x4E => Some("incognito-window"),
             0x50 => Some("incognito-tab"),
@@ -6633,14 +7276,25 @@ fn ensure_parent_clip_children(parent_hwnd: isize) {
         return;
     }
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetWindowLongW, GWL_STYLE, WS_CLIPCHILDREN,
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
     };
     unsafe {
         let h = parent_hwnd as windows_sys::Win32::Foundation::HWND;
         let style = GetWindowLongW(h, GWL_STYLE);
-        let clip_flag = WS_CLIPCHILDREN as i32;
-        if (style & clip_flag) == 0 {
-            SetWindowLongW(h, GWL_STYLE, style | clip_flag);
+        let clip_flags = (WS_CLIPCHILDREN | WS_CLIPSIBLINGS) as i32;
+        if (style & clip_flags) != clip_flags {
+            SetWindowLongW(h, GWL_STYLE, style | clip_flags);
+            // Commit frame/clipping style change immediately for Windows 11 DWM.
+            SetWindowPos(
+                h,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
 }
@@ -6759,9 +7413,11 @@ fn apply_hwnd_cutouts(
     child_w: i32,
     child_h: i32,
     cutouts: &[Option<(i32, i32, i32, i32)>],
+    force_repaint: bool,
 ) {
     use windows_sys::Win32::Graphics::Gdi::{
-        CombineRgn, CreateRectRgn, DeleteObject, InvalidateRect, SetWindowRgn, HGDIOBJ, RGN_DIFF,
+        CombineRgn, CreateRectRgn, DeleteObject, RedrawWindow, SetWindowRgn, HGDIOBJ,
+        RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RGN_DIFF,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     if !is_valid_win32_window(child_hwnd) {
@@ -6822,16 +7478,27 @@ fn apply_hwnd_cutouts(
             }
         }
         if any_cutout {
-            if SetWindowRgn(h, cur_rgn, 0) == 0 {
+            // Always pass bRedraw=1 so Windows 11 DWM rebuilds the child clip surface cleanly.
+            if SetWindowRgn(h, cur_rgn, 1) == 0 {
                 DeleteObject(cur_rgn as HGDIOBJ);
                 trace_log("apply_hwnd_cutouts SetWindowRgn failed");
             } else {
-                InvalidateRect(h, std::ptr::null(), 0);
+                RedrawWindow(
+                    h,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    RDW_INVALIDATE | RDW_ALLCHILDREN | if force_repaint { RDW_ERASE | RDW_UPDATENOW } else { 0 },
+                );
             }
         } else {
             DeleteObject(cur_rgn as HGDIOBJ);
-            SetWindowRgn(h, std::ptr::null_mut(), 0);
-            InvalidateRect(h, std::ptr::null(), 0);
+            SetWindowRgn(h, std::ptr::null_mut(), 1);
+            RedrawWindow(
+                h,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
         }
     }
 }
@@ -6844,25 +7511,48 @@ fn apply_hwnd_cutouts(
     _child_w: i32,
     _child_h: i32,
     _cutouts: &[Option<(i32, i32, i32, i32)>],
+    _force_repaint: bool,
 ) {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
 fn post_hwnd_cutouts_async(
+    tab_id: &str,
     child_hwnd: isize,
+    visible: bool,
     child_x: i32,
     child_y: i32,
     child_w: i32,
     child_h: i32,
     cutouts: &[Option<(i32, i32, i32, i32)>],
+    update_region: bool,
+    bring_to_top: bool,
+    visibility_action: i8,
+    notify_moved: bool,
+    force_surface_reset: bool,
 ) {
     let mut fixed = [None; 3];
     for (idx, item) in cutouts.iter().take(3).enumerate() {
         fixed[idx] = *item;
     }
+    let gen = next_cutout_generation(child_hwnd);
     unsafe {
         let task = KestrelHwndCutoutTask::new_raw(
-            child_hwnd, child_x, child_y, child_w, child_h, fixed,
+            tab_id.to_string(),
+            child_hwnd,
+            visible,
+            child_x,
+            child_y,
+            child_w,
+            child_h,
+            fixed,
+            gen,
+            update_region,
+            bring_to_top,
+            visibility_action,
+            notify_moved,
+            force_surface_reset,
         );
         let raw_task = &mut (*task).raw as *mut CefTask;
         // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
@@ -6871,7 +7561,25 @@ fn post_hwnd_cutouts_async(
 }
 
 #[cfg(target_os = "windows")]
+fn hide_child_hwnd_immediately_for_close(child_hwnd: isize) {
+    if !is_valid_win32_window(child_hwnd) {
+        return;
+    }
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::ShowWindowAsync(
+            child_hwnd as windows_sys::Win32::Foundation::HWND,
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hide_child_hwnd_immediately_for_close(_child_hwnd: isize) {}
+
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
 fn position_child_hwnd(
+    tab_id: &str,
     child_hwnd: isize,
     visible: bool,
     x: i32,
@@ -6881,42 +7589,39 @@ fn position_child_hwnd(
     cutouts: &[Option<(i32, i32, i32, i32)>],
     update_cutout: bool,
     bring_to_top: bool,
+    visibility_action: i8,
+    notify_moved: bool,
+    force_surface_reset: bool,
 ) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, ShowWindowAsync, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-        SW_SHOWNA,
-    };
     if !is_valid_win32_window(child_hwnd) {
         return;
     }
     let w = width.max(200);
     let h_px = height.max(160);
-    unsafe {
-        let h = child_hwnd as windows_sys::Win32::Foundation::HWND;
-        if visible {
-            let flags = if bring_to_top {
-                SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
-            } else {
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
-            };
-            SetWindowPos(h, std::ptr::null_mut(), x, y, w, h_px, flags);
-            if update_cutout {
-                // Marshal SetWindowRgn onto CEF TID_UI so the Slint main thread never
-                // deadlocks waiting on a synchronous cross-thread region update.
-                post_hwnd_cutouts_async(child_hwnd, x, y, w, h_px, cutouts);
-            }
-            ShowWindowAsync(h, SW_SHOWNA);
-        } else {
-            if update_cutout {
-                post_hwnd_cutouts_async(child_hwnd, x, y, w, h_px, &[]);
-            }
-            ShowWindowAsync(h, SW_HIDE);
-        }
-    }
+    // Marshal ALL child HWND operations (SetWindowRgn, SetWindowPos, ShowWindow, RedrawWindow,
+    // and CEF visibility/repaint calls) sequentially onto TID_UI so the Slint main thread never
+    // races cross-thread or leaves blended DWM surfaces across tab switches on Windows 11.
+    post_hwnd_cutouts_async(
+        tab_id,
+        child_hwnd,
+        visible,
+        x,
+        y,
+        w,
+        h_px,
+        if visible { cutouts } else { &[] },
+        update_cutout,
+        bring_to_top,
+        visibility_action,
+        notify_moved,
+        force_surface_reset,
+    );
 }
 
 #[cfg(not(target_os = "windows"))]
+#[allow(clippy::too_many_arguments)]
 fn position_child_hwnd(
+    _tab_id: &str,
     _child_hwnd: isize,
     _visible: bool,
     _x: i32,
@@ -6926,8 +7631,28 @@ fn position_child_hwnd(
     _cutouts: &[Option<(i32, i32, i32, i32)>],
     _update_cutout: bool,
     _bring_to_top: bool,
+    _visibility_action: i8,
+    _notify_moved: bool,
+    _force_surface_reset: bool,
 ) {
 }
+
+#[cfg(target_os = "windows")]
+fn invalidate_parent_hwnd(parent_hwnd: isize) {
+    if !is_valid_win32_window(parent_hwnd) {
+        return;
+    }
+    unsafe {
+        windows_sys::Win32::Graphics::Gdi::InvalidateRect(
+            parent_hwnd as windows_sys::Win32::Foundation::HWND,
+            std::ptr::null(),
+            0,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn invalidate_parent_hwnd(_parent_hwnd: isize) {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct HwndLayoutState {
@@ -7121,6 +7846,81 @@ impl BrowserEngineModule {
             .lock()
             .map(|mut s| s.pending_crx_installs.drain(..).collect())
             .unwrap_or_default()
+    }
+
+    pub fn set_password_store(&self, store: Arc<PasswordStoreModule>) {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.password_store = Some(store);
+        }
+    }
+
+    pub fn drain_password_captures(&self) -> Vec<RawLoginCapture> {
+        shared_state()
+            .lock()
+            .map(|mut s| s.pending_login_captures.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn autofill_tab_credentials(
+        &self,
+        tab_id: &str,
+        expected_url: &str,
+        creds: &[AutofillMatch],
+    ) -> bool {
+        if creds.is_empty() {
+            return false;
+        }
+        let retained_opt = shared_state().lock().ok().and_then(|s| {
+            s.tabs.get(tab_id).and_then(|e| {
+                let b = e.browser_ptr as *mut CefBrowser;
+                if b.is_null() {
+                    None
+                } else {
+                    unsafe {
+                        if let Some(add_ref) = (*b).base.add_ref {
+                            add_ref(&mut (*b).base);
+                        }
+                    }
+                    Some(RetainedCefBrowser(b))
+                }
+            })
+        });
+        let Some(retained) = retained_opt else {
+            return false;
+        };
+        let browser = retained.as_ptr();
+        unsafe {
+            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+            if !valid {
+                return false;
+            }
+            let Some(get_frame) = (*browser).get_main_frame else {
+                return false;
+            };
+            let frame = get_frame(browser);
+            if frame.is_null() {
+                return false;
+            }
+            let live_url = (*frame)
+                .get_url
+                .map(|f| consume_cef_userfree_string(f(frame)))
+                .unwrap_or_default();
+            let same_origin = origin_matches_for_autofill(expected_url, &live_url);
+            let mut ok = false;
+            if same_origin {
+                if let Some(exec_js) = (*frame).execute_java_script {
+                    let js = build_autofill_script(creds, pm_bridge_prefix(), true, true, false);
+                    let code_s = OwnedCefString::from_str(&js);
+                    let src_s = OwnedCefString::from_str("kestrel://password-autofill");
+                    exec_js(frame, &code_s.raw, &src_s.raw, 0);
+                    ok = true;
+                }
+            }
+            if let Some(rel) = (*frame).base.release {
+                rel(&mut (*frame).base);
+            }
+            ok
+        }
     }
 
     pub fn set_active_tab_snapshot(&self, url: &str, title: &str) {
@@ -9110,6 +9910,11 @@ impl BrowserEngineModule {
             }
         }
 
+        if incognito {
+            if let Ok(mut shared) = shared_state().lock() {
+                shared.incognito_tab_ids.insert(tab_id.to_string());
+            }
+        }
         if let Ok(mut pending) = self.pending_tabs.lock() {
             pending.insert(tab_id.to_string());
         }
@@ -9206,7 +10011,8 @@ impl BrowserEngineModule {
             if let Ok(mut rgns) = self.hwnds_with_rgn.lock() {
                 rgns.remove(&ch);
             }
-            position_child_hwnd(ch, false, 0, 0, 200, 160, &[], false, false);
+            clear_cutout_generation(ch);
+            hide_child_hwnd_immediately_for_close(ch);
         }
         let (bptr, orphaned_cert_cbs, orphaned_js_cbs, orphaned_perm_cbs) = shared_state()
             .lock()
@@ -9381,20 +10187,24 @@ impl BrowserEngineModule {
     }
 
     /// Shows & resizes active main + optional split-pane Chromium child HWNDs with popup region cutouts.
-    pub fn sync_viewports(&self, layout: &ViewportLayout) {
+    /// Returns `true` when visibility or cutout state changed and the parent UI window should repaint.
+    pub fn sync_viewports(&self, layout: &ViewportLayout) -> bool {
         if let Ok(mut guard) = self.parent_hwnd.write() {
             *guard = Some(layout.hwnd);
         }
         ensure_parent_clip_children(layout.hwnd);
 
         if !self.is_cef_ready() {
-            return;
+            return false;
         }
 
-        // Sync real child HWNDs captured in `on_after_created` without nesting locks.
+        // Sync real child HWNDs captured in `on_after_created` and publish the active tab ID
+        // so asynchronously created browsers never flash visible over a switched tab.
         let mut ready_hwnds: Vec<(String, isize)> = Vec::new();
         if let Ok(mut shared) = shared_state().lock() {
             shared.parent_hwnd = layout.hwnd;
+            shared.active_main_tab_id = layout.active_tab_id.clone();
+            shared.main_viewport_visible = layout.main_visible;
             for (tid, entry) in shared.tabs.iter() {
                 if let Some(ch) = entry.child_hwnd {
                     ready_hwnds.push((tid.clone(), ch));
@@ -9410,8 +10220,10 @@ impl BrowserEngineModule {
         }
 
         // Prune any destroyed HWNDs directly via Win32 IsWindow without allocations.
-        let mut updates: Vec<(isize, HwndLayoutState, bool, bool)> = Vec::new();
+        let mut updates: Vec<(String, isize, HwndLayoutState, bool, bool, i8)> = Vec::new();
         let mut ext_popup_hwnd: Option<(isize, HwndLayoutState)> = None;
+        let mut any_visibility_change = false;
+        let mut any_cutout_change = false;
         let combined_cutouts = [
             layout.popup_cutout,
             layout.status_cutout,
@@ -9431,7 +10243,12 @@ impl BrowserEngineModule {
             let (sx, sy, sw, sh) = layout.split_rect;
             let (epx, epy, epw, eph) = layout.ext_popup_rect;
             for (tid, child_hwnd) in map.iter() {
+                let prev = layouts.as_ref().and_then(|lmap| lmap.get(child_hwnd).copied());
                 let is_ext_popup = tid == "__ext_popup__";
+                if tid == "__ext_bg__" {
+                    // Background worker host stays strictly invisible and off-layout.
+                    continue;
+                }
                 let desired = if is_ext_popup {
                     HwndLayoutState {
                         visible: layout.ext_popup_visible,
@@ -9442,17 +10259,24 @@ impl BrowserEngineModule {
                         cutouts: [None, None, None],
                     }
                 } else if tid == "__split_pane__" {
-                    HwndLayoutState {
-                        visible: layout.split_visible,
-                        x: sx,
-                        y: sy,
-                        w: sw.max(200),
-                        h: sh.max(160),
-                        cutouts: if layout.split_visible {
-                            combined_cutouts
-                        } else {
-                            [None, None, None]
-                        },
+                    if layout.split_visible {
+                        HwndLayoutState {
+                            visible: true,
+                            x: sx,
+                            y: sy,
+                            w: sw.max(200),
+                            h: sh.max(160),
+                            cutouts: combined_cutouts,
+                        }
+                    } else {
+                        HwndLayoutState {
+                            visible: false,
+                            x: prev.map(|p| p.x).unwrap_or(sx),
+                            y: prev.map(|p| p.y).unwrap_or(sy),
+                            w: prev.map(|p| p.w).unwrap_or(sw.max(200)),
+                            h: prev.map(|p| p.h).unwrap_or(sh.max(160)),
+                            cutouts: [None, None, None],
+                        }
                     }
                 } else if tid == &layout.active_tab_id && layout.main_visible {
                     HwndLayoutState {
@@ -9464,12 +10288,14 @@ impl BrowserEngineModule {
                         cutouts: combined_cutouts,
                     }
                 } else {
+                    // Keep last bounds for hidden background tabs so window resizes never spam
+                    // SetWindowPos across every inactive tab HWND.
                     HwndLayoutState {
                         visible: false,
-                        x: mx,
-                        y: my,
-                        w: mw.max(200),
-                        h: mh.max(160),
+                        x: prev.map(|p| p.x).unwrap_or(mx),
+                        y: prev.map(|p| p.y).unwrap_or(my),
+                        w: prev.map(|p| p.w).unwrap_or(mw.max(200)),
+                        h: prev.map(|p| p.h).unwrap_or(mh.max(160)),
                         cutouts: [None, None, None],
                     }
                 };
@@ -9477,16 +10303,31 @@ impl BrowserEngineModule {
                     ext_popup_hwnd = Some((*child_hwnd, desired));
                 }
 
-                let prev = layouts.as_ref().and_then(|lmap| lmap.get(child_hwnd).copied());
                 if prev == Some(desired) {
                     continue;
                 }
+                let became_visible = desired.visible && prev.map(|p| !p.visible).unwrap_or(true);
+                let became_hidden = !desired.visible && prev.map(|p| p.visible).unwrap_or(false);
+                if became_visible || became_hidden {
+                    any_visibility_change = true;
+                }
+                let visibility_action: i8 = if became_visible {
+                    1
+                } else if became_hidden {
+                    -1
+                } else {
+                    0
+                };
                 let has_cutout = desired.cutouts.iter().any(|c| c.is_some());
                 let had_rgn = rgn_set
                     .as_ref()
                     .map(|s| s.contains(child_hwnd))
                     .unwrap_or(false);
-                let update_cutout = if has_cutout {
+                let update_cutout = if became_visible || became_hidden {
+                    // Always rebuild/clear the child region on visibility transition so no stale
+                    // Windows 11 clip hole can survive across tab switches.
+                    true
+                } else if has_cutout {
                     match prev {
                         Some(p) => {
                             p.cutouts != desired.cutouts
@@ -9498,12 +10339,12 @@ impl BrowserEngineModule {
                         None => true,
                     }
                 } else {
-                    // Only post a region-clear task when this HWND actually had a region set.
                     had_rgn
                 };
                 if update_cutout {
+                    any_cutout_change = true;
                     if let Some(ref mut rset) = rgn_set {
-                        if has_cutout {
+                        if has_cutout && desired.visible {
                             rset.insert(*child_hwnd);
                         } else {
                             rset.remove(child_hwnd);
@@ -9513,16 +10354,36 @@ impl BrowserEngineModule {
                 if let Some(ref mut lmap) = layouts {
                     lmap.insert(*child_hwnd, desired);
                 }
-                updates.push((*child_hwnd, desired, update_cutout, is_ext_popup));
+                let bring_to_top = is_ext_popup || became_visible;
+                updates.push((
+                    tid.clone(),
+                    *child_hwnd,
+                    desired,
+                    update_cutout,
+                    bring_to_top,
+                    visibility_action,
+                ));
             }
         }
+        // Strict z-order & transition sequencing:
+        // 0 = HIDE inactive tabs first, 1 = SHOW/update main & split, 2 = raise __ext_popup__ last.
+        updates.sort_by_key(|(tid, _, desired, _, _, _)| {
+            if !desired.visible {
+                0u8
+            } else if tid == "__ext_popup__" {
+                2u8
+            } else {
+                1u8
+            }
+        });
         let had_updates = !updates.is_empty();
         let mut ext_popup_updated = false;
-        for (child_hwnd, desired, update_cutout, is_ext_popup) in updates {
-            if is_ext_popup && desired.visible {
+        for (tid, child_hwnd, desired, update_cutout, bring_to_top, visibility_action) in updates {
+            if tid == "__ext_popup__" && desired.visible {
                 ext_popup_updated = true;
             }
             position_child_hwnd(
+                &tid,
                 child_hwnd,
                 desired.visible,
                 desired.x,
@@ -9531,12 +10392,16 @@ impl BrowserEngineModule {
                 desired.h,
                 &desired.cutouts,
                 update_cutout,
-                is_ext_popup,
+                bring_to_top,
+                visibility_action,
+                false,
+                false,
             );
         }
         if had_updates && !ext_popup_updated {
             if let Some((ep_hwnd, desired)) = ext_popup_hwnd {
                 position_child_hwnd(
+                    "__ext_popup__",
                     ep_hwnd,
                     desired.visible,
                     desired.x,
@@ -9546,8 +10411,100 @@ impl BrowserEngineModule {
                     &desired.cutouts,
                     false,
                     true,
+                    0,
+                    false,
+                    false,
                 );
             }
+        }
+        if any_visibility_change || any_cutout_change {
+            invalidate_parent_hwnd(layout.hwnd);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Forces inactive sibling HWNDs to stay hidden and resets the active tab (and optional split
+    /// pane) surface sequentially on TID_UI (recovers cleanly after Alt+Tab, monitor moves, or
+    /// Windows 11 occlusion glitches without disturbing open popups).
+    pub fn request_active_viewport_repaint(
+        &self,
+        active_tab_id: &str,
+        split_visible: bool,
+        notify_moved: bool,
+    ) {
+        if !self.is_cef_ready() {
+            return;
+        }
+        let mut hide_targets: Vec<(String, isize)> = Vec::new();
+        let mut targets: Vec<(String, isize, HwndLayoutState)> = Vec::new();
+        let mut ext_popup_target: Option<(isize, HwndLayoutState)> = None;
+        if let (Ok(map), Ok(layouts)) = (self.tab_hwnds.lock(), self.last_hwnd_layouts.lock()) {
+            for (tid, &ch) in map.iter() {
+                if !is_valid_win32_window(ch) {
+                    continue;
+                }
+                let is_active_main = tid == active_tab_id;
+                let is_active_split = split_visible && tid == "__split_pane__";
+                let is_ext_popup = tid == "__ext_popup__";
+                if tid == "__ext_bg__" {
+                    continue;
+                }
+                if is_ext_popup {
+                    if let Some(&ep_st) = layouts.get(&ch) {
+                        if ep_st.visible {
+                            ext_popup_target = Some((ch, ep_st));
+                        }
+                    }
+                } else if is_active_main || is_active_split {
+                    if let Some(&st) = layouts.get(&ch) {
+                        if st.visible {
+                            targets.push((tid.clone(), ch, st));
+                        }
+                    }
+                } else if layouts.get(&ch).map(|s| s.visible).unwrap_or(false) {
+                    hide_targets.push((tid.clone(), ch));
+                }
+            }
+        }
+        for (tid, ch) in hide_targets {
+            position_child_hwnd(&tid, ch, false, 0, 0, 200, 160, &[], true, false, -1, false, false);
+        }
+        let force_surface_reset = !notify_moved;
+        for (tid, ch, st) in targets {
+            position_child_hwnd(
+                &tid,
+                ch,
+                true,
+                st.x,
+                st.y,
+                st.w,
+                st.h,
+                &st.cutouts,
+                true,
+                !notify_moved,
+                1,
+                notify_moved,
+                force_surface_reset,
+            );
+        }
+        if let Some((ep_ch, ep_st)) = ext_popup_target {
+            position_child_hwnd(
+                "__ext_popup__",
+                ep_ch,
+                true,
+                ep_st.x,
+                ep_st.y,
+                ep_st.w,
+                ep_st.h,
+                &ep_st.cutouts,
+                false,
+                true,
+                0,
+                false,
+                false,
+            );
         }
     }
 }

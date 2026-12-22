@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
+use crate::registry::{
+    atomic_write_json_file, BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry,
+    APP_VERSION,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -384,16 +387,10 @@ impl DownloadStoreModule {
     }
 
     fn persist(&self) -> Result<(), String> {
-        if let Some(parent) = self.storage_file.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let list: Vec<DownloadRecord> = self
-            .list()
-            .into_iter()
-            .filter(|d| !d.is_incognito)
-            .collect();
-        let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-        fs::write(&self.storage_file, json).map_err(|e| e.to_string())
+        let guard = self.records.read().map_err(|_| "Download lock poisoned")?;
+        let filtered: Vec<&DownloadRecord> =
+            guard.iter().filter(|d| !d.is_incognito).collect();
+        atomic_write_json_file(&self.storage_file, &filtered)
     }
 }
 

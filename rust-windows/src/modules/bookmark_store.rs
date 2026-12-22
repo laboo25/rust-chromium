@@ -2,9 +2,14 @@ use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
+use crate::registry::{
+    atomic_write_json_file, BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry,
+    APP_VERSION,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookmarkEntry {
@@ -16,6 +21,7 @@ pub struct BookmarkEntry {
 pub struct BookmarkStoreModule {
     storage_file: PathBuf,
     bookmarks: RwLock<Vec<BookmarkEntry>>,
+    change_epoch: AtomicU64,
 }
 
 impl BookmarkStoreModule {
@@ -23,11 +29,20 @@ impl BookmarkStoreModule {
         Self {
             storage_file,
             bookmarks: RwLock::new(Vec::new()),
+            change_epoch: AtomicU64::new(1),
         }
+    }
+
+    pub fn change_epoch(&self) -> u64 {
+        self.change_epoch.load(Ordering::Relaxed)
     }
 
     pub fn toggle_bookmark(&self, url: &str, title: &str) -> bool {
         let mut added = false;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         if let Ok(mut list) = self.bookmarks.write() {
             if let Some(idx) = list.iter().position(|b| b.url == url) {
                 list.remove(idx);
@@ -35,20 +50,27 @@ impl BookmarkStoreModule {
                 list.push(BookmarkEntry {
                     url: url.to_string(),
                     title: title.to_string(),
-                    created_at_unix: 0,
+                    created_at_unix: now,
                 });
                 added = true;
             }
         }
+        self.change_epoch.fetch_add(1, Ordering::Relaxed);
         let _ = self.persist();
         added
     }
 
     pub fn remove_bookmark_by_url(&self, url: &str) {
+        let mut changed = false;
         if let Ok(mut list) = self.bookmarks.write() {
+            let before = list.len();
             list.retain(|b| b.url != url);
+            changed = list.len() != before;
         }
-        let _ = self.persist();
+        if changed {
+            self.change_epoch.fetch_add(1, Ordering::Relaxed);
+            let _ = self.persist();
+        }
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -63,12 +85,8 @@ impl BookmarkStoreModule {
     }
 
     fn persist(&self) -> Result<(), String> {
-        if let Some(parent) = self.storage_file.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let list = self.list();
-        let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-        fs::write(&self.storage_file, json).map_err(|e| e.to_string())
+        let list = self.bookmarks.read().map_err(|_| "Bookmark lock poisoned")?;
+        atomic_write_json_file(&self.storage_file, &*list)
     }
 }
 

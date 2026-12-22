@@ -12,6 +12,7 @@ export global Theme {
     out property <string> brand-scheme-prefix: "kestrel://";
     out property <string> url-start: "kestrel://start";
     out property <string> url-history: "kestrel://history";
+    out property <string> url-passwords: "kestrel://passwords";
     out property <string> url-bookmarks: "kestrel://bookmarks";
     out property <string> url-downloads: "kestrel://downloads";
     out property <string> url-settings: "kestrel://settings";
@@ -20,53 +21,53 @@ export global Theme {
     out property <string> url-store: "kestrel://store";
 
     // ------------------------------------------------------------------
-    // Surface, Background & Border Palette
+    // Surface, Background & Border Palette (macOS Minimal Aesthetic)
     // ------------------------------------------------------------------
-    out property <color> bg-canvas: dark-mode ? #0B0F17 : #F5F7FA;
-    out property <color> bg-chrome: dark-mode ? #101622 : #E6ECF4;
-    out property <color> bg-tab-island: dark-mode ? #172030 : #DCE4EF;
-    out property <color> bg-surface: dark-mode ? #1A2233 : #FFFFFF;
-    out property <color> bg-card: dark-mode ? #151D2C : #FFFFFF;
-    out property <color> bg-input: dark-mode ? #111827 : #FFFFFF;
-    out property <color> bg-surface-hover: dark-mode ? #242E44 : #EFF3F8;
-    out property <color> bg-hover-subtle: dark-mode ? #FFFFFF22 : #0F172A18;
-    out property <color> bg-popover: dark-mode ? #182132 : #FFFFFF;
-    out property <color> border-hairline: dark-mode ? #28344C : #D2DCE8;
-    out property <color> shadow-popup: dark-mode ? #00000070 : #0F172A1E;
-    out property <color> shadow-card: dark-mode ? #00000088 : #0F172A24;
-    out property <color> shadow-tab: dark-mode ? #00000048 : #0F172A18;
-    out property <color> overlay-image: dark-mode ? #0B0F1778 : #0F172A46;
+    out property <color> bg-canvas: dark-mode ? #161618 : #F5F5F7;
+    out property <color> bg-chrome: dark-mode ? #1E1E21 : #ECECEF;
+    out property <color> bg-tab-island: dark-mode ? #2A2A2E : #E1E1E6;
+    out property <color> bg-surface: dark-mode ? #262629 : #FFFFFF;
+    out property <color> bg-card: dark-mode ? #1F1F23 : #FFFFFF;
+    out property <color> bg-input: dark-mode ? #2A2A2E : #F2F2F5;
+    out property <color> bg-surface-hover: dark-mode ? #333338 : #ECECF0;
+    out property <color> bg-hover-subtle: dark-mode ? #FFFFFF1A : #00000010;
+    out property <color> bg-popover: dark-mode ? #242428 : #FFFFFF;
+    out property <color> border-hairline: dark-mode ? #38383D : #DCDCE2;
+    out property <color> shadow-popup: dark-mode ? #0000007A : #0000001A;
+    out property <color> shadow-card: dark-mode ? #00000090 : #00000020;
+    out property <color> shadow-tab: dark-mode ? #00000050 : #00000014;
+    out property <color> overlay-image: dark-mode ? #16161878 : #00000040;
 
     // ------------------------------------------------------------------
     // Text & Foreground Tokens
     // ------------------------------------------------------------------
-    out property <color> text-primary: dark-mode ? #F1F5F9 : #0F172A;
-    out property <color> text-secondary: dark-mode ? #94A3B8 : #475569;
-    out property <color> text-muted: dark-mode ? #64748B : #64748B;
+    out property <color> text-primary: dark-mode ? #F5F5F7 : #1D1D1F;
+    out property <color> text-secondary: dark-mode ? #A1A1A6 : #6E6E73;
+    out property <color> text-muted: dark-mode ? #8E8E93 : #8E8E93;
     out property <color> text-on-accent: #FFFFFF;
-    out property <color> text-on-light: #0F172A;
+    out property <color> text-on-light: #1D1D1F;
 
     // ------------------------------------------------------------------
     // Brand Accent, Incognito & Semantic Status Colors
     // ------------------------------------------------------------------
-    out property <color> accent-primary: #2563EB;
-    out property <color> accent-hover: #1D4ED8;
-    out property <color> accent-subtle: dark-mode ? #1E3A8A : #DBEAFE;
+    out property <color> accent-primary: dark-mode ? #0A84FF : #007AFF;
+    out property <color> accent-hover: dark-mode ? #409CFF : #0066D6;
+    out property <color> accent-subtle: dark-mode ? #0A84FF2B : #E8F2FF;
 
-    out property <color> incognito-accent: #8B5CF6;
-    out property <color> incognito-subtle: dark-mode ? #2E1065 : #EDE9FE;
-    out property <color> incognito-text: dark-mode ? #DDD6FE : #5B21B6;
+    out property <color> incognito-accent: dark-mode ? #BF5AF2 : #8944AB;
+    out property <color> incognito-subtle: dark-mode ? #BF5AF228 : #F4ECFA;
+    out property <color> incognito-text: dark-mode ? #E4BFFF : #5E287A;
 
-    out property <color> status-success: #16A34A;
-    out property <color> status-success-subtle: dark-mode ? #14532D : #DCFCE7;
-    out property <color> status-warning: #D97706;
-    out property <color> status-danger: #DC2626;
-    out property <color> status-danger-hover: #B91C1C;
-    out property <color> status-danger-subtle: dark-mode ? #7F1D1D : #FEE2E2;
-    out property <color> window-close-hover: #E11D48;
+    out property <color> status-success: dark-mode ? #30D158 : #248A3D;
+    out property <color> status-success-subtle: dark-mode ? #30D15826 : #E6F7EB;
+    out property <color> status-warning: dark-mode ? #FF9F0A : #C97600;
+    out property <color> status-danger: dark-mode ? #FF453A : #FF3B30;
+    out property <color> status-danger-hover: dark-mode ? #FF6961 : #D70015;
+    out property <color> status-danger-subtle: dark-mode ? #FF453A26 : #FFECEB;
+    out property <color> window-close-hover: #FF5F57;
 
-    out property <color> control-track-off: dark-mode ? #334155 : #CBD5E1;
-    out property <color> progress-track-bg: dark-mode ? #243047 : #E2E8F0;
+    out property <color> control-track-off: dark-mode ? #48484A : #D1D1D6;
+    out property <color> progress-track-bg: dark-mode ? #323236 : #E5E5EA;
 
     // ------------------------------------------------------------------
     // Typography Scale & Weights
@@ -125,18 +126,18 @@ export global Theme {
 
     out property <length> radius-xs-dot: 1.5px;
     out property <length> radius-2xs: 2px;
-    out property <length> radius-xs: 4px;
+    out property <length> radius-xs: 5px;
     out property <length> radius-dot: 5.5px;
-    out property <length> radius-sm: 6px;
-    out property <length> radius-btn: 8px;
+    out property <length> radius-sm: 7px;
+    out property <length> radius-btn: 9px;
     out property <length> radius-badge: 9px;
-    out property <length> radius-md: 10px;
+    out property <length> radius-md: 11px;
     out property <length> radius-chip: 11px;
-    out property <length> radius-lg: 12px;
+    out property <length> radius-lg: 14px;
     out property <length> radius-tab: 13px;
     out property <length> radius-pill: 14px;
     out property <length> radius-island: 15px;
-    out property <length> radius-xl: 16px;
+    out property <length> radius-xl: 18px;
     out property <length> radius-search: 17px;
     out property <length> radius-hero-search: 25px;
 
@@ -152,20 +153,21 @@ export global Theme {
     // ------------------------------------------------------------------
     // Motion Durations
     // ------------------------------------------------------------------
-    out property <duration> anim-fast: 110ms;
-    out property <duration> anim-normal: 130ms;
-    out property <duration> anim-smooth: 150ms;
-    out property <duration> anim-tab-slide: 170ms;
+    out property <duration> anim-fast: 120ms;
+    out property <duration> anim-normal: 150ms;
+    out property <duration> anim-smooth: 180ms;
+    out property <duration> anim-tab-slide: 180ms;
+    out property <duration> anim-island: 230ms;
 
     // ------------------------------------------------------------------
     // Start Page Preset Brushes & Contrast Helpers
     // ------------------------------------------------------------------
     public pure function start-bg(preset: string) -> brush {
-        return preset == "aurora"   ? @linear-gradient(135deg, #0F172A 0%, #1E3A8A 52%, #0284C7 100%) :
-               preset == "sunset"   ? @linear-gradient(135deg, #3B0764 0%, #BE185D 54%, #F59E0B 100%) :
-               preset == "forest"   ? @linear-gradient(135deg, #052E16 0%, #065F46 52%, #10B981 100%) :
-               preset == "midnight" ? @linear-gradient(135deg, #020617 0%, #1E293B 60%, #312E81 100%) :
-               preset == "paper"    ? @linear-gradient(135deg, #F8FAFC 0%, #E0E7FF 55%, #FCE7F3 100%) :
+        return preset == "aurora"   ? @linear-gradient(135deg, #161618 0%, #1C2E4A 52%, #0A84FF 100%) :
+               preset == "sunset"   ? @linear-gradient(135deg, #2D1B3E 0%, #B8336A 54%, #FF9F0A 100%) :
+               preset == "forest"   ? @linear-gradient(135deg, #10261A 0%, #1B4D36 52%, #30D158 100%) :
+               preset == "midnight" ? @linear-gradient(135deg, #0E0E10 0%, #1E1E24 58%, #2C2C46 100%) :
+               preset == "paper"    ? @linear-gradient(135deg, #FAFAFC 0%, #E8F0FF 55%, #F6ECF8 100%) :
                                       bg-canvas;
     }
 
@@ -184,35 +186,67 @@ export global Theme {
     }
 
     // ------------------------------------------------------------------
-    // Tab Island Color Tokens
+    // Tab Island Color Tokens (macOS System Palette)
     // ------------------------------------------------------------------
     public pure function island-accent(c: string) -> color {
-        return c == "purple" ? #8B5CF6 :
-               c == "green"  ? #16A34A :
-               c == "amber"  ? #D97706 :
-               c == "rose"   ? #E11D48 :
-               c == "teal"   ? #0D9488 :
-               c == "slate"  ? #64748B :
-                               #2563EB;
+        return dark-mode ? (
+               c == "purple" ? #BF5AF2 :
+               c == "green"  ? #30D158 :
+               c == "amber"  ? #FF9F0A :
+               c == "rose"   ? #FF375F :
+               c == "teal"   ? #40C8E0 :
+               c == "slate"  ? #8E8E93 :
+                               #0A84FF
+        ) : (
+               c == "purple" ? #AF52DE :
+               c == "green"  ? #28A745 :
+               c == "amber"  ? #FF9500 :
+               c == "rose"   ? #FF2D55 :
+               c == "teal"   ? #00A8B5 :
+               c == "slate"  ? #6E6E73 :
+                               #007AFF
+        );
     }
 
     public pure function island-tint(c: string) -> color {
         return dark-mode ? (
-               c == "purple" ? #8B5CF633 :
-               c == "green"  ? #16A34A33 :
-               c == "amber"  ? #D9770633 :
-               c == "rose"   ? #E11D4833 :
-               c == "teal"   ? #0D948833 :
-               c == "slate"  ? #64748B33 :
-                               #2563EB33
+               c == "purple" ? #BF5AF22E :
+               c == "green"  ? #30D1582A :
+               c == "amber"  ? #FF9F0A2A :
+               c == "rose"   ? #FF375F2E :
+               c == "teal"   ? #40C8E02A :
+               c == "slate"  ? #8E8E932E :
+                               #0A84FF2E
         ) : (
-               c == "purple" ? #8B5CF620 :
-               c == "green"  ? #16A34A20 :
-               c == "amber"  ? #D9770620 :
-               c == "rose"   ? #E11D4820 :
-               c == "teal"   ? #0D948820 :
-               c == "slate"  ? #64748B20 :
-                               #2563EB20
+               c == "purple" ? #AF52DE1C :
+               c == "green"  ? #28A7451A :
+               c == "amber"  ? #FF95001E :
+               c == "rose"   ? #FF2D551A :
+               c == "teal"   ? #00A8B51A :
+               c == "slate"  ? #6E6E731A :
+                               #007AFF1A
         );
+    }
+
+    public pure function island-hover(c: string) -> color {
+        return island-accent(c).with-alpha(dark-mode ? 0.34 : 0.22);
+    }
+
+    public pure function island-rail(c: string) -> color {
+        return island-accent(c).with-alpha(dark-mode ? 0.14 : 0.085);
+    }
+
+    public pure function island-border(c: string, strong: bool) -> color {
+        return island-accent(c).with-alpha(strong ? (dark-mode ? 0.85 : 0.72) : (dark-mode ? 0.42 : 0.34));
+    }
+
+    public pure function island-label(c: string) -> string {
+        return c == "purple" ? "Purple" :
+               c == "green"  ? "Green"  :
+               c == "amber"  ? "Amber"  :
+               c == "rose"   ? "Rose"   :
+               c == "teal"   ? "Teal"   :
+               c == "slate"  ? "Slate"  :
+                               "Blue";
     }
 }

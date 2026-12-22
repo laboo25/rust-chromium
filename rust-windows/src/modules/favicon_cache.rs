@@ -1,9 +1,28 @@
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
+
+const MAX_CONCURRENT_FAVICON_FETCHES: usize = 6;
+const MAX_FAVICON_CACHE_ENTRIES: usize = 256;
+
+thread_local! {
+    static UI_FAVICON_IMAGE_CACHE: RefCell<(u64, HashMap<String, Image>)> =
+        RefCell::new((0, HashMap::new()));
+}
+
+fn shared_favicon_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(3))
+            .timeout_read(Duration::from_secs(5))
+            .build()
+    })
+}
 
 use image::imageops::FilterType;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
@@ -28,7 +47,9 @@ enum CacheSlot {
 pub struct FaviconCacheModule {
     cache: Arc<RwLock<HashMap<String, CacheSlot>>>,
     in_flight: Arc<Mutex<HashSet<String>>>,
+    active_fetches: Arc<AtomicUsize>,
     dirty: Arc<AtomicBool>,
+    eviction_epoch: Arc<AtomicU64>,
 }
 
 impl FaviconCacheModule {
@@ -36,7 +57,9 @@ impl FaviconCacheModule {
         Self {
             cache: Arc::new(RwLock::new(HashMap::new())),
             in_flight: Arc::new(Mutex::new(HashSet::new())),
+            active_fetches: Arc::new(AtomicUsize::new(0)),
             dirty: Arc::new(AtomicBool::new(false)),
+            eviction_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -45,12 +68,25 @@ impl FaviconCacheModule {
     }
 
     /// Returns a cached Slint `Image` if already decoded; otherwise queues a background fetch.
+    /// Reuses a UI-thread `slint::Image` handle per URL to avoid copying RGBA buffers each sync.
     pub fn get_or_fetch_slint_image(&self, icon_url: Option<&str>, page_url: &str) -> Option<Image> {
         let resolved_url = icon_url
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| fallback_favicon_url(page_url))?;
+
+        let cur_epoch = self.eviction_epoch.load(Ordering::Acquire);
+        if let Some(cached_img) = UI_FAVICON_IMAGE_CACHE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if cache.0 != cur_epoch {
+                cache.1.clear();
+                cache.0 = cur_epoch;
+            }
+            cache.1.get(&resolved_url).cloned()
+        }) {
+            return Some(cached_img);
+        }
 
         if let Ok(map) = self.cache.read() {
             match map.get(&resolved_url) {
@@ -60,7 +96,24 @@ impl FaviconCacheModule {
                         icon.width,
                         icon.height,
                     );
-                    return Some(Image::from_rgba8(buf));
+                    let img = Image::from_rgba8(buf);
+                    UI_FAVICON_IMAGE_CACHE.with(|cell| {
+                        let mut cache = cell.borrow_mut();
+                        if cache.0 != cur_epoch {
+                            cache.1.clear();
+                            cache.0 = cur_epoch;
+                        }
+                        if cache.1.len() >= MAX_FAVICON_CACHE_ENTRIES {
+                            let drop_count = cache.1.len() / 4;
+                            let keys: Vec<String> =
+                                cache.1.keys().take(drop_count).cloned().collect();
+                            for k in keys {
+                                cache.1.remove(&k);
+                            }
+                        }
+                        cache.1.insert(resolved_url, img.clone());
+                    });
+                    return Some(img);
                 }
                 Some(CacheSlot::Failed) => return None,
                 None => {}
@@ -72,6 +125,9 @@ impl FaviconCacheModule {
     }
 
     fn spawn_fetch(&self, icon_url: String) {
+        if self.active_fetches.load(Ordering::Relaxed) >= MAX_CONCURRENT_FAVICON_FETCHES {
+            return;
+        }
         {
             let Ok(mut flight) = self.in_flight.lock() else {
                 return;
@@ -82,29 +138,51 @@ impl FaviconCacheModule {
             flight.insert(icon_url.clone());
         }
 
+        self.active_fetches.fetch_add(1, Ordering::Relaxed);
         let cache = self.cache.clone();
         let in_flight = self.in_flight.clone();
+        let active_fetches = self.active_fetches.clone();
         let dirty = self.dirty.clone();
+        let eviction_epoch = self.eviction_epoch.clone();
 
-        std::thread::spawn(move || {
-            let decoded = fetch_and_decode_favicon(&icon_url);
-            let slot = match decoded {
-                Some(icon) => CacheSlot::Ready(icon),
-                None => CacheSlot::Failed,
-            };
-            if let Ok(mut map) = cache.write() {
-                if map.len() > 256 {
-                    map.clear();
+        let spawn_res = std::thread::Builder::new()
+            .name("kestrel-favicon".to_string())
+            .spawn(move || {
+                let decoded = fetch_and_decode_favicon(&icon_url);
+                let is_ready = decoded.is_some();
+                let slot = match decoded {
+                    Some(icon) => CacheSlot::Ready(icon),
+                    None => CacheSlot::Failed,
+                };
+                if let Ok(mut map) = cache.write() {
+                    if map.len() >= MAX_FAVICON_CACHE_ENTRIES {
+                        // Drop failed negative entries first before evicting ready favicons.
+                        map.retain(|_, v| matches!(v, CacheSlot::Ready(_)));
+                        if map.len() >= MAX_FAVICON_CACHE_ENTRIES {
+                            let drop_count = map.len() / 4;
+                            let keys: Vec<String> = map.keys().take(drop_count).cloned().collect();
+                            for k in keys {
+                                map.remove(&k);
+                            }
+                            eviction_epoch.fetch_add(1, Ordering::AcqRel);
+                        }
+                    }
+                    map.insert(icon_url.clone(), slot);
                 }
-                map.insert(icon_url.clone(), slot);
-            }
-            if let Ok(mut flight) = in_flight.lock() {
+                if let Ok(mut flight) = in_flight.lock() {
+                    flight.remove(&icon_url);
+                }
+                active_fetches.fetch_sub(1, Ordering::Relaxed);
+                if is_ready {
+                    dirty.store(true, Ordering::Release);
+                }
+            });
+        if spawn_res.is_err() {
+            if let Ok(mut flight) = self.in_flight.lock() {
                 flight.remove(&icon_url);
             }
-            if matches!(cache.read().ok().and_then(|m| m.get(&icon_url).cloned()), Some(CacheSlot::Ready(_))) {
-                dirty.store(true, Ordering::Release);
-            }
-        });
+            self.active_fetches.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -118,7 +196,12 @@ pub fn fallback_favicon_url(page_url: &str) -> Option<String> {
         return None;
     };
     let host = rest.split('/').next()?.trim();
-    if host.is_empty() || host.contains(' ') {
+    if host.is_empty()
+        || host.contains(' ')
+        || host.starts_with("127.0.0.1")
+        || host.eq_ignore_ascii_case("localhost")
+        || host.starts_with("localhost:")
+    {
         return None;
     }
     Some(format!("{}{}/favicon.ico", scheme, host))
@@ -128,9 +211,9 @@ fn fetch_and_decode_favicon(url: &str) -> Option<CachedFavicon> {
     let raw_bytes = if let Some(rest) = url.strip_prefix("data:") {
         decode_data_url_bytes(rest)?
     } else if url.starts_with("http://") || url.starts_with("https://") {
-        let resp = ureq::get(url)
+        let resp = shared_favicon_agent()
+            .get(url)
             .set("User-Agent", "Mozilla/5.0 KestrelBrowser")
-            .timeout(Duration::from_secs(5))
             .call()
             .ok()?;
         let mut buf = Vec::with_capacity(8192);

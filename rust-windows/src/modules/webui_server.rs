@@ -1,13 +1,24 @@
 use serde::{Deserialize, Serialize};
 use std::any::Any;
+use std::collections::VecDeque;
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::modules::download_store::DownloadStoreModule;
+use crate::modules::extension_host::{
+    build_extension_polyfill_js, replace_msg_tokens, BackgroundSpec, ExtensionHostModule,
+    ExtensionPolyfillContext,
+};
 use crate::modules::history_store::{matches_history_filter, HistoryStoreModule};
+use crate::modules::password_store::{
+    generate_password, generate_totp_now, GeneratorOptions, PasswordStoreModule,
+    UpsertPasswordInput, VaultSettings,
+};
 use crate::modules::settings_store::SettingsStoreModule;
 use crate::modules::tab_manager::{derive_tab_title, TabManagerModule};
 use crate::registry::{
@@ -16,12 +27,15 @@ use crate::registry::{
 };
 
 const HISTORY_HTML_TEMPLATE: &str = include_str!("../../assets/webui/history.html");
+const PASSWORDS_HTML_TEMPLATE: &str = include_str!("../../assets/webui/passwords.html");
 const GLOBAL_WEBUI_CSS: &str = include_str!("../../assets/webui/theme.css");
 
 #[derive(Debug, Clone)]
 pub enum WebUiAction {
     OpenUrl { url: String, new_tab: bool },
     UiDirty { persist_session: bool },
+    ResizeExtPopup { ext_id: String, width: f32, height: f32 },
+    CloseExtPopup,
 }
 
 #[derive(Serialize)]
@@ -87,18 +101,85 @@ struct OpenUrlReq {
     new_tab: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtResizeReq {
+    #[serde(default)]
+    ext_id: String,
+    width: f32,
+    height: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtStorageUpdateReq {
+    #[serde(default)]
+    area: String,
+    #[serde(default)]
+    set: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
+    remove: Option<Vec<String>>,
+    #[serde(default)]
+    clear: bool,
+}
+
 static WEBUI_BASE_URL: OnceLock<String> = OnceLock::new();
 
 pub fn is_cef_webui_url(url: &str) -> bool {
-    url == internal_url("history")
+    url == internal_url("history") || url == internal_url("passwords")
 }
 
 pub fn resolve_cef_url_for_internal(url: &str) -> Option<String> {
     if url == internal_url("history") {
         WEBUI_BASE_URL.get().map(|base| format!("{}/history", base))
+    } else if url == internal_url("passwords") {
+        WEBUI_BASE_URL.get().map(|base| format!("{}/passwords", base))
     } else {
         None
     }
+}
+
+pub fn resolve_cef_url_for_extension(ext_id: &str, rel_path: &str, is_popup: bool) -> Option<String> {
+    let base = WEBUI_BASE_URL.get()?;
+    let encoded_id = encode_path_segment(ext_id);
+    let encoded_rel = rel_path
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .map(encode_path_segment)
+        .collect::<Vec<_>>()
+        .join("/");
+    if encoded_rel.is_empty() {
+        return None;
+    }
+    if is_popup {
+        Some(format!("{}/ext/{}/{}?_kpopup=1", base, encoded_id, encoded_rel))
+    } else {
+        Some(format!("{}/ext/{}/{}", base, encoded_id, encoded_rel))
+    }
+}
+
+pub fn is_extension_http_url(url: &str) -> bool {
+    WEBUI_BASE_URL
+        .get()
+        .map(|base| url.starts_with(&format!("{}/ext/", base)))
+        .unwrap_or(false)
+}
+
+pub fn is_webui_http_url(url: &str) -> bool {
+    WEBUI_BASE_URL
+        .get()
+        .map(|base| url.starts_with(base.as_str()))
+        .unwrap_or(false)
+}
+
+pub fn ext_bg_host_url() -> Option<String> {
+    WEBUI_BASE_URL
+        .get()
+        .map(|base| format!("{}/ext-bg-host", base))
 }
 
 pub struct WebUiServerModule {
@@ -106,17 +187,24 @@ pub struct WebUiServerModule {
     shutdown: Arc<AtomicBool>,
     actions: Arc<Mutex<Vec<WebUiAction>>>,
     hs: Arc<HistoryStoreModule>,
+    ps: Arc<PasswordStoreModule>,
     tm: Arc<TabManagerModule>,
     ds: Arc<DownloadStoreModule>,
     ss: Arc<SettingsStoreModule>,
+    eh: Arc<ExtensionHostModule>,
+    ext_storage_dir: PathBuf,
 }
 
 impl WebUiServerModule {
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         hs: Arc<HistoryStoreModule>,
+        ps: Arc<PasswordStoreModule>,
         tm: Arc<TabManagerModule>,
         ds: Arc<DownloadStoreModule>,
         ss: Arc<SettingsStoreModule>,
+        eh: Arc<ExtensionHostModule>,
+        ext_storage_dir: PathBuf,
     ) -> Result<Self, String> {
         let listener =
             TcpListener::bind("127.0.0.1:0").map_err(|e| format!("WebUI bind failed: {}", e))?;
@@ -126,34 +214,74 @@ impl WebUiServerModule {
         let listener_addr = addr.to_string();
         let base_url = format!("http://{}", listener_addr);
         let _ = WEBUI_BASE_URL.set(base_url);
+        let _ = fs::create_dir_all(&ext_storage_dir);
         let shutdown = Arc::new(AtomicBool::new(false));
         let actions = Arc::new(Mutex::new(Vec::new()));
+        let storage_lock = Arc::new(Mutex::new(()));
+
+        const WEBUI_WORKER_THREADS: usize = 6;
+        let queue: Arc<(Mutex<VecDeque<TcpStream>>, Condvar)> =
+            Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
+
+        for idx in 0..WEBUI_WORKER_THREADS {
+            let sd_w = shutdown.clone();
+            let q_w = queue.clone();
+            let act_w = actions.clone();
+            let hs_w = hs.clone();
+            let ps_w = ps.clone();
+            let tm_w = tm.clone();
+            let ds_w = ds.clone();
+            let ss_w = ss.clone();
+            let eh_w = eh.clone();
+            let st_dir_w = ext_storage_dir.clone();
+            let st_lock_w = storage_lock.clone();
+            std::thread::Builder::new()
+                .name(format!("kestrel-webui-{}", idx))
+                .spawn(move || loop {
+                    let stream = {
+                        let (lock, cvar) = &*q_w;
+                        let Ok(mut pending) = lock.lock() else {
+                            break;
+                        };
+                        while pending.is_empty() && !sd_w.load(Ordering::Relaxed) {
+                            let Ok(guard) = cvar.wait(pending) else {
+                                return;
+                            };
+                            pending = guard;
+                        }
+                        if sd_w.load(Ordering::Relaxed) && pending.is_empty() {
+                            break;
+                        }
+                        pending.pop_front()
+                    };
+                    if let Some(stream) = stream {
+                        handle_connection(
+                            stream, &act_w, &hs_w, &ps_w, &tm_w, &ds_w, &ss_w, &eh_w, &st_dir_w,
+                            &st_lock_w,
+                        );
+                    }
+                })
+                .map_err(|e| format!("WebUI worker spawn failed: {}", e))?;
+        }
 
         let sd = shutdown.clone();
-        let act = actions.clone();
-        let hs_c = hs.clone();
-        let tm_c = tm.clone();
-        let ds_c = ds.clone();
-        let ss_c = ss.clone();
-
+        let q_accept = queue.clone();
         std::thread::Builder::new()
             .name("kestrel-webui".to_string())
             .spawn(move || {
                 for stream_res in listener.incoming() {
                     if sd.load(Ordering::Relaxed) {
+                        q_accept.1.notify_all();
                         break;
                     }
                     if let Ok(stream) = stream_res {
-                        let act2 = act.clone();
-                        let hs2 = hs_c.clone();
-                        let tm2 = tm_c.clone();
-                        let ds2 = ds_c.clone();
-                        let ss2 = ss_c.clone();
-                        std::thread::spawn(move || {
-                            handle_connection(stream, &act2, &hs2, &tm2, &ds2, &ss2);
-                        });
+                        if let Ok(mut pending) = q_accept.0.lock() {
+                            pending.push_back(stream);
+                            q_accept.1.notify_one();
+                        }
                     }
                 }
+                q_accept.1.notify_all();
             })
             .map_err(|e| format!("WebUI thread failed: {}", e))?;
 
@@ -162,9 +290,12 @@ impl WebUiServerModule {
             shutdown,
             actions,
             hs,
+            ps,
             tm,
             ds,
             ss,
+            eh,
+            ext_storage_dir,
         })
     }
 
@@ -180,13 +311,15 @@ impl BrowserModule for WebUiServerModule {
     fn descriptor(&self) -> ModuleDescriptor {
         ModuleDescriptor {
             id: "browser.webui_server",
-            name: "Hybrid Local WebUI Server",
+            name: "Hybrid Local WebUI & Extension Server",
             version: APP_VERSION,
             dependencies: &[
                 "browser.history_store",
+                "browser.password_store",
                 "browser.tab_manager",
                 "browser.download_store",
                 "browser.settings_store",
+                "chromium.extension_host",
             ],
             phase: ModulePhase::Initialized,
         }
@@ -199,7 +332,7 @@ impl BrowserModule for WebUiServerModule {
     fn on_shutdown(&self) -> Result<(), String> {
         self.shutdown.store(true, Ordering::Relaxed);
         let _ = TcpStream::connect(&self.listener_addr);
-        let _ = (&self.hs, &self.tm, &self.ds, &self.ss);
+        let _ = (&self.hs, &self.tm, &self.ds, &self.ss, &self.eh, &self.ext_storage_dir);
         Ok(())
     }
 
@@ -208,15 +341,20 @@ impl BrowserModule for WebUiServerModule {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_connection(
     mut stream: TcpStream,
     actions: &Mutex<Vec<WebUiAction>>,
     hs: &HistoryStoreModule,
+    ps: &PasswordStoreModule,
     tm: &TabManagerModule,
     ds: &DownloadStoreModule,
     ss: &SettingsStoreModule,
+    eh: &ExtensionHostModule,
+    ext_storage_dir: &Path,
+    storage_lock: &Mutex<()>,
 ) {
-    let mut buf = [0u8; 4096];
+    let mut buf = [0u8; 8192];
     let n = match stream.read(&mut buf) {
         Ok(n) if n > 0 => n,
         _ => return,
@@ -239,9 +377,9 @@ fn handle_connection(
             }
         })
         .unwrap_or(0)
-        .min(512 * 1024);
+        .min(8 * 1024 * 1024);
     while raw.len() < header_end + content_len {
-        let mut extra = [0u8; 2048];
+        let mut extra = [0u8; 4096];
         match stream.read(&mut extra) {
             Ok(0) | Err(_) => break,
             Ok(m) => raw.extend_from_slice(&extra[..m]),
@@ -254,6 +392,81 @@ fn handle_connection(
     let target = parts.next().unwrap_or("/");
     let (path, query_str) = target.split_once('?').unwrap_or((target, ""));
 
+    // Handle CORS preflight cleanly for extension fetch/POST requests
+    if method == "OPTIONS" {
+        write_response(&mut stream, "204 No Content", "text/plain", b"");
+        return;
+    }
+
+    // Serve unpacked extension files over http://127.0.0.1:<port>/ext/<ext_id>/<rel_path>
+    if method == "GET" {
+        if path == "/ext-bg-host" {
+            let html = build_ext_bg_host_html(eh);
+            write_response(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes());
+            return;
+        }
+        if let Some(raw_ext_id) = path.strip_prefix("/ext-bg/") {
+            let ext_id = url_decode(raw_ext_id.trim_end_matches('/'));
+            if let Some(html) = build_ext_bg_page_html(eh, tm, ext_storage_dir, storage_lock, &ext_id) {
+                write_response(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes());
+                return;
+            }
+            write_response(&mut stream, "404 Not Found", "text/plain", b"No background worker for extension");
+            return;
+        }
+        if path == "/api/ext/bg-status" {
+            let entries: Vec<serde_json::Value> = eh
+                .list_background_extensions()
+                .into_iter()
+                .map(|(id, name, spec)| {
+                    let (kind, entry) = match spec {
+                        BackgroundSpec::ServiceWorker { path, is_module } => {
+                            (if is_module { "module_sw" } else { "service_worker" }, path)
+                        }
+                        BackgroundSpec::Scripts { paths } => ("mv2_scripts", paths.join(",")),
+                    };
+                    serde_json::json!({ "id": id, "name": name, "kind": kind, "entry": entry })
+                })
+                .collect();
+            let json = serde_json::to_vec(&entries).unwrap_or_else(|_| b"[]".to_vec());
+            write_response(&mut stream, "200 OK", "application/json", &json);
+            return;
+        }
+        if let Some(rest) = path.strip_prefix("/ext/") {
+            if let Some((raw_ext_id, raw_rel)) = rest.split_once('/') {
+                let ext_id = url_decode(raw_ext_id);
+                let rel_path = url_decode(raw_rel);
+                if serve_extension_file(
+                    &mut stream,
+                    eh,
+                    tm,
+                    ext_storage_dir,
+                    storage_lock,
+                    &ext_id,
+                    &rel_path,
+                    query_str,
+                ) {
+                    return;
+                }
+            }
+            write_response(&mut stream, "404 Not Found", "text/plain", b"Extension asset not found");
+            return;
+        }
+    }
+
+    // Persistent per-extension chrome.storage API
+    if method == "POST" && path.starts_with("/api/ext/") && path.ends_with("/storage") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/storage");
+        let ext_id = url_decode(mid);
+        if let Ok(req) = serde_json::from_slice::<ExtStorageUpdateReq>(body) {
+            update_ext_storage_file(ext_storage_dir, storage_lock, &ext_id, &req);
+        }
+        write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        return;
+    }
+
     match (method, path) {
         ("GET", "/styles/theme.css") => {
             write_response(&mut stream, "200 OK", "text/css; charset=utf-8", GLOBAL_WEBUI_CSS.as_bytes());
@@ -264,6 +477,17 @@ fn handle_connection(
                 .replace("{{BRAND_DISPLAY_NAME}}", APP_DISPLAY_NAME)
                 .replace("{{BRAND_SCHEME}}", INTERNAL_SCHEME);
             write_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
+        }
+        ("GET", "/passwords") => {
+            let rendered = PASSWORDS_HTML_TEMPLATE
+                .replace("{{BRAND_NAME}}", APP_NAME)
+                .replace("{{BRAND_DISPLAY_NAME}}", APP_DISPLAY_NAME)
+                .replace("{{BRAND_SCHEME}}", INTERNAL_SCHEME)
+                .replace("{{PM_CSRF_TOKEN}}", ps.csrf_token());
+            write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
+        }
+        _ if path.starts_with("/api/passwords") => {
+            handle_passwords_api(&mut stream, method, path, query_str, &header_str, body, ps, ss, actions);
         }
         ("GET", "/api/history") => {
             let filter = query_param(query_str, "filter").unwrap_or_else(|| "all".to_string());
@@ -376,15 +600,435 @@ fn handle_connection(
             }
             write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
         }
+        ("POST", "/api/ext/resize") => {
+            if let Ok(req) = serde_json::from_slice::<ExtResizeReq>(body) {
+                let w = req.width.clamp(260.0, 800.0);
+                let h = req.height.clamp(120.0, 600.0);
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::ResizeExtPopup {
+                        ext_id: req.ext_id,
+                        width: w,
+                        height: h,
+                    });
+                }
+            }
+            write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/ext/close") => {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::CloseExtPopup);
+            }
+            write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
         _ => {
+            // Referer fallback for extension root-absolute asset paths like `/images/icon.png`
+            if method == "GET" {
+                if let Some(ext_id) = extract_ext_id_from_referer(&header_str) {
+                    let rel_path = url_decode(path.trim_start_matches('/'));
+                    if !rel_path.is_empty()
+                        && serve_extension_file(
+                            &mut stream,
+                            eh,
+                            tm,
+                            ext_storage_dir,
+                            storage_lock,
+                            &ext_id,
+                            &rel_path,
+                            query_str,
+                        )
+                    {
+                        return;
+                    }
+                }
+            }
             write_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn serve_extension_file(
+    stream: &mut TcpStream,
+    eh: &ExtensionHostModule,
+    tm: &TabManagerModule,
+    ext_storage_dir: &Path,
+    storage_lock: &Mutex<()>,
+    ext_id: &str,
+    rel_path: &str,
+    query_str: &str,
+) -> bool {
+    let Some(file_path) = eh.resolve_extension_asset(ext_id, rel_path) else {
+        return false;
+    };
+    let Ok(bytes) = fs::read(&file_path) else {
+        return false;
+    };
+    let ext_lower = file_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = mime_for_ext(&ext_lower);
+
+    if ext_lower == "html" || ext_lower == "htm" {
+        let html = String::from_utf8_lossy(&bytes)
+            .trim_start_matches('\u{feff}')
+            .to_string();
+        let api_base = WEBUI_BASE_URL.get().map(|s| s.as_str()).unwrap_or("");
+        let ext_base = format!("{}/ext/{}/", api_base, encode_path_segment(ext_id));
+        let manifest = eh.load_manifest_json_for_extension(ext_id);
+        let messages = eh.load_messages_for_extension(ext_id);
+        let (storage_local, storage_sync) =
+            read_ext_storage_file(ext_storage_dir, storage_lock, ext_id);
+        let active_tab = tm.active_tab();
+        let active_url = active_tab
+            .as_ref()
+            .map(|t| t.url.as_str())
+            .unwrap_or("");
+        let active_title = active_tab
+            .as_ref()
+            .map(|t| t.title.as_str())
+            .unwrap_or("");
+        let active_incog = active_tab
+            .as_ref()
+            .map(|t| t.is_incognito)
+            .unwrap_or(false);
+        let options_url = eh
+            .options_rel_path_for(ext_id)
+            .and_then(|r| resolve_cef_url_for_extension(ext_id, &r, false));
+        let popup_url = eh
+            .popup_rel_path_for(ext_id)
+            .and_then(|r| resolve_cef_url_for_extension(ext_id, &r, true));
+        let is_popup = query_param(query_str, "_kpopup")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+
+        let polyfill = build_extension_polyfill_js(&ExtensionPolyfillContext {
+            ext_id,
+            ext_base_url: &ext_base,
+            manifest: &manifest,
+            messages: &messages,
+            storage_local: &storage_local,
+            storage_sync: &storage_sync,
+            active_tab_url: active_url,
+            active_tab_title: active_title,
+            active_tab_incognito: active_incog,
+            options_url: options_url.as_deref(),
+            popup_url: popup_url.as_deref(),
+            api_base_url: if api_base.is_empty() {
+                None
+            } else {
+                Some(api_base)
+            },
+            is_popup,
+        });
+        let injected = inject_script_into_html_head(&html, &polyfill);
+        write_response(stream, "200 OK", mime, injected.as_bytes());
+        return true;
+    }
+
+    if ext_lower == "css" {
+        let css = String::from_utf8_lossy(&bytes);
+        if css.contains("__MSG_") {
+            let msgs = eh.load_string_messages_for_extension(ext_id);
+            let localized = if msgs.is_empty() {
+                css.into_owned()
+            } else {
+                replace_msg_tokens(&css, &msgs)
+            };
+            write_response(stream, "200 OK", mime, localized.as_bytes());
+            return true;
+        }
+    }
+
+    write_response(stream, "200 OK", mime, &bytes);
+    true
+}
+
+fn build_ext_bg_host_html(eh: &ExtensionHostModule) -> String {
+    let workers = eh.list_background_extensions();
+    let mut frames = String::new();
+    for (ext_id, _name, _spec) in workers {
+        let enc_id = encode_path_segment(&ext_id);
+        frames.push_str(&format!(
+            "<iframe src=\"/ext-bg/{}\" sandbox=\"allow-scripts allow-same-origin\" style=\"width:1px;height:1px;border:0;\"></iframe>\n",
+            enc_id
+        ));
+    }
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Kestrel Background Host</title></head><body>{}</body></html>",
+        frames
+    )
+}
+
+fn build_ext_bg_page_html(
+    eh: &ExtensionHostModule,
+    tm: &TabManagerModule,
+    ext_storage_dir: &Path,
+    storage_lock: &Mutex<()>,
+    ext_id: &str,
+) -> Option<String> {
+    let spec = eh.background_spec_for(ext_id)?;
+    let api_base = WEBUI_BASE_URL.get().map(|s| s.as_str()).unwrap_or("");
+    let enc_id = encode_path_segment(ext_id);
+    let ext_base = format!("{}/ext/{}/", api_base, enc_id);
+    let manifest = eh.load_manifest_json_for_extension(ext_id);
+    let messages = eh.load_messages_for_extension(ext_id);
+    let (storage_local, storage_sync) =
+        read_ext_storage_file(ext_storage_dir, storage_lock, ext_id);
+    let active_tab = tm.active_tab();
+    let active_url = active_tab.as_ref().map(|t| t.url.as_str()).unwrap_or("");
+    let active_title = active_tab.as_ref().map(|t| t.title.as_str()).unwrap_or("");
+    let active_incog = active_tab.as_ref().map(|t| t.is_incognito).unwrap_or(false);
+    let options_url = eh
+        .options_rel_path_for(ext_id)
+        .and_then(|r| resolve_cef_url_for_extension(ext_id, &r, false));
+    let popup_url = eh
+        .popup_rel_path_for(ext_id)
+        .and_then(|r| resolve_cef_url_for_extension(ext_id, &r, true));
+
+    let polyfill = build_extension_polyfill_js(&ExtensionPolyfillContext {
+        ext_id,
+        ext_base_url: &ext_base,
+        manifest: &manifest,
+        messages: &messages,
+        storage_local: &storage_local,
+        storage_sync: &storage_sync,
+        active_tab_url: active_url,
+        active_tab_title: active_title,
+        active_tab_incognito: active_incog,
+        options_url: options_url.as_deref(),
+        popup_url: popup_url.as_deref(),
+        api_base_url: if api_base.is_empty() { None } else { Some(api_base) },
+        is_popup: false,
+    });
+
+    let mut scripts_html = String::new();
+    match spec {
+        BackgroundSpec::ServiceWorker { path, is_module } => {
+            let enc_rel = path
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(encode_path_segment)
+                .collect::<Vec<_>>()
+                .join("/");
+            let script_type = if is_module { " type=\"module\"" } else { "" };
+            scripts_html.push_str(&format!(
+                "<script{} src=\"/ext/{}/{}\"></script>",
+                script_type, enc_id, enc_rel
+            ));
+        }
+        BackgroundSpec::Scripts { paths } => {
+            for p in paths {
+                let enc_rel = p
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(encode_path_segment)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                scripts_html.push_str(&format!("<script src=\"/ext/{}/{}\"></script>", enc_id, enc_rel));
+            }
+        }
+    }
+
+    Some(format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><script data-kestrel-polyfill=\"1\">{}</script><script>if(!window.importScripts){{window.importScripts=function(){{}};}}if(!window.self){{window.self=window;}}</script></head><body>{}</body></html>",
+        polyfill, scripts_html
+    ))
+}
+
+fn inject_script_into_html_head(html: &str, script_js: &str) -> String {
+    let tag = format!("<script data-kestrel-polyfill=\"1\">{}</script>", script_js);
+    let low = html.to_ascii_lowercase();
+    if let Some(head_idx) = low.find("<head") {
+        if let Some(gt_rel) = low[head_idx..].find('>') {
+            let insert_at = head_idx + gt_rel + 1;
+            let mut out = String::with_capacity(html.len() + tag.len());
+            out.push_str(&html[..insert_at]);
+            out.push_str(&tag);
+            out.push_str(&html[insert_at..]);
+            return out;
+        }
+    }
+    if let Some(html_idx) = low.find("<html") {
+        if let Some(gt_rel) = low[html_idx..].find('>') {
+            let insert_at = html_idx + gt_rel + 1;
+            let mut out = String::with_capacity(html.len() + tag.len() + 13);
+            out.push_str(&html[..insert_at]);
+            out.push_str("<head>");
+            out.push_str(&tag);
+            out.push_str("</head>");
+            out.push_str(&html[insert_at..]);
+            return out;
+        }
+    }
+    if let Some(dt_idx) = low.find("<!doctype") {
+        if let Some(gt_rel) = low[dt_idx..].find('>') {
+            let insert_at = dt_idx + gt_rel + 1;
+            let mut out = String::with_capacity(html.len() + tag.len());
+            out.push_str(&html[..insert_at]);
+            out.push_str(&tag);
+            out.push_str(&html[insert_at..]);
+            return out;
+        }
+    }
+    format!("{}{}", tag, html)
+}
+
+fn sanitize_storage_id(ext_id: &str) -> String {
+    let clean: String = ext_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(96)
+        .collect();
+    if clean.is_empty() {
+        "default".to_string()
+    } else {
+        clean
+    }
+}
+
+fn read_ext_storage_file(
+    ext_storage_dir: &Path,
+    storage_lock: &Mutex<()>,
+    ext_id: &str,
+) -> (serde_json::Value, serde_json::Value) {
+    let _guard = storage_lock.lock().ok();
+    let path = ext_storage_dir.join(format!("{}.json", sanitize_storage_id(ext_id)));
+    let parsed = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    if let Some(serde_json::Value::Object(mut obj)) = parsed {
+        let local = obj
+            .remove("local")
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+        let sync = obj
+            .remove("sync")
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+        (local, sync)
+    } else {
+        (
+            serde_json::Value::Object(serde_json::Map::new()),
+            serde_json::Value::Object(serde_json::Map::new()),
+        )
+    }
+}
+
+fn update_ext_storage_file(
+    ext_storage_dir: &Path,
+    storage_lock: &Mutex<()>,
+    ext_id: &str,
+    req: &ExtStorageUpdateReq,
+) {
+    let area_key = match req.area.as_str() {
+        "sync" => "sync",
+        "local" => "local",
+        _ => return,
+    };
+    let _guard = storage_lock.lock().ok();
+    let _ = fs::create_dir_all(ext_storage_dir);
+    let path = ext_storage_dir.join(format!("{}.json", sanitize_storage_id(ext_id)));
+    let mut root = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| match v {
+            serde_json::Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default();
+
+    let entry = root
+        .entry(area_key.to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !entry.is_object() {
+        *entry = serde_json::Value::Object(serde_json::Map::new());
+    }
+    if let serde_json::Value::Object(map) = entry {
+        if req.clear {
+            map.clear();
+        }
+        if let Some(ref rem) = req.remove {
+            for k in rem {
+                map.remove(k);
+            }
+        }
+        if let Some(ref set_map) = req.set {
+            for (k, v) in set_map {
+                map.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    if let Ok(json) = serde_json::to_string(&serde_json::Value::Object(root)) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, json.as_bytes()).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+    }
+}
+
+fn extract_ext_id_from_referer(header_str: &str) -> Option<String> {
+    let referer = header_str.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if k.eq_ignore_ascii_case("referer") {
+            Some(v.trim())
+        } else {
+            None
+        }
+    })?;
+    let base = WEBUI_BASE_URL.get()?;
+    let rest = referer.strip_prefix(&format!("{}/ext/", base))?;
+    let raw_id = rest.split('/').next()?;
+    let clean = url_decode(raw_id);
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+fn mime_for_ext(ext: &str) -> &'static str {
+    match ext {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" | "cjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "wasm" => "application/wasm",
+        "xml" => "application/xml; charset=utf-8",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "wav" => "audio/wav",
+        "webm" => "video/webm",
+        "mp4" => "video/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+fn encode_path_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
 fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
     let header = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         status,
         content_type,
         body.len()
@@ -392,6 +1036,277 @@ fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
+}
+
+fn write_private_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        status,
+        content_type,
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn write_json_err(stream: &mut TcpStream, status: &str, msg: &str) {
+    let body = serde_json::to_vec(&serde_json::json!({ "error": msg }))
+        .unwrap_or_else(|_| br#"{"error":"Request failed"}"#.to_vec());
+    write_private_response(stream, status, "application/json", &body);
+}
+
+fn header_value<'a>(header_str: &'a str, name: &str) -> Option<&'a str> {
+    for line in header_str.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case(name) {
+                return Some(v.trim());
+            }
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_passwords_api(
+    stream: &mut TcpStream,
+    method: &str,
+    path: &str,
+    query_str: &str,
+    header_str: &str,
+    body: &[u8],
+    ps: &PasswordStoreModule,
+    ss: &SettingsStoreModule,
+    actions: &Mutex<Vec<WebUiAction>>,
+) {
+    // Reject DNS rebinding & cross-origin requests strictly
+    let expected_base = WEBUI_BASE_URL.get().map(|s| s.as_str()).unwrap_or("");
+    let expected_host = expected_base.strip_prefix("http://").unwrap_or("127.0.0.1");
+    let host_ok = header_value(header_str, "Host")
+        .map(|h| h.eq_ignore_ascii_case(expected_host))
+        .unwrap_or(false);
+    let origin_ok = match header_value(header_str, "Origin") {
+        Some(o) => o.eq_ignore_ascii_case(expected_base),
+        None => true,
+    };
+    if !host_ok || !origin_ok {
+        write_json_err(stream, "403 Forbidden", "Cross-origin access denied");
+        return;
+    }
+    let token = header_value(header_str, "X-Kestrel-PM-Token").unwrap_or("");
+    if !ps.verify_csrf(token) {
+        write_json_err(stream, "403 Forbidden", "Invalid vault session token");
+        return;
+    }
+
+    let mark_dirty = || {
+        if let Ok(mut q) = actions.lock() {
+            q.push(WebUiAction::UiDirty {
+                persist_session: false,
+            });
+        }
+    };
+
+    match (method, path) {
+        ("GET", "/api/passwords") => {
+            ps.check_auto_lock();
+            let status = ps.status();
+            let dark_mode = ss.get().dark_mode;
+            if status.locked {
+                let json = serde_json::to_vec(&serde_json::json!({
+                    "darkMode": dark_mode,
+                    "status": status,
+                    "entries": [],
+                    "audit": serde_json::Value::Null
+                }))
+                .unwrap_or_else(|_| b"{}".to_vec());
+                write_private_response(stream, "200 OK", "application/json", &json);
+                return;
+            }
+            let filter = query_param(query_str, "filter").unwrap_or_else(|| "all".to_string());
+            let q = query_param(query_str, "q").unwrap_or_default();
+            match ps.list_views(false, &q, &filter, None) {
+                Ok((entries, audit)) => {
+                    let json = serde_json::to_vec(&serde_json::json!({
+                        "darkMode": dark_mode,
+                        "status": status,
+                        "entries": entries,
+                        "audit": audit
+                    }))
+                    .unwrap_or_else(|_| b"{}".to_vec());
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Err(e) => write_json_err(stream, "423 Locked", &e),
+            }
+        }
+        ("POST", "/api/passwords/secret") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            match ps.get_entry_secret(id) {
+                Ok(e) => {
+                    let totp = if !e.totp_secret.is_empty() {
+                        generate_totp_now(&e.totp_secret)
+                    } else {
+                        None
+                    };
+                    let json = serde_json::to_vec(&serde_json::json!({
+                        "id": e.id,
+                        "title": e.title,
+                        "origin": e.origin,
+                        "username": e.username,
+                        "password": e.password,
+                        "notes": e.notes,
+                        "totpSecret": e.totp_secret,
+                        "totp": totp,
+                        "category": e.category,
+                        "tags": e.tags,
+                        "favorite": e.favorite,
+                        "passwordHistory": e.password_history,
+                    }))
+                    .unwrap_or_else(|_| b"{}".to_vec());
+                    ps.touch_activity();
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Err(e) => write_json_err(stream, "404 Not Found", &e),
+            }
+        }
+        ("POST", "/api/passwords/upsert") => {
+            let Ok(req) = serde_json::from_slice::<UpsertPasswordInput>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid login payload");
+                return;
+            };
+            match ps.upsert_entry(req) {
+                Ok(saved) => {
+                    mark_dirty();
+                    let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "id": saved.id }))
+                        .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/passwords/delete") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            match ps.delete_entry(id) {
+                Ok(_) => {
+                    mark_dirty();
+                    write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/passwords/generate") => {
+            let opts = serde_json::from_slice::<GeneratorOptions>(body).unwrap_or_default();
+            let gen = generate_password(&opts);
+            let json = serde_json::to_vec(&gen).unwrap_or_else(|_| b"{}".to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/passwords/import-csv") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let csv = v.get("csv").and_then(|x| x.as_str()).unwrap_or("");
+            match ps.import_csv(csv) {
+                Ok(r) => {
+                    mark_dirty();
+                    let json = serde_json::to_vec(&r).unwrap_or_else(|_| b"{}".to_vec());
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("GET", "/api/passwords/export-csv") => match ps.export_csv() {
+            Ok(csv) => {
+                let json = serde_json::to_vec(&serde_json::json!({ "csv": csv }))
+                    .unwrap_or_else(|_| b"{}".to_vec());
+                write_private_response(stream, "200 OK", "application/json", &json);
+            }
+            Err(e) => write_json_err(stream, "423 Locked", &e),
+        },
+        ("POST", "/api/passwords/settings") => {
+            let Ok(next) = serde_json::from_slice::<VaultSettings>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid settings payload");
+                return;
+            };
+            match ps.update_settings(next) {
+                Ok(saved) => {
+                    mark_dirty();
+                    let json = serde_json::to_vec(&saved).unwrap_or_else(|_| b"{}".to_vec());
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/passwords/never-save") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let origin = v.get("origin").and_then(|x| x.as_str()).unwrap_or("");
+            let add = v.get("add").and_then(|x| x.as_bool()).unwrap_or(true);
+            let res = if add {
+                ps.add_never_save_origin(origin)
+            } else {
+                ps.remove_never_save_origin(origin)
+            };
+            match res {
+                Ok(()) => {
+                    mark_dirty();
+                    write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/passwords/master-password") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let action = v.get("action").and_then(|x| x.as_str()).unwrap_or("set");
+            let cur = v.get("currentPassword").and_then(|x| x.as_str());
+            let new_pw = v.get("newPassword").and_then(|x| x.as_str()).unwrap_or("");
+            let res = if action == "remove" {
+                ps.remove_master_password(cur.unwrap_or(""))
+            } else {
+                ps.set_master_password(cur, new_pw)
+            };
+            match res {
+                Ok(()) => {
+                    mark_dirty();
+                    write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/passwords/lock") => {
+            ps.lock();
+            mark_dirty();
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/passwords/unlock") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let pw = v.get("masterPassword").and_then(|x| x.as_str()).unwrap_or("");
+            match ps.unlock(pw) {
+                Ok(()) => {
+                    mark_dirty();
+                    write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                }
+                Err(e) => write_json_err(stream, "401 Unauthorized", &e),
+            }
+        }
+        _ => write_json_err(stream, "404 Not Found", "Unknown passwords endpoint"),
+    }
 }
 
 fn query_param(qs: &str, key: &str) -> Option<String> {

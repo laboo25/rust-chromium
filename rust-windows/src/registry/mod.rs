@@ -16,6 +16,35 @@ pub fn is_internal_url(url: &str) -> bool {
     url.starts_with(INTERNAL_SCHEME_PREFIX)
 }
 
+/// Atomically writes compact JSON to `path` via a sibling `.tmp` file + rename.
+/// Avoids redundant `create_dir_all` calls when the parent directory already exists.
+pub fn atomic_write_json_file<T: serde::Serialize + ?Sized>(
+    path: &std::path::Path,
+    value: &T,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    let tmp_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| format!("{}.tmp", n))
+        .unwrap_or_else(|| "kestrel_write.tmp".to_string());
+    let tmp_path = path.with_file_name(tmp_name);
+    if let Err(err) = std::fs::write(&tmp_path, json.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.to_string());
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
 pub enum ModulePhase {

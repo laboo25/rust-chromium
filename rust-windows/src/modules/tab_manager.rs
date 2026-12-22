@@ -3,6 +3,7 @@ use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -10,8 +11,8 @@ use uuid::Uuid;
 use crate::modules::bookmark_store::BookmarkEntry;
 use crate::modules::history_store::HistoryEntry;
 use crate::registry::{
-    internal_url, is_internal_url, APP_NAME, APP_VERSION, BrowserModule, INTERNAL_SCHEME,
-    INTERNAL_SCHEME_PREFIX, ModuleDescriptor, ModulePhase, ModuleRegistry,
+    atomic_write_json_file, internal_url, is_internal_url, APP_NAME, APP_VERSION, BrowserModule,
+    INTERNAL_SCHEME, INTERNAL_SCHEME_PREFIX, ModuleDescriptor, ModulePhase, ModuleRegistry,
 };
 
 pub const ISLAND_COLORS: &[&str] = &[
@@ -100,6 +101,7 @@ pub struct TabManagerModule {
     default_search_engine: RwLock<String>,
     next_color_idx: RwLock<usize>,
     is_incognito_window: RwLock<bool>,
+    change_epoch: AtomicU64,
 }
 
 fn unix_now_secs() -> u64 {
@@ -210,7 +212,17 @@ impl TabManagerModule {
             default_search_engine: RwLock::new("duckduckgo".to_string()),
             next_color_idx: RwLock::new(0),
             is_incognito_window: RwLock::new(false),
+            change_epoch: AtomicU64::new(1),
         }
+    }
+
+    pub fn change_epoch(&self) -> u64 {
+        self.change_epoch.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    fn bump_epoch(&self) {
+        self.change_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn set_incognito_window(&self, incognito: bool) {
@@ -267,12 +279,8 @@ impl TabManagerModule {
     }
 
     pub fn save_session_to_file(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
         let snap = self.export_session_snapshot();
-        let json = serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?;
-        fs::write(path, json).map_err(|e| e.to_string())
+        atomic_write_json_file(path, &snap)
     }
 
     pub fn load_session_from_file(&self, path: &Path, restore_open_tabs: bool) -> bool {
@@ -285,6 +293,7 @@ impl TabManagerModule {
 
         if let Ok(mut closed) = self.closed_tabs.write() {
             *closed = snap.closed_tabs;
+            self.bump_epoch();
         }
 
         if !restore_open_tabs || snap.tabs.is_empty() {
@@ -323,6 +332,7 @@ impl TabManagerModule {
         if let Ok(mut a) = self.active_tab_id.write() {
             *a = next_active;
         }
+        self.bump_epoch();
         true
     }
 
@@ -351,6 +361,7 @@ impl TabManagerModule {
                     tab.title = "Incognito Tab".to_string();
                 }
             }
+            self.bump_epoch();
         }
     }
 
@@ -418,6 +429,7 @@ impl TabManagerModule {
         if let Ok(mut active) = self.active_tab_id.write() {
             *active = Some(id);
         }
+        self.bump_epoch();
         tab
     }
 
@@ -491,6 +503,7 @@ impl TabManagerModule {
                 *active = Some(id);
             }
         }
+        self.bump_epoch();
         tab
     }
 
@@ -503,6 +516,7 @@ impl TabManagerModule {
         let mut list = self.tabs.write().ok()?;
         let tab = list.iter_mut().find(|t| t.id == tab_id)?;
         tab.is_muted = !tab.is_muted;
+        self.bump_epoch();
         Some(tab.is_muted)
     }
 
@@ -539,6 +553,7 @@ impl TabManagerModule {
                 let overflow = closed.len() - 25;
                 closed.drain(0..overflow);
             }
+            self.bump_epoch();
         }
     }
 
@@ -558,7 +573,10 @@ impl TabManagerModule {
 
     pub fn clear_closed_tabs(&self) {
         if let Ok(mut closed) = self.closed_tabs.write() {
-            closed.clear();
+            if !closed.is_empty() {
+                closed.clear();
+                self.bump_epoch();
+            }
         }
     }
 
@@ -693,6 +711,9 @@ impl TabManagerModule {
         if let Some((tab, groups_snap)) = closed_tab_snap {
             self.record_closed_tab(&tab, &groups_snap);
         }
+        if closed_ok {
+            self.bump_epoch();
+        }
         closed_ok
     }
 
@@ -737,6 +758,9 @@ impl TabManagerModule {
                     }
                 }
             }
+        }
+        if !closed_ids.is_empty() {
+            self.bump_epoch();
         }
         closed_ids
     }
@@ -799,6 +823,9 @@ impl TabManagerModule {
                 }
             }
         }
+        if !closed_ids.is_empty() {
+            self.bump_epoch();
+        }
         closed_ids
     }
 
@@ -812,6 +839,7 @@ impl TabManagerModule {
             list[pos].group_id = None;
         }
         normalize_island_layout(&mut list, &mut groups);
+        self.bump_epoch();
         Some(pinned_now)
     }
 
@@ -886,6 +914,7 @@ impl TabManagerModule {
         list[pos].group_id = Some(gid);
         groups.push(group.clone());
         normalize_island_layout(&mut list, &mut groups);
+        self.bump_epoch();
         Some(group)
     }
 
@@ -905,6 +934,7 @@ impl TabManagerModule {
             g.collapsed = false;
         }
         normalize_island_layout(&mut list, &mut groups);
+        self.bump_epoch();
         true
     }
 
@@ -929,6 +959,7 @@ impl TabManagerModule {
             .min(list.len());
         list.insert(after_island, tab);
         normalize_island_layout(&mut list, &mut groups);
+        self.bump_epoch();
         true
     }
 
@@ -945,6 +976,7 @@ impl TabManagerModule {
         } else {
             trimmed.to_string()
         };
+        self.bump_epoch();
         true
     }
 
@@ -959,6 +991,7 @@ impl TabManagerModule {
             return false;
         };
         group.color = color.to_string();
+        self.bump_epoch();
         true
     }
 
@@ -1001,11 +1034,14 @@ impl TabManagerModule {
                     }
                 }
             }
-        } else if let Some(first_in_group) = list.iter().find(|t| t.group_id.as_deref() == Some(group_id)) {
-            if let Ok(mut active) = self.active_tab_id.write() {
-                *active = Some(first_in_group.id.clone());
+        } else if self.active_tab_id.read().ok().and_then(|a| a.clone()).is_none() {
+            if let Some(first_in_group) = list.iter().find(|t| t.group_id.as_deref() == Some(group_id)) {
+                if let Ok(mut active) = self.active_tab_id.write() {
+                    *active = Some(first_in_group.id.clone());
+                }
             }
         }
+        self.bump_epoch();
         Some(now_collapsed)
     }
 
@@ -1022,6 +1058,9 @@ impl TabManagerModule {
         }
         groups.retain(|g| g.id != group_id);
         normalize_island_layout(&mut list, &mut groups);
+        if changed {
+            self.bump_epoch();
+        }
         changed
     }
 
@@ -1072,7 +1111,21 @@ impl TabManagerModule {
                     .map(|aid| closed_ids.iter().any(|c| c == aid))
                     .unwrap_or(true)
                 {
-                    *active = remaining.first().map(|t| t.id.clone());
+                    let collapsed_ids: HashSet<String> = groups
+                        .iter()
+                        .filter(|g| g.id != group_id && g.collapsed)
+                        .map(|g| g.id.clone())
+                        .collect();
+                    *active = remaining
+                        .iter()
+                        .find(|t| {
+                            !t.group_id
+                                .as_deref()
+                                .map(|gid| collapsed_ids.contains(gid))
+                                .unwrap_or(false)
+                        })
+                        .or_else(|| remaining.first())
+                        .map(|t| t.id.clone());
                 }
             }
             *list = remaining;
@@ -1081,6 +1134,9 @@ impl TabManagerModule {
         }
         for t in closed_snaps {
             self.record_closed_tab(&t, &groups_snap);
+        }
+        if !closed_ids.is_empty() {
+            self.bump_epoch();
         }
         closed_ids
     }
@@ -1111,11 +1167,8 @@ impl TabManagerModule {
             }
         }
         let mut created_groups = 0usize;
+        let mut grouped_tabs = 0usize;
         for (host, indices) in by_host {
-            if indices.len() < 2 {
-                continue;
-            }
-            // Check if an island for this domain already exists; reuse if so, else create a new one.
             let label = {
                 let base = host.split('.').next().unwrap_or(&host);
                 let mut chars = base.chars();
@@ -1124,12 +1177,16 @@ impl TabManagerModule {
                     None => host.clone(),
                 }
             };
-            let gid = if let Some(existing) = groups
+            let existing_gid = groups
                 .iter()
                 .find(|g| g.title.eq_ignore_ascii_case(&label))
-            {
-                existing.id.clone()
+                .map(|g| g.id.clone());
+            let gid = if let Some(eid) = existing_gid {
+                eid
             } else {
+                if indices.len() < 2 {
+                    continue;
+                }
                 let new_gid = Uuid::new_v4().to_string();
                 let color = self.pick_next_island_color();
                 groups.push(TabGroup {
@@ -1143,10 +1200,12 @@ impl TabManagerModule {
             };
             for idx in indices {
                 list[idx].group_id = Some(gid.clone());
+                grouped_tabs += 1;
             }
         }
-        if created_groups > 0 {
+        if created_groups > 0 || grouped_tabs > 0 {
             normalize_island_layout(&mut list, &mut groups);
+            self.bump_epoch();
         }
         created_groups
     }
@@ -1195,6 +1254,7 @@ impl TabManagerModule {
         let prev_gid = list[pos - 1].group_id.clone();
         if cur_gid == prev_gid {
             list.swap(pos, pos - 1);
+            self.bump_epoch();
             return true;
         }
         let collapsed_groups: HashSet<String> = groups
@@ -1216,6 +1276,7 @@ impl TabManagerModule {
                 list[pos].group_id = Some(pgid.clone());
             }
             normalize_island_layout(&mut list, &mut groups);
+            self.bump_epoch();
             return true;
         }
         // Moving out of the current island at its left boundary (even when adjacent to another island):
@@ -1230,11 +1291,13 @@ impl TabManagerModule {
                 let insert_idx = island_start.min(list.len());
                 list.insert(insert_idx, item);
                 normalize_island_layout(&mut list, &mut groups);
+                self.bump_epoch();
                 return true;
             }
         }
         list.swap(pos, pos - 1);
         normalize_island_layout(&mut list, &mut groups);
+        self.bump_epoch();
         true
     }
 
@@ -1252,6 +1315,7 @@ impl TabManagerModule {
         let next_gid = list[pos + 1].group_id.clone();
         if cur_gid == next_gid {
             list.swap(pos, pos + 1);
+            self.bump_epoch();
             return true;
         }
         let collapsed_groups: HashSet<String> = groups
@@ -1274,6 +1338,7 @@ impl TabManagerModule {
                 list[pos].group_id = Some(ngid.clone());
             }
             normalize_island_layout(&mut list, &mut groups);
+            self.bump_epoch();
             return true;
         }
         // Moving out of the current island at its right boundary (even when adjacent to another island):
@@ -1288,11 +1353,13 @@ impl TabManagerModule {
                 let insert_idx = island_end.min(list.len());
                 list.insert(insert_idx, item);
                 normalize_island_layout(&mut list, &mut groups);
+                self.bump_epoch();
                 return true;
             }
         }
         list.swap(pos, pos + 1);
         normalize_island_layout(&mut list, &mut groups);
+        self.bump_epoch();
         true
     }
 
@@ -1348,6 +1415,7 @@ impl TabManagerModule {
             list.insert(insert_at + offset, tab);
         }
         normalize_island_layout(&mut list, &mut groups);
+        self.bump_epoch();
         true
     }
 
@@ -1385,6 +1453,7 @@ impl TabManagerModule {
             list.insert(idx, tab);
         }
         normalize_island_layout(&mut list, &mut groups);
+        self.bump_epoch();
         true
     }
 
@@ -1410,6 +1479,7 @@ impl TabManagerModule {
         if let Ok(mut active) = self.active_tab_id.write() {
             *active = Some(next_id);
         }
+        self.bump_epoch();
         Some(next_clone)
     }
 
@@ -1447,6 +1517,7 @@ impl TabManagerModule {
         tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         tab.can_go_back = tab.history_index > 0;
         tab.can_go_forward = tab.history_index + 1 < tab.history.len();
+        self.bump_epoch();
         Some(tab.clone())
     }
 
@@ -1477,7 +1548,10 @@ impl TabManagerModule {
             }
         }
         if let Ok(mut active) = self.active_tab_id.write() {
-            *active = Some(tab_id.to_string());
+            if active.as_deref() != Some(tab_id) {
+                *active = Some(tab_id.to_string());
+                self.bump_epoch();
+            }
         }
     }
 
@@ -1500,6 +1574,7 @@ impl TabManagerModule {
         tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         tab.can_go_back = tab.history_index > 0;
         tab.can_go_forward = tab.history_index + 1 < tab.history.len();
+        self.bump_epoch();
         Some(tab.clone())
     }
 
@@ -1522,6 +1597,7 @@ impl TabManagerModule {
         tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         tab.can_go_back = tab.history_index > 0;
         tab.can_go_forward = tab.history_index + 1 < tab.history.len();
+        self.bump_epoch();
         Some(tab.clone())
     }
 
@@ -1539,6 +1615,7 @@ impl TabManagerModule {
             if let Some(tab) = list.iter_mut().find(|t| t.id == tab_id) {
                 tab.is_loading = loading;
                 tab.loading_progress = if loading { 0.08 } else { 0.0 };
+                self.bump_epoch();
             }
         }
     }
@@ -1694,6 +1771,9 @@ impl TabManagerModule {
         if tab.can_go_forward != next_fwd {
             tab.can_go_forward = next_fwd;
             changed = true;
+        }
+        if changed {
+            self.bump_epoch();
         }
         changed
     }

@@ -121,6 +121,7 @@ impl Default for CefSettings {
     fn default() -> Self {
         let mut s: Self = unsafe { std::mem::zeroed() };
         s.size = std::mem::size_of::<Self>();
+        s.background_color = 0xFFFF_FFFF;
         s
     }
 }
@@ -184,6 +185,7 @@ impl Default for CefBrowserSettings {
     fn default() -> Self {
         let mut b: Self = unsafe { std::mem::zeroed() };
         b.size = std::mem::size_of::<Self>();
+        b.background_color = 0xFFFF_FFFF;
         b
     }
 }
@@ -406,10 +408,10 @@ pub struct CefBrowserHost {
     pub replace_misspelling: *const c_void,
     pub add_word_to_dictionary: *const c_void,
     pub is_window_rendering_disabled: *const c_void,
-    pub was_resized: *const c_void,
-    pub was_hidden: *const c_void,
+    pub was_resized: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost)>,
+    pub was_hidden: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost, hidden: c_int)>,
     pub notify_screen_info_changed: *const c_void,
-    pub invalidate: *const c_void,
+    pub invalidate: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost, type_: c_int)>,
     pub send_external_begin_frame: *const c_void,
     pub send_key_event: *const c_void,
     pub send_mouse_click_event: *const c_void,
@@ -417,7 +419,7 @@ pub struct CefBrowserHost {
     pub send_mouse_wheel_event: *const c_void,
     pub send_touch_event: *const c_void,
     pub send_capture_lost_event: *const c_void,
-    pub notify_move_or_resize_started: *const c_void,
+    pub notify_move_or_resize_started: Option<unsafe extern "system" fn(self_: *mut CefBrowserHost)>,
     pub get_windowless_frame_rate: *const c_void,
     pub set_windowless_frame_rate: *const c_void,
     pub ime_set_composition: *const c_void,
@@ -853,7 +855,16 @@ pub struct CefDisplayHandler {
             value: *const CefStringUtf16,
         ),
     >,
-    pub on_console_message: *const c_void,
+    pub on_console_message: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDisplayHandler,
+            browser: *mut CefBrowser,
+            level: c_int,
+            message: *const CefStringUtf16,
+            source: *const CefStringUtf16,
+            line: c_int,
+        ) -> c_int,
+    >,
     pub on_auto_resize: *const c_void,
     pub on_loading_progress_change: Option<
         unsafe extern "system" fn(

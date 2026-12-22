@@ -124,3 +124,15 @@ export struct SpeedDialItemData {
     monogram: string,
     accent: color,
 }
+
+export struct PasswordSiteItemData {
+    id: string,
+    title: string,
+    origin: string,
+    username: string,
+    has_totp: bool,
+    totp_code: string,
+    exact_match: bool,
+    strength_label: string,
+    is_weak: bool,
+}
