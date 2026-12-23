@@ -75,7 +75,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.82";
+    in-out property <string> app-version: "v0.1.0-alpha.83";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -320,6 +320,7 @@ export component AppWindow inherits Window {
     out property <float> popup-rect-w: root.has-visible-popup ? popup-card.width / 1px : 0.0;
     out property <float> popup-rect-h: root.has-visible-popup ? popup-card.height / 1px : 0.0;
     out property <bool> has-ext-popup-view: root.active-panel == "ext-popup" && root.active-ext-popup-has-html;
+    private property <length> ext-popup-card-height: min(max(165px, root.height - 92px), min(max(165px, root.active-ext-popup-height + 45px), 645px));
     out property <float> ext-popup-view-x: root.has-ext-popup-view ? (popup-card.x / 1px + 1.0) : 0.0;
     out property <float> ext-popup-view-y: root.has-ext-popup-view ? (popup-card.y / 1px + 44.0) : 0.0;
     out property <float> ext-popup-view-w: root.has-ext-popup-view ? (popup-card.width / 1px - 2.0) : 0.0;
@@ -2250,10 +2251,9 @@ export component AppWindow inherits Window {
                    root.active-panel == "users" ? 264px :
                    root.active-panel == "menu" ? 292px :
                                                    320px;
-            height: min(
-                max(165px, root.height - 92px),
-                root.active-panel == "ext-popup" && root.active-ext-popup-has-html ? min(max(165px, root.active-ext-popup-height + 45px), 645px) : popup-body.preferred-height
-            );
+            height: root.has-ext-popup-view
+                ? root.ext-popup-card-height
+                : min(max(165px, root.height - 92px), popup-body.preferred-height);
             y: root.active-panel == "customize"
                 ? max((root.is-fullscreen ? 12px : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 8px)), root.height - self.height - 62px)
                 : (root.active-panel == "add-shortcut"
@@ -4406,7 +4406,7 @@ export component AppWindow inherits Window {
                     }
 
                     if root.active-ext-popup-has-html : Rectangle {
-                        height: max(120px, popup-card.height - 45px);
+                        height: max(120px, root.ext-popup-card-height - 45px);
                         background: Theme.bg-canvas;
                         border-bottom-left-radius: Theme.radius-lg;
                         border-bottom-right-radius: Theme.radius-lg;
