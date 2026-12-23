@@ -32,6 +32,7 @@ import {
     PopupCard,
     StatusBanner,
     SurfaceCard,
+    SectionCard,
     SettingToggleRow,
     ExtensionRow,
     ToolbarExtensionButton,
@@ -58,7 +59,8 @@ export {
     HistoryItemData,
     DownloadItemData,
     UserProfileData,
-    SpeedDialItemData
+    SpeedDialItemData,
+    PasswordSiteItemData
 }
 
 export component AppWindow inherits Window {
@@ -73,7 +75,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.81";
+    in-out property <string> app-version: "v0.1.0-alpha.82";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -4766,6 +4768,8 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             spacing: 6px;
                             for pw in root.site-passwords : SectionCard {
+                                card-padding: 10px;
+                                card-spacing: 6px;
                                 VerticalLayout {
                                     spacing: 5px;
                                     HorizontalLayout {
