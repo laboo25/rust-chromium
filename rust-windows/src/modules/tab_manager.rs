@@ -1883,6 +1883,7 @@ impl TabManagerModule {
         }
 
         let builtin_pages = [
+            ("Password Manager", "passwords"),
             ("Customize Home Page", "customize"),
             ("Extension Store", "store"),
             ("Extensions Manager", "extensions"),
@@ -1914,23 +1915,36 @@ impl TabManagerModule {
         }
 
         let engine = self.get_default_search_engine();
-        let normalized = normalize_omnibox_input_with_engine(raw_query, &engine);
-        if normalized != internal_url("start") && seen_urls.insert(normalized.clone()) {
+        let trimmed_raw = raw_query.trim();
+        let normalized = normalize_omnibox_input_with_engine(trimmed_raw, &engine);
+        let dedup_key = normalized.trim_end_matches('/').to_string();
+        let already_seen = seen_urls.contains(&normalized)
+            || seen_urls.contains(&dedup_key)
+            || seen_urls.contains(&format!("{}/", dedup_key));
+        if normalized != internal_url("start") && !already_seen {
             let engine_label = match engine.as_str() {
                 "google" => "Google",
                 "github" => "GitHub",
                 _ => "DuckDuckGo",
             };
-            let label = if raw_query.contains('.') && !raw_query.contains(' ') {
-                format!("Open {}", normalized)
+            let lower_raw = trimmed_raw.to_ascii_lowercase();
+            let is_direct_url = lower_raw.starts_with("http://")
+                || lower_raw.starts_with("https://")
+                || lower_raw.starts_with(INTERNAL_SCHEME_PREFIX)
+                || lower_raw.starts_with("localhost")
+                || lower_raw.starts_with("127.0.0.1")
+                || lower_raw.starts_with("[::1]")
+                || (trimmed_raw.contains('.') && !trimmed_raw.contains(' ') && !trimmed_raw.ends_with('.'));
+            let (label, badge) = if is_direct_url {
+                (format!("Open {}", normalized), "Visit".to_string())
             } else {
-                format!("Search {} for \"{}\"", engine_label, raw_query.trim())
+                (format!("Search {} for \"{}\"", engine_label, trimmed_raw), engine_label.to_string())
             };
             out.push(OmniboxSuggestion {
                 title: label,
                 url: normalized,
-                kind: "search",
-                badge: engine_label.to_string(),
+                kind: if is_direct_url { "page" } else { "search" },
+                badge,
             });
         }
         out.truncate(9);
@@ -1986,6 +2000,7 @@ pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String 
         return match slug {
             "extensions/store" | "store" => internal_url("store"),
             "extensions" => internal_url("extensions"),
+            "passwords" | "password-manager" => internal_url("passwords"),
             "settings" => internal_url("settings"),
             "history" => internal_url("history"),
             "bookmarks" | "favorites" => internal_url("bookmarks"),
@@ -2002,6 +2017,7 @@ pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String 
         match slug {
             "extensions" => return internal_url("extensions"),
             "extensions/store" => return internal_url("store"),
+            "passwords" | "password-manager" => return internal_url("passwords"),
             "settings" => return internal_url("settings"),
             "history" => return internal_url("history"),
             "favorites" | "bookmarks" => return internal_url("bookmarks"),
@@ -2011,17 +2027,38 @@ pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String 
             _ => {}
         }
     }
-    if trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-        || is_internal_url(trimmed)
-        || trimmed.starts_with("chrome://")
+    let trimmed_lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = trimmed_lower
+        .strip_prefix("http://")
+        .map(|_| &trimmed[7..])
     {
+        return format!("http://{}", rest);
+    }
+    if let Some(rest) = trimmed_lower
+        .strip_prefix("https://")
+        .map(|_| &trimmed[8..])
+    {
+        return format!("https://{}", rest);
+    }
+    if is_internal_url(&trimmed_lower) {
+        return trimmed_lower;
+    }
+    if trimmed_lower.starts_with("chrome://") {
         return trimmed.to_string();
     }
-    if trimmed.starts_with("localhost:") || trimmed == "localhost" {
+    if trimmed_lower == "localhost"
+        || trimmed_lower.starts_with("localhost:")
+        || trimmed_lower.starts_with("localhost/")
+        || trimmed_lower == "127.0.0.1"
+        || trimmed_lower.starts_with("127.0.0.1:")
+        || trimmed_lower.starts_with("127.0.0.1/")
+        || trimmed_lower == "[::1]"
+        || trimmed_lower.starts_with("[::1]:")
+        || trimmed_lower.starts_with("[::1]/")
+    {
         return format!("http://{}", trimmed);
     }
-    if trimmed.contains('.') && !trimmed.contains(' ') {
+    if trimmed.contains('.') && !trimmed.contains(' ') && !trimmed.ends_with('.') && !trimmed.starts_with('.') {
         return format!("https://{}", trimmed);
     }
     let encoded = encode_query_component(trimmed);

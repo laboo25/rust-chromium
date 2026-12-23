@@ -142,6 +142,8 @@ export component OmniboxInput inherits Rectangle {
     callback edited(string);
     callback submitted(string);
     callback shift-submitted();
+    callback arrow-down();
+    callback arrow-up();
     callback escaped();
     callback focused();
     callback context-menu-requested(length, length);
@@ -150,6 +152,11 @@ export component OmniboxInput inherits Rectangle {
         root.focused();
         input.focus();
         input.select-all();
+    }
+
+    public function focus-input-no-select() {
+        root.focused();
+        input.focus();
     }
 
     public function select-all-input() {
@@ -196,7 +203,7 @@ export component OmniboxInput inherits Rectangle {
         input-type: root.is-password ? InputType.password : InputType.text;
         font-size: root.font-size;
         color: Theme.text-primary;
-        selection-background-color: Theme.accent-subtle;
+        selection-background-color: Theme.accent-primary.with-alpha(Theme.dark-mode ? 0.38 : 0.22);
         selection-foreground-color: Theme.text-primary;
         vertical-alignment: center;
         edited => { root.edited(self.text); }
@@ -204,6 +211,14 @@ export component OmniboxInput inherits Rectangle {
         key-pressed(ev) => {
             if (ev.text == Key.Return && ev.modifiers.shift) {
                 root.shift-submitted();
+                return EventResult.accept;
+            }
+            if (ev.text == Key.DownArrow) {
+                root.arrow-down();
+                return EventResult.accept;
+            }
+            if (ev.text == Key.UpArrow) {
+                root.arrow-up();
                 return EventResult.accept;
             }
             if (ev.text == Key.Escape) {

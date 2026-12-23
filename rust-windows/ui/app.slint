@@ -73,7 +73,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.80";
+    in-out property <string> app-version: "v0.1.0-alpha.81";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -99,6 +99,7 @@ export component AppWindow inherits Window {
     in-out property <length> dragging-origin-x: 0px;
     in-out property <int> pinned-tab-count: 0;
     in-out property <[OmniboxSuggestionData]> omnibox-suggestions: [];
+    in-out property <int> omnibox-selected-index: -1;
     in-out property <[OmniboxSuggestionData]> start-search-suggestions: [];
     in-out property <[ExtensionItemData]> extensions: [];
     in-out property <[ExtensionItemData]> filtered-extensions: [];
@@ -584,6 +585,11 @@ export component AppWindow inherits Window {
     public function focus-address-bar() {
         root.focus-parent-window-requested();
         address-bar.focus-input();
+    }
+
+    public function focus-address-bar-no-select() {
+        root.focus-parent-window-requested();
+        address-bar.focus-input-no-select();
     }
 
     public function focus-find-bar() {
@@ -1097,9 +1103,13 @@ export component AppWindow inherits Window {
                         height: 30px;
                         border-radius: Theme.radius-island;
                         background: address-bar.has-focus ? Theme.bg-surface : Theme.bg-input;
-                        border-width: address-bar.has-focus ? Theme.border-focus : 0px;
-                        border-color: address-bar.has-focus ? Theme.accent-primary : transparent;
-                        animate background, border-color { duration: Theme.anim-fast; }
+                        border-width: Theme.border-thin;
+                        border-color: address-bar.has-focus
+                            ? (root.active-tab-incognito ? Theme.incognito-accent : Theme.accent-primary)
+                            : Theme.border-hairline;
+                        drop-shadow-blur: address-bar.has-focus ? 6px : 0px;
+                        drop-shadow-color: (root.active-tab-incognito ? Theme.incognito-accent : Theme.accent-primary).with-alpha(0.22);
+                        animate background, border-color, drop-shadow-blur { duration: Theme.anim-fast; }
 
                         HorizontalLayout {
                             padding-left: 10px;
@@ -1150,7 +1160,11 @@ export component AppWindow inherits Window {
                                     border-radius: 11px;
                                     background: root.active-panel == "site-info"
                                         ? Theme.accent-subtle
-                                        : (site-info-touch.has-hover ? Theme.bg-surface-hover : transparent);
+                                        : (site-info-touch.has-hover
+                                            ? Theme.bg-surface-hover
+                                            : (!root.is-internal-page && !root.is-secure-https
+                                                ? Theme.status-warning.with-alpha(0.14)
+                                                : transparent));
                                     animate background { duration: Theme.anim-fast; }
 
                                     VectorIcon {
@@ -1180,18 +1194,51 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 height: 28px;
                                 text <=> root.url-input;
-                                placeholder: "Search or enter web address";
+                                placeholder: root.active-tab-incognito
+                                    ? "Search privately or enter web address"
+                                    : "Search or enter web address";
                                 font-size: Theme.font-body;
                                 focused => { root.focus-parent-window-requested(); }
-                                edited(val) => { root.omnibox-query-edited(val); }
-                                submitted(val) => {
-                                    if (root.active-panel == "omnibox") {
-                                        root.toggle-panel("");
+                                edited(val) => {
+                                    root.omnibox-selected-index = -1;
+                                    root.omnibox-query-edited(val);
+                                }
+                                arrow-down => {
+                                    if (root.active-panel == "omnibox" && root.omnibox-suggestions.length > 0) {
+                                        if (root.omnibox-selected-index < root.omnibox-suggestions.length - 1) {
+                                            root.omnibox-selected-index += 1;
+                                        } else {
+                                            root.omnibox-selected-index = 0;
+                                        }
                                     }
-                                    root.navigate-requested(val);
-                                    root-scope.focus();
+                                }
+                                arrow-up => {
+                                    if (root.active-panel == "omnibox" && root.omnibox-suggestions.length > 0) {
+                                        if (root.omnibox-selected-index > 0) {
+                                            root.omnibox-selected-index -= 1;
+                                        } else {
+                                            root.omnibox-selected-index = root.omnibox-suggestions.length - 1;
+                                        }
+                                    }
+                                }
+                                submitted(val) => {
+                                    if (root.active-panel == "omnibox" && root.omnibox-selected-index >= 0 && root.omnibox-selected-index < root.omnibox-suggestions.length) {
+                                        let target-url = root.omnibox-suggestions[root.omnibox-selected-index].url;
+                                        root.omnibox-selected-index = -1;
+                                        root.toggle-panel("");
+                                        root.navigate-requested(target-url);
+                                        root-scope.focus();
+                                    } else {
+                                        root.omnibox-selected-index = -1;
+                                        if (root.active-panel == "omnibox") {
+                                            root.toggle-panel("");
+                                        }
+                                        root.navigate-requested(val);
+                                        root-scope.focus();
+                                    }
                                 }
                                 escaped => {
+                                    root.omnibox-selected-index = -1;
                                     if (root.active-panel == "omnibox") {
                                         root.toggle-panel("");
                                     }
@@ -1228,8 +1275,9 @@ export component AppWindow inherits Window {
                                     icon-commands: RemixIcons.close-line;
                                     clicked => {
                                         root.url-input = "";
+                                        root.omnibox-selected-index = -1;
                                         root.omnibox-query-edited("");
-                                        address-bar.focus-input();
+                                        address-bar.focus-input-no-select();
                                     }
                                 }
                             }
@@ -1257,13 +1305,18 @@ export component AppWindow inherits Window {
                                     height: 24px;
                                     corner-radius: 12px;
                                     icon-size: 14px;
+                                    enabled: root.url-input != "";
+                                    active: root.url-input != "" && address-bar.has-focus;
                                     icon-commands: RemixIcons.arrow-right-line;
                                     clicked => {
-                                        if (root.active-panel == "omnibox") {
-                                            root.toggle-panel("");
+                                        if (root.url-input != "") {
+                                            root.omnibox-selected-index = -1;
+                                            if (root.active-panel == "omnibox") {
+                                                root.toggle-panel("");
+                                            }
+                                            root.navigate-requested(root.url-input);
+                                            root-scope.focus();
                                         }
-                                        root.navigate-requested(root.url-input);
-                                        root-scope.focus();
                                     }
                                 }
                             }
@@ -1895,18 +1948,44 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     height: 26px;
                                     border-radius: Theme.radius-tab;
-                                    background: Theme.bg-surface;
-                                    border-width: 1px;
+                                    background: split-omnibox.has-focus ? Theme.bg-surface : Theme.bg-input;
+                                    border-width: Theme.border-thin;
                                     border-color: split-omnibox.has-focus ? Theme.accent-primary : Theme.border-hairline;
+                                    animate background, border-color { duration: Theme.anim-fast; }
 
-                                    split-omnibox := OmniboxInput {
-                                        width: 100%;
-                                        height: 26px;
-                                        text <=> root.split-url;
-                                        placeholder: "Enter URL for split pane...";
-                                        font-size: Theme.font-ui;
-                                        focused => { root.focus-parent-window-requested(); }
-                                        submitted(val) => { root.split-navigate-requested(val); }
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 4px;
+                                        spacing: 4px;
+
+                                        split-omnibox := OmniboxInput {
+                                            horizontal-stretch: 1;
+                                            height: 24px;
+                                            text <=> root.split-url;
+                                            placeholder: "Enter URL for split pane...";
+                                            font-size: Theme.font-ui;
+                                            focused => { root.focus-parent-window-requested(); }
+                                            submitted(val) => {
+                                                root.split-navigate-requested(val);
+                                                root-scope.focus();
+                                            }
+                                            escaped => { root-scope.focus(); }
+                                        }
+
+                                        if split-omnibox.has-focus && root.split-url != "" : VerticalLayout {
+                                            alignment: center;
+                                            SvgIconButton {
+                                                width: 18px;
+                                                height: 18px;
+                                                corner-radius: 9px;
+                                                icon-size: 11px;
+                                                icon-commands: RemixIcons.close-line;
+                                                clicked => {
+                                                    root.split-url = "";
+                                                    split-omnibox.focus-input-no-select();
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 
@@ -2150,7 +2229,7 @@ export component AppWindow inherits Window {
                    root.active-panel == "tab-group-menu" ? 290px :
                    root.active-panel == "tab-manager" ? 356px :
                    root.active-panel == "site-info" ? 316px :
-                   root.active-panel == "omnibox" ? max(360px, min(680px, root.width - 340px)) :
+                   root.active-panel == "omnibox" ? max(320px, min(680px, root.width - (root.show-home-button ? 132px : 102px) - 180px)) :
                    root.active-panel == "ext-popup" ? (root.active-ext-popup-has-html ? min(max(260px, root.active-ext-popup-width + 2px), min(802px, root.width - 24px)) : 360px) :
                    root.active-panel == "extensions" ? 344px :
                    root.active-panel == "ext-installed" ? 336px :
@@ -2198,7 +2277,7 @@ export component AppWindow inherits Window {
                                 : (root.active-panel == "page-menu"
                                     ? max(8px, min(root.width - self.width - 8px, root.ctx-page-x * 1px))
                                     : ((root.active-panel == "omnibox" || root.active-panel == "site-info")
-                                        ? 132px
+                                        ? max(8px, min(root.width - self.width - 8px, root.show-home-button ? 132px : 102px))
                                         : max(12px, min(root.width - self.width - 8px,
                                             (root.active-panel == "extensions" || root.active-panel == "ext-popup" || root.active-panel == "ext-installed") ? root.width - self.width - 162px :
                                             root.active-panel == "downloads"  ? root.width - self.width - 134px :
@@ -2218,21 +2297,106 @@ export component AppWindow inherits Window {
 
                 // OMNIBOX SUGGESTIONS
                 if root.active-panel == "omnibox" : VerticalLayout {
-                    spacing: 1px;
+                    spacing: 2px;
 
-                    for s in root.omnibox-suggestions : MenuRowButton {
-                        title: s.title;
-                        subtitle: s.url;
-                        shortcut: s.badge;
-                        icon-commands: s.kind == "bookmark" ? RemixIcons.star-fill :
-                                       s.kind == "history" ? RemixIcons.history-line :
-                                       s.kind == "page" ? RemixIcons.window-line :
-                                                          RemixIcons.search-line;
-                        active: s.kind == "bookmark" || s.kind == "history" || s.kind == "page";
-                        clicked => {
-                            root.toggle-panel("");
-                            root.navigate-requested(s.url);
-                            root-scope.focus();
+                    for s[idx] in root.omnibox-suggestions : Rectangle {
+                        property <bool> is-selected: idx == root.omnibox-selected-index;
+                        height: 40px;
+                        border-radius: Theme.radius-sm;
+                        background: is-selected
+                            ? Theme.accent-subtle
+                            : (omni-row-touch.has-hover ? Theme.bg-surface-hover : transparent);
+                        border-width: Theme.border-thin;
+                        border-color: is-selected ? Theme.accent-primary.with-alpha(0.35) : transparent;
+                        animate background, border-color { duration: Theme.anim-fast; }
+
+                        omni-row-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.omnibox-selected-index = -1;
+                                root.toggle-panel("");
+                                root.navigate-requested(s.url);
+                                root-scope.focus();
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 24px;
+                                    height: 24px;
+                                    border-radius: 12px;
+                                    background: s.kind == "bookmark"
+                                        ? Theme.status-warning.with-alpha(0.14)
+                                        : (s.kind == "tab" || s.kind == "page"
+                                            ? Theme.accent-subtle
+                                            : Theme.bg-input);
+
+                                    VectorIcon {
+                                        width: 100%;
+                                        height: 100%;
+                                        icon-size: 13px;
+                                        icon-commands: s.kind == "bookmark" ? RemixIcons.star-fill :
+                                                       s.kind == "history" ? RemixIcons.history-line :
+                                                       s.kind == "tab" ? RemixIcons.window-line :
+                                                       s.kind == "page" ? RemixIcons.global-line :
+                                                                          RemixIcons.search-line;
+                                        icon-color: s.kind == "bookmark" ? Theme.status-warning :
+                                                    s.kind == "history" ? Theme.text-secondary :
+                                                    Theme.accent-primary;
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 1px;
+
+                                Text {
+                                    text: s.title;
+                                    color: is-selected ? Theme.accent-primary : Theme.text-primary;
+                                    font-size: Theme.font-ui;
+                                    font-weight: is-selected ? 600 : 500;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: s.url;
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.font-micro;
+                                    overflow: elide;
+                                }
+                            }
+
+                            if s.badge != "" : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 18px;
+                                    border-radius: Theme.radius-xs;
+                                    background: is-selected
+                                        ? Theme.accent-primary.with-alpha(0.14)
+                                        : Theme.bg-input;
+
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        Text {
+                                            text: s.badge;
+                                            color: is-selected ? Theme.accent-primary : Theme.text-secondary;
+                                            font-size: Theme.font-micro;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -2251,6 +2415,7 @@ export component AppWindow inherits Window {
                             borderless: true;
                             label: "History (Ctrl+H)";
                             clicked => {
+                                root.omnibox-selected-index = -1;
                                 root.toggle-panel("");
                                 root.navigate-requested(Theme.url-history);
                                 root-scope.focus();
@@ -2263,6 +2428,7 @@ export component AppWindow inherits Window {
                             label: "Clear History...";
                             danger: true;
                             clicked => {
+                                root.omnibox-selected-index = -1;
                                 root.toggle-panel("clear-history");
                             }
                         }
@@ -3320,12 +3486,14 @@ export component AppWindow inherits Window {
                         title: "Clear Address Bar";
                         enabled: root.url-input != "";
                         clicked => {
-                            root.url-input = "";
-                            root.omnibox-query-edited("");
-                            address-bar.focus-input();
                             root.toggle-panel("");
+                            root.url-input = "";
+                            root.omnibox-selected-index = -1;
+                            root.omnibox-query-edited("");
+                            address-bar.focus-input-no-select();
                         }
                     }
+                    if !root.is-internal-page : MenuDivider {}
                     if !root.is-internal-page : MenuRowButton {
                         compact: true;
                         icon-commands: root.is-bookmarked ? RemixIcons.star-fill : RemixIcons.star-line;

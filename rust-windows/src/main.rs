@@ -2205,6 +2205,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = c.ui() else {
                 return;
             };
+            ui.set_omnibox_selected_index(-1);
             let trimmed = query.trim();
             if trimmed.is_empty() {
                 ui.set_omnibox_suggestions(ModelRc::from(Rc::new(VecModel::from(Vec::<
@@ -3537,12 +3538,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let clip = read_clipboard_text();
                 let trimmed = clip.trim();
                 let has_text = !trimmed.is_empty();
-                let looks_like_url = trimmed.starts_with("http://")
-                    || trimmed.starts_with("https://")
-                    || trimmed.starts_with("kestrel://")
-                    || trimmed.starts_with("edge://")
-                    || trimmed.starts_with("localhost")
-                    || (trimmed.contains('.') && !trimmed.contains(' '));
+                let lower = trimmed.to_ascii_lowercase();
+                let is_local_host = lower == "localhost"
+                    || lower.starts_with("localhost:")
+                    || lower.starts_with("localhost/")
+                    || lower == "127.0.0.1"
+                    || lower.starts_with("127.0.0.1:")
+                    || lower.starts_with("127.0.0.1/")
+                    || lower == "[::1]"
+                    || lower.starts_with("[::1]:")
+                    || lower.starts_with("[::1]/");
+                let looks_like_domain = lower.contains('.')
+                    && !lower.contains(' ')
+                    && !lower.contains('\r')
+                    && !lower.contains('\n')
+                    && !lower.starts_with('.')
+                    && !lower.ends_with('.');
+                let looks_like_url = lower.starts_with("http://")
+                    || lower.starts_with("https://")
+                    || lower.starts_with("kestrel://")
+                    || lower.starts_with("edge://")
+                    || lower.starts_with("chrome://")
+                    || is_local_host
+                    || looks_like_domain;
                 ui.set_clipboard_has_text(has_text);
                 ui.set_paste_go_label(SharedString::from(if looks_like_url {
                     "Paste and Go"
@@ -3561,7 +3579,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 copy_string_to_clipboard(&val);
                 ui.set_url_input(SharedString::from(""));
                 ui.invoke_omnibox_query_edited(SharedString::from(""));
-                ui.invoke_focus_address_bar();
+                ui.invoke_focus_address_bar_no_select();
             }
         });
     }
@@ -3585,7 +3603,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let clean = clip.replace(['\r', '\n'], " ");
                     ui.set_url_input(SharedString::from(clean.as_str()));
                     ui.invoke_omnibox_query_edited(SharedString::from(clean.as_str()));
-                    ui.invoke_focus_address_bar();
+                    ui.invoke_focus_address_bar_no_select();
                 }
             }
         });
@@ -3595,9 +3613,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_url_menu_paste_and_go_requested(move || {
             let clip = read_clipboard_text();
-            let clean = clip.trim();
-            if !clean.is_empty() {
-                let _ = navigate_active_tab_and_sync(&c, clean, false);
+            let normalized = if clip.contains('\r') || clip.contains('\n') {
+                let joined = clip.replace(['\r', '\n'], "");
+                let jl = joined.trim().to_ascii_lowercase();
+                if jl.starts_with("http://")
+                    || jl.starts_with("https://")
+                    || jl.starts_with("kestrel://")
+                    || jl.starts_with("edge://")
+                    || jl.starts_with("chrome://")
+                {
+                    joined
+                } else {
+                    clip.replace(['\r', '\n'], " ")
+                }
+            } else {
+                clip
+            };
+            let clean = normalized.trim();
+            if clean.is_empty() {
+                return;
+            }
+            if is_omnibox_external_protocol_input(clean) {
+                if let Some(tab) = c.tm.active_tab() {
+                    let inc = c.is_incognito_window || tab.is_incognito;
+                    c.eng
+                        .queue_external_protocol_from_ui(&tab.id, &tab.url, clean, inc);
+                    if let Some(ui) = c.ui() {
+                        c.sync(&ui, true);
+                    }
+                    return;
+                }
+            }
+            if let Some(tab) = navigate_active_tab_and_sync(&c, clean, false) {
+                let _ = c.cb.dispatch(
+                    "navigation",
+                    &BrowserCommand::Navigate {
+                        tab_id: tab.id,
+                        url: tab.url,
+                    },
+                );
             }
         });
     }
