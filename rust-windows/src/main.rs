@@ -437,6 +437,63 @@ fn compute_popup_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
     Some((px, py, pw, ph))
 }
 
+#[cfg(target_os = "windows")]
+fn is_vk_down(vk: u16) -> bool {
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) < 0 }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_vk_down(_vk: u16) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn cursor_client_pos(hwnd: isize) -> Option<(i32, i32)> {
+    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    if hwnd == 0 {
+        return None;
+    }
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        if GetCursorPos(&mut pt) == 0 {
+            return None;
+        }
+        if ScreenToClient(hwnd as HWND, &mut pt) == 0 {
+            return None;
+        }
+    }
+    Some((pt.x, pt.y))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn cursor_client_pos(_hwnd: isize) -> Option<(i32, i32)> {
+    None
+}
+
+fn is_dismissible_context_panel(panel: &str) -> bool {
+    matches!(
+        panel,
+        "page-menu" | "tab-menu" | "tab-group-menu" | "url-menu" | "menu" | "site-info" | "users"
+    )
+}
+
+#[cfg(target_os = "windows")]
+const VK_LEFT_BTN: u16 = windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON;
+#[cfg(not(target_os = "windows"))]
+const VK_LEFT_BTN: u16 = 0x01;
+
+#[cfg(target_os = "windows")]
+const VK_MID_BTN: u16 = windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_MBUTTON;
+#[cfg(not(target_os = "windows"))]
+const VK_MID_BTN: u16 = 0x04;
+
+#[cfg(target_os = "windows")]
+const VK_ESC_KEY: u16 = windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+#[cfg(not(target_os = "windows"))]
+const VK_ESC_KEY: u16 = 0x1B;
+
 fn compute_status_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
     if !ui.get_has_visible_status() {
         return None;
@@ -1144,48 +1201,153 @@ fn extract_display_domain(url: &str) -> String {
     }
 }
 
+const WALLPAPER_MAX_WIDTH: u32 = 1600;
+const WALLPAPER_MAX_HEIGHT: u32 = 900;
+const WALLPAPER_JPEG_QUALITY: u8 = 82;
+const WALLPAPER_MAX_FILE_BYTES: u64 = 40 * 1024 * 1024;
+const WALLPAPER_MAX_DIMENSION: u32 = 16384;
+const WALLPAPER_MAX_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
+
+fn builtin_wallpaper_bytes(preset: &str) -> Option<&'static [u8]> {
+    match preset {
+        "wall_alpine" => Some(include_bytes!("../assets/wallpapers/alpine.jpg")),
+        "wall_dunes" => Some(include_bytes!("../assets/wallpapers/dunes.jpg")),
+        "wall_coast" => Some(include_bytes!("../assets/wallpapers/coast.jpg")),
+        "wall_pine" => Some(include_bytes!("../assets/wallpapers/pine.jpg")),
+        "wall_fjord" => Some(include_bytes!("../assets/wallpapers/fjord.jpg")),
+        "wall_glass" => Some(include_bytes!("../assets/wallpapers/glass.jpg")),
+        _ => None,
+    }
+}
+
+fn is_builtin_wallpaper_preset(preset: &str) -> bool {
+    builtin_wallpaper_bytes(preset).is_some()
+}
+
+fn decode_and_resize_wallpaper_bytes(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(WALLPAPER_MAX_DIMENSION);
+    limits.max_image_height = Some(WALLPAPER_MAX_DIMENSION);
+    limits.max_alloc = Some(WALLPAPER_MAX_ALLOC_BYTES);
+
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    if img.width() == 0 || img.height() == 0 {
+        return None;
+    }
+    if img.width() > WALLPAPER_MAX_WIDTH || img.height() > WALLPAPER_MAX_HEIGHT {
+        Some(img.resize(
+            WALLPAPER_MAX_WIDTH,
+            WALLPAPER_MAX_HEIGHT,
+            image::imageops::FilterType::Triangle,
+        ))
+    } else {
+        Some(img)
+    }
+}
+
+fn remove_old_wallpaper_files(app_data_dir: &std::path::Path) {
+    for ext in ["png", "jpg", "jpeg", "webp", "bmp", "gif"] {
+        let candidate = app_data_dir.join(format!("newtab-wallpaper.{}", ext));
+        if candidate.exists() {
+            let _ = std::fs::remove_file(candidate);
+        }
+    }
+}
+
+fn save_resized_wallpaper(
+    src_path: &std::path::Path,
+    app_data_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let meta = std::fs::metadata(src_path).map_err(|e| e.to_string())?;
+    if meta.len() > WALLPAPER_MAX_FILE_BYTES {
+        return Err("Image file exceeds 40 MB limit".to_string());
+    }
+    let bytes = std::fs::read(src_path).map_err(|e| e.to_string())?;
+    let resized = decode_and_resize_wallpaper_bytes(&bytes)
+        .ok_or_else(|| "Unable to decode selected image".to_string())?;
+    let rgb = resized.to_rgb8();
+    let mut encoded = Vec::new();
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, WALLPAPER_JPEG_QUALITY);
+    encoder
+        .encode(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
+    remove_old_wallpaper_files(app_data_dir);
+    let dest_path = app_data_dir.join("newtab-wallpaper.jpg");
+    std::fs::write(&dest_path, encoded).map_err(|e| e.to_string())?;
+    Ok(dest_path)
+}
+
+fn dynamic_image_to_slint(img: image::DynamicImage) -> Option<slint::Image> {
+    let rgba = img.into_rgba8();
+    let width = rgba.width();
+    let height = rgba.height();
+    if width == 0 || height == 0 {
+        None
+    } else {
+        let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            rgba.as_raw(),
+            width,
+            height,
+        );
+        Some(slint::Image::from_rgba8(buf))
+    }
+}
+
 fn load_wallpaper_image_cached(
-    path: &str,
+    preset: &str,
+    custom_path: &str,
     cache: &Rc<RefCell<(String, Option<slint::Image>)>>,
 ) -> Option<slint::Image> {
-    let clean = path.trim();
-    if clean.is_empty() {
+    let cache_key = if is_builtin_wallpaper_preset(preset) {
+        format!("builtin:{}", preset)
+    } else if preset == "image" {
+        let clean = custom_path.trim();
+        if clean.is_empty() {
+            String::new()
+        } else {
+            format!("file:{}", clean)
+        }
+    } else {
+        String::new()
+    };
+
+    if cache_key.is_empty() {
         let mut slot = cache.borrow_mut();
-        if !slot.0.is_empty() {
+        if !slot.0.is_empty() || slot.1.is_some() {
             *slot = (String::new(), None);
         }
         return None;
     }
+
     {
         let slot = cache.borrow();
-        if slot.0 == clean {
+        if slot.0 == cache_key {
             return slot.1.clone();
         }
     }
-    let decoded = std::fs::read(clean)
-        .ok()
-        .and_then(|bytes| image::load_from_memory(&bytes).ok())
-        .and_then(|img| {
-            let resized = if img.width() > 1920 || img.height() > 1080 {
-                img.resize(1920, 1080, image::imageops::FilterType::Triangle)
-            } else {
-                img
-            };
-            let rgba = resized.into_rgba8();
-            let width = rgba.width();
-            let height = rgba.height();
-            if width == 0 || height == 0 {
-                None
-            } else {
-                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                    rgba.as_raw(),
-                    width,
-                    height,
-                );
-                Some(slint::Image::from_rgba8(buf))
-            }
-        });
-    *cache.borrow_mut() = (clean.to_string(), decoded.clone());
+
+    let decoded = if let Some(builtin_bytes) = builtin_wallpaper_bytes(preset) {
+        decode_and_resize_wallpaper_bytes(builtin_bytes).and_then(dynamic_image_to_slint)
+    } else {
+        let clean = custom_path.trim();
+        std::fs::read(clean)
+            .ok()
+            .filter(|b| (b.len() as u64) <= WALLPAPER_MAX_FILE_BYTES)
+            .and_then(|bytes| decode_and_resize_wallpaper_bytes(&bytes))
+            .and_then(dynamic_image_to_slint)
+    };
+    *cache.borrow_mut() = (cache_key, decoded.clone());
     decoded
 }
 
@@ -4844,22 +5006,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
             if let Some(src_path) = modules::settings_store::pick_wallpaper_image_file(hwnd) {
-                let ext = src_path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.to_ascii_lowercase())
-                    .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"))
-                    .unwrap_or_else(|| "png".to_string());
-                let _ = std::fs::create_dir_all(&c.app_data_dir);
-                let dest_path = c.app_data_dir.join(format!("newtab-wallpaper.{}", ext));
-                if std::fs::copy(&src_path, &dest_path).is_ok() {
-                    *c.cached_bg_image.borrow_mut() = (String::new(), None);
-                    let dest_str = dest_path.to_string_lossy().to_string();
-                    c.ss.update(|s| {
-                        s.newtab_bg_image_path = dest_str;
-                        s.newtab_bg_preset = "image".to_string();
-                    });
-                    c.sync(&ui, false);
+                match save_resized_wallpaper(&src_path, &c.app_data_dir) {
+                    Ok(dest_path) => {
+                        *c.cached_bg_image.borrow_mut() = (String::new(), None);
+                        let dest_str = dest_path.to_string_lossy().to_string();
+                        c.ss.update(|s| {
+                            s.newtab_bg_image_path = dest_str;
+                            s.newtab_bg_preset = "image".to_string();
+                        });
+                        c.sync(&ui, false);
+                    }
+                    Err(err) => {
+                        trace_log(&format!("wallpaper_resize_failed err={}", err));
+                    }
                 }
             }
         });
@@ -4869,6 +5028,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_clear_newtab_bg_image_requested(move || {
             *c.cached_bg_image.borrow_mut() = (String::new(), None);
+            remove_old_wallpaper_files(&c.app_data_dir);
             c.ss.update(|s| {
                 s.newtab_bg_preset = "default".to_string();
                 s.newtab_bg_image_path.clear();
@@ -5746,6 +5906,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let last_tooltip_cutout = Rc::new(RefCell::new((0i32, 0i32, 0i32, 0i32)));
         let last_ext_popup = Rc::new(RefCell::new((false, 0i32, 0i32, 0i32, 0i32)));
         let last_child_focused = Cell::new(false);
+        let last_lbtn_down = Cell::new(false);
+        let last_mbtn_down = Cell::new(false);
+        let last_esc_down = Cell::new(false);
+        let page_menu_opened_at: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+        let last_page_menu_tab = Rc::new(RefCell::new(String::new()));
+        let last_page_menu_url = Rc::new(RefCell::new(String::new()));
         let last_dl_epoch = Cell::new(c.ds.change_epoch());
         let zoom_poll_tick = Cell::new(0u8);
 
@@ -5756,6 +5922,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let Some(ui) = c.ui() else {
                     return;
                 };
+                let lbtn_down = is_vk_down(VK_LEFT_BTN);
+                let mbtn_down = is_vk_down(VK_MID_BTN);
+                let esc_down = is_vk_down(VK_ESC_KEY);
+                let lbtn_pressed = lbtn_down && !last_lbtn_down.get();
+                let mbtn_pressed = mbtn_down && !last_mbtn_down.get();
+                let esc_pressed = esc_down && !last_esc_down.get();
+                last_lbtn_down.set(lbtn_down);
+                last_mbtn_down.set(mbtn_down);
+                last_esc_down.set(esc_down);
+
+                let active_panel_now = ui.get_active_panel();
+                if is_dismissible_context_panel(active_panel_now.as_str()) {
+                    let opened_grace_ok = if active_panel_now == "page-menu" {
+                        page_menu_opened_at
+                            .get()
+                            .map(|t| t.elapsed() >= Duration::from_millis(90))
+                            .unwrap_or(true)
+                    } else {
+                        true
+                    };
+                    let mut should_dismiss = esc_pressed;
+                    if !should_dismiss && active_panel_now == "page-menu" {
+                        if let Some(active_tab_now) = c.tm.active_tab() {
+                            let saved_tid = last_page_menu_tab.borrow();
+                            let saved_url = last_page_menu_url.borrow();
+                            if !saved_tid.is_empty()
+                                && saved_tid.as_str() != "__split_pane__"
+                                && (saved_tid.as_str() != active_tab_now.id.as_str()
+                                    || (!saved_url.is_empty()
+                                        && saved_url.as_str() != active_tab_now.url.as_str()))
+                            {
+                                should_dismiss = true;
+                            }
+                        }
+                    }
+                    if !should_dismiss && opened_grace_ok && (lbtn_pressed || mbtn_pressed) {
+                        if let (Some(hwnd), Some((px, py, pw, ph))) = (
+                            resolve_win32_hwnd(ui.window()),
+                            compute_popup_cutout(&ui),
+                        ) {
+                            if let Some((cx, cy)) = cursor_client_pos(hwnd) {
+                                let inside = cx >= px - 2
+                                    && cx <= px + pw + 2
+                                    && cy >= py - 2
+                                    && cy <= py + ph + 2;
+                                if !inside {
+                                    should_dismiss = true;
+                                }
+                            }
+                        }
+                    }
+                    if should_dismiss {
+                        ui.set_active_panel(SharedString::from(""));
+                        ui.invoke_panel_changed(SharedString::from(""));
+                        page_menu_opened_at.set(None);
+                    }
+                } else {
+                    page_menu_opened_at.set(None);
+                }
+
                 let cef_got_focus = c.eng.take_cef_got_focus();
                 let child_focused = c.eng.is_child_hwnd_focused();
                 let grace_active = c.eng.is_parent_focus_grace_active();
@@ -5773,6 +5999,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     {
                         ui.set_active_panel(SharedString::from(""));
                         ui.invoke_panel_changed(SharedString::from(""));
+                        page_menu_opened_at.set(None);
                     }
                 }
                 last_child_focused.set(child_focused);
@@ -6564,6 +6791,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_ctx_page_is_loading(ctx_loading);
                     ui.set_ctx_page_bookmarked(ctx_bm);
                     ui.set_page_menu_more_open(false);
+                    page_menu_opened_at.set(Some(Instant::now()));
+                    *last_page_menu_tab.borrow_mut() = c.ctx_page_target.borrow().0.clone();
+                    *last_page_menu_url.borrow_mut() = if is_split_ctx {
+                        ui.get_split_url().to_string()
+                    } else {
+                        c.tm.active_tab().map(|t| t.url).unwrap_or_default()
+                    };
+                    last_lbtn_down.set(is_vk_down(VK_LEFT_BTN));
+                    last_mbtn_down.set(is_vk_down(VK_MID_BTN));
+                    last_esc_down.set(is_vk_down(VK_ESC_KEY));
                     c.eng.set_ui_holds_focus(true);
                     c.eng.focus_parent_window();
                     ui.set_active_panel(SharedString::from("page-menu"));
@@ -6785,8 +7022,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.run()?;
     trace_log("app_run_exit");
     ctx.persist_session();
-    registry.shutdown_all()?;
+    // Mark clean exit once the UI event loop exits and session state is saved.
+    // Real SEH/VEH/panic crashes during teardown still write `crash-unseen.flag`,
+    // so only false-positive "Unclean Shutdown" flags from slow/OS-reaped CEF teardown are avoided.
     crash_reporter::mark_clean_exit(primary_window);
+    trace_log("registry_shutdown_start");
+    registry.shutdown_all()?;
     trace_log("shutdown_done");
     Ok(())
 }
@@ -6874,8 +7115,15 @@ fn sync_ui_from_state(
         ui.set_startup_url(SharedString::from(settings.startup_url.clone()));
     }
 
-    let bg_img = load_wallpaper_image_cached(&settings.newtab_bg_image_path, cached_bg_image);
-    let effective_preset = if settings.newtab_bg_preset == "image" && bg_img.is_none() {
+    let bg_img = load_wallpaper_image_cached(
+        &settings.newtab_bg_preset,
+        &settings.newtab_bg_image_path,
+        cached_bg_image,
+    );
+    let effective_preset = if (settings.newtab_bg_preset == "image"
+        || is_builtin_wallpaper_preset(&settings.newtab_bg_preset))
+        && bg_img.is_none()
+    {
         "default".to_string()
     } else {
         settings.newtab_bg_preset.clone()

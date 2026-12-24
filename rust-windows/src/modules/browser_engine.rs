@@ -4484,29 +4484,35 @@ unsafe extern "system" fn cmh_run_context_menu(
     let link_url = (*params)
         .get_unfiltered_link_url
         .map(|f| consume_cef_userfree_string(f(params)))
+        .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| {
             (*params)
                 .get_link_url
                 .map(|f| consume_cef_userfree_string(f(params)))
+                .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         })
         .unwrap_or_default();
     let src_url = (*params)
         .get_source_url
         .map(|f| consume_cef_userfree_string(f(params)))
+        .map(|s| s.trim().to_string())
         .unwrap_or_default();
     let page_url = (*params)
         .get_page_url
         .map(|f| consume_cef_userfree_string(f(params)))
+        .map(|s| s.trim().to_string())
         .unwrap_or_default();
     let selection_text = (*params)
         .get_selection_text
         .map(|f| consume_cef_userfree_string(f(params)))
+        .map(|s| s.trim().to_string())
         .unwrap_or_default();
     let title_text = (*params)
         .get_title_text
         .map(|f| consume_cef_userfree_string(f(params)))
+        .map(|s| s.trim().to_string())
         .unwrap_or_default();
     let edit_state_flags = (*params)
         .get_edit_state_flags
@@ -4524,6 +4530,16 @@ unsafe extern "system" fn cmh_run_context_menu(
     let bid = cef_browser_id(browser);
     if let Ok(mut shared) = shared_state().lock() {
         if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
+            trace_log(&format!(
+                "ctx_menu tab={} x={} y={} link={} img={} sel={} edit={}",
+                tab_id,
+                x,
+                y,
+                !link_url.is_empty(),
+                is_image,
+                !selection_text.is_empty(),
+                is_editable
+            ));
             shared.last_context_menu = Some((tab_id.clone(), x, y));
             shared.pending_context_menus.push(PageContextMenuEvent {
                 tab_id,
@@ -11130,12 +11146,18 @@ impl BrowserModule for BrowserEngineModule {
             }
         }
         if self.is_cef_ready() {
-            if let Ok(guard) = self.cef_api.lock() {
-                if let Some(api) = guard.as_ref() {
-                    if let Some(shutdown_fn) = api.shutdown {
-                        unsafe { shutdown_fn() };
-                    }
-                }
+            if !popup_ptrs.is_empty() || !tab_ids.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+            let shutdown_fn = self
+                .cef_api
+                .lock()
+                .ok()
+                .and_then(|guard| guard.as_ref().and_then(|api| api.shutdown));
+            if let Some(shutdown_fn) = shutdown_fn {
+                trace_log("shutdown_cef_start");
+                unsafe { shutdown_fn() };
+                trace_log("shutdown_cef_done");
             }
         }
         if let Ok(mut ap) = self.app_ptr.lock() {

@@ -6,6 +6,7 @@ import {
     DownloadItemData,
     SpeedDialItemData,
     BadgeChip,
+    BackgroundGalleryPicker,
     CompactActionButton,
     DownloadProgressBar,
     EmptyStateCard,
@@ -27,7 +28,7 @@ import { HistoryPage } from "./history_page.slint";
 
 export component BrowserSystemPages inherits Rectangle {
     in property <string> active-page: Theme.url-settings;
-    in property <string> app-version: "v0.1.0-alpha.87";
+    in property <string> app-version: "v0.1.0-alpha.90";
     in property <bool> show-home-button: true;
     in property <bool> developer-mode: false;
     in property <string> default-search-engine: "duckduckgo";
@@ -1045,58 +1046,15 @@ export component BrowserSystemPages inherits Rectangle {
                         }
 
                         SectionCard {
-                            title: "Home Page Background & Wallpaper";
+                            title: "Home Page Background & Wallpaper Library";
 
-                            HorizontalLayout {
-                                spacing: Theme.space-md;
-                                alignment: start;
-
-                                FilterPillButton {
-                                    label: "Default";
-                                    active: root.newtab-bg-preset == "default";
-                                    clicked => { root.set-background-preset("default"); }
-                                }
-                                FilterPillButton {
-                                    label: "Aurora";
-                                    active: root.newtab-bg-preset == "aurora";
-                                    clicked => { root.set-background-preset("aurora"); }
-                                }
-                                FilterPillButton {
-                                    label: "Sunset";
-                                    active: root.newtab-bg-preset == "sunset";
-                                    clicked => { root.set-background-preset("sunset"); }
-                                }
-                                FilterPillButton {
-                                    label: "Forest";
-                                    active: root.newtab-bg-preset == "forest";
-                                    clicked => { root.set-background-preset("forest"); }
-                                }
-                                FilterPillButton {
-                                    label: "Midnight";
-                                    active: root.newtab-bg-preset == "midnight";
-                                    clicked => { root.set-background-preset("midnight"); }
-                                }
-                                FilterPillButton {
-                                    label: "Soft Paper";
-                                    active: root.newtab-bg-preset == "paper";
-                                    clicked => { root.set-background-preset("paper"); }
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: Theme.space-md;
-                                alignment: start;
-
-                                CompactActionButton {
-                                    label: "Choose Wallpaper Image from PC...";
-                                    primary: true;
-                                    clicked => { root.pick-background-image(); }
-                                }
-
-                                if root.newtab-has-bg-image || root.newtab-bg-preset != "default" : CompactActionButton {
-                                    label: "Reset Background";
-                                    clicked => { root.clear-background-image(); }
-                                }
+                            BackgroundGalleryPicker {
+                                active-preset: root.newtab-bg-preset;
+                                has-custom-image: root.newtab-has-bg-image;
+                                compact: false;
+                                preset-selected(preset) => { root.set-background-preset(preset); }
+                                pick-custom-image => { root.pick-background-image(); }
+                                reset-background => { root.clear-background-image(); }
                             }
                         }
 

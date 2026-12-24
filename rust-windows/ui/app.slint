@@ -45,7 +45,8 @@ import {
     IslandColorPicker,
     IslandOptionRow,
     DialogFooter,
-    FormField
+    FormField,
+    BackgroundGalleryPicker
 } from "components/reusable.slint";
 
 export {
@@ -75,7 +76,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.87";
+    in-out property <string> app-version: "v0.1.0-alpha.90";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -320,6 +321,10 @@ export component AppWindow inherits Window {
     in-out property <bool> save-login-is-update: false;
     in-out property <bool> ctx-can-select-all: true;
     in-out property <bool> page-menu-more-open: false;
+    private property <bool> ctx-has-link: root.ctx-link-url != "";
+    private property <bool> ctx-has-image: root.ctx-page-is-image && root.ctx-src-url != "";
+    private property <bool> ctx-has-selection: root.ctx-selection-text != "";
+    private property <bool> ctx-is-plain-page: !root.ctx-has-link && !root.ctx-has-image && !root.ctx-page-editable && !root.ctx-has-selection;
 
     out property <bool> has-visible-popup: root.active-panel != "" && (root.active-panel != "omnibox" || root.omnibox-suggestions.length > 0);
     out property <float> popup-rect-x: root.has-visible-popup ? popup-card.x / 1px : 0.0;
@@ -2366,7 +2371,7 @@ export component AppWindow inherits Window {
                    root.active-panel == "save-login" ? 336px :
                    root.active-panel == "history" ? 368px :
                    root.active-panel == "clear-history" ? 368px :
-                   root.active-panel == "customize" ? min(360px, root.width - 32px) :
+                   root.active-panel == "customize" ? min(392px, root.width - 32px) :
                    root.active-panel == "add-shortcut" ? min(380px, root.width - 32px) :
                    root.active-panel == "cert-warning" ? 430px :
                    root.active-panel == "js-dialog" ? 420px :
@@ -3872,11 +3877,16 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // BROWSER PAGE RIGHT-CLICK CONTEXT MENU (intercepted from Chromium CEF)
+                // BROWSER PAGE RIGHT-CLICK CONTEXT MENU
+                // Modeled after Chromium's open-source RenderViewContextMenu
+                // (chrome/browser/renderer_context_menu/render_view_context_menu.cc):
+                // show ONLY the items relevant to the clicked context (Link, Image,
+                // Editable, Selection, or Plain Page) with zero duplicate actions.
                 if root.active-panel == "page-menu" : VerticalLayout {
                     spacing: 1px;
 
-                    if root.ctx-link-url != "" : VerticalLayout {
+                    // 1. LINK CONTEXT
+                    if root.ctx-has-link : VerticalLayout {
                         spacing: 1px;
                         MenuRowButton {
                             compact: true;
@@ -3936,7 +3946,7 @@ export component AppWindow inherits Window {
                         MenuRowButton {
                             compact: true;
                             icon-commands: RemixIcons.file-copy-line;
-                            title: "Copy link";
+                            title: "Copy link address";
                             clicked => {
                                 root.copy-text-requested(root.ctx-link-url);
                                 root.toggle-panel("");
@@ -3951,26 +3961,18 @@ export component AppWindow inherits Window {
                                 root.toggle-panel("");
                             }
                         }
-                        MenuDivider {}
                     }
 
-                    if root.ctx-page-is-image && root.ctx-src-url != "" : VerticalLayout {
+                    // 2. IMAGE CONTEXT (standalone or combined with Link, matching Chromium)
+                    if root.ctx-has-image : VerticalLayout {
                         spacing: 1px;
+                        if root.ctx-has-link : MenuDivider {}
                         MenuRowButton {
                             compact: true;
                             icon-commands: RemixIcons.image-line;
                             title: "Open image in new tab";
                             clicked => {
                                 root.open-url-new-tab-requested(root.ctx-src-url);
-                                root.toggle-panel("");
-                            }
-                        }
-                        MenuRowButton {
-                            compact: true;
-                            icon-commands: RemixIcons.window-line;
-                            title: "Open image in new window";
-                            clicked => {
-                                root.page-menu-action-requested("open_image_new_window");
                                 root.toggle-panel("");
                             }
                         }
@@ -4010,46 +4012,12 @@ export component AppWindow inherits Window {
                                 root.toggle-panel("");
                             }
                         }
-                        MenuDivider {}
                     }
 
-                    if root.ctx-selection-text != "" : VerticalLayout {
-                        spacing: 1px;
-                        MenuRowButton {
-                            compact: true;
-                            icon-commands: RemixIcons.file-copy-line;
-                            title: "Copy";
-                            shortcut: "Ctrl+C";
-                            clicked => {
-                                root.copy-text-requested(root.ctx-selection-text);
-                                root.toggle-panel("");
-                            }
-                        }
-                        MenuRowButton {
-                            compact: true;
-                            icon-commands: RemixIcons.search-line;
-                            title: root.ctx-selection-preview != ""
-                                ? ("Search \"" + root.ctx-selection-preview + "\"")
-                                : "Search web for selection";
-                            clicked => {
-                                root.start-search-requested(root.ctx-selection-text, root.default-search-engine);
-                                root.toggle-panel("");
-                            }
-                        }
-                        MenuRowButton {
-                            compact: true;
-                            icon-commands: RemixIcons.external-link-line;
-                            title: "Search in new tab";
-                            clicked => {
-                                root.page-menu-action-requested("search_selection_new_tab");
-                                root.toggle-panel("");
-                            }
-                        }
-                        MenuDivider {}
-                    }
-
+                    // 3. EDITABLE INPUT / TEXTAREA CONTEXT (never duplicates Copy)
                     if root.ctx-page-editable : VerticalLayout {
                         spacing: 1px;
+                        if root.ctx-has-link || root.ctx-has-image : MenuDivider {}
                         MenuRowButton {
                             compact: true;
                             icon-commands: RemixIcons.arrow-go-back-line;
@@ -4072,6 +4040,7 @@ export component AppWindow inherits Window {
                                 root.toggle-panel("");
                             }
                         }
+                        MenuDivider {}
                         MenuRowButton {
                             compact: true;
                             reserve-icon-space: true;
@@ -4105,6 +4074,18 @@ export component AppWindow inherits Window {
                                 root.toggle-panel("");
                             }
                         }
+                        if root.ctx-has-selection : MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.search-line;
+                            title: root.ctx-selection-preview != ""
+                                ? ("Search \"" + root.ctx-selection-preview + "\"")
+                                : "Search web for selection";
+                            clicked => {
+                                root.start-search-requested(root.ctx-selection-text, root.default-search-engine);
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuDivider {}
                         MenuRowButton {
                             compact: true;
                             icon-commands: RemixIcons.checkbox-blank-line;
@@ -4116,229 +4097,243 @@ export component AppWindow inherits Window {
                                 root.toggle-panel("");
                             }
                         }
-                        MenuDivider {}
                     }
 
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: RemixIcons.arrow-left-line;
-                        title: "Back";
-                        shortcut: "Alt+Left";
-                        enabled: root.ctx-page-can-back;
-                        clicked => {
-                            root.page-menu-action-requested("back");
-                            root.toggle-panel("");
-                        }
-                    }
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: RemixIcons.arrow-right-line;
-                        title: "Forward";
-                        shortcut: "Alt+Right";
-                        enabled: root.ctx-page-can-forward;
-                        clicked => {
-                            root.page-menu-action-requested("forward");
-                            root.toggle-panel("");
-                        }
-                    }
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: root.ctx-page-is-loading ? RemixIcons.close-line : RemixIcons.refresh-line;
-                        title: root.ctx-page-is-loading ? "Stop" : "Reload";
-                        shortcut: "Ctrl+R";
-                        clicked => {
-                            root.page-menu-action-requested(root.ctx-page-is-loading ? "stop" : "reload");
-                            root.toggle-panel("");
-                        }
-                    }
-                    MenuDivider {}
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: RemixIcons.download-2-line;
-                        title: "Save as...";
-                        shortcut: "Ctrl+S";
-                        enabled: !root.ctx-page-is-internal;
-                        clicked => {
-                            root.page-menu-action-requested("save_page");
-                            root.toggle-panel("");
-                        }
-                    }
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: RemixIcons.printer-line;
-                        title: "Print";
-                        shortcut: "Ctrl+P";
-                        clicked => {
-                            root.page-menu-edit-cmd-requested("print");
-                            root.toggle-panel("");
-                        }
-                    }
-                    MenuDivider {}
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: RemixIcons.file-copy-line;
-                        title: "Copy page URL";
-                        enabled: !root.ctx-page-is-internal;
-                        clicked => {
-                            root.page-menu-action-requested("copy_url");
-                            root.toggle-panel("");
-                        }
-                    }
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: root.ctx-page-bookmarked ? RemixIcons.star-fill : RemixIcons.star-line;
-                        title: root.ctx-page-bookmarked ? "Remove bookmark" : "Bookmark this page";
-                        active: root.ctx-page-bookmarked;
-                        enabled: !root.ctx-page-is-internal;
-                        clicked => {
-                            root.page-menu-action-requested("bookmark");
-                            root.toggle-panel("");
-                        }
-                    }
-                    if !root.ctx-page-editable : MenuRowButton {
-                        compact: true;
-                        icon-commands: RemixIcons.checkbox-blank-line;
-                        title: "Select all";
-                        shortcut: "Ctrl+A";
-                        clicked => {
-                            root.page-menu-edit-cmd-requested("select_all");
-                            root.toggle-panel("");
-                        }
-                    }
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: RemixIcons.search-line;
-                        title: "Find on page";
-                        shortcut: "Ctrl+F";
-                        clicked => {
-                            root.page-menu-action-requested("find");
-                            root.toggle-panel("");
-                        }
-                    }
-                    if root.active-extension-count > 0 : VerticalLayout {
+                    // 4. SELECTED TEXT CONTEXT (non-editable only)
+                    if root.ctx-has-selection && !root.ctx-page-editable : VerticalLayout {
                         spacing: 1px;
+                        if root.ctx-has-link || root.ctx-has-image : MenuDivider {}
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.file-copy-line;
+                            title: "Copy";
+                            shortcut: "Ctrl+C";
+                            clicked => {
+                                root.copy-text-requested(root.ctx-selection-text);
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.search-line;
+                            title: root.ctx-selection-preview != ""
+                                ? ("Search \"" + root.ctx-selection-preview + "\"")
+                                : "Search web for selection";
+                            clicked => {
+                                root.start-search-requested(root.ctx-selection-text, root.default-search-engine);
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.external-link-line;
+                            title: "Search in new tab";
+                            clicked => {
+                                root.page-menu-action-requested("search_selection_new_tab");
+                                root.toggle-panel("");
+                            }
+                        }
+                        if !root.ctx-has-link && !root.ctx-has-image : MenuDivider {}
+                        if !root.ctx-has-link && !root.ctx-has-image : MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.printer-line;
+                            title: "Print...";
+                            shortcut: "Ctrl+P";
+                            clicked => {
+                                root.page-menu-edit-cmd-requested("print");
+                                root.toggle-panel("");
+                            }
+                        }
+                    }
+
+                    // 5. PLAIN PAGE CONTEXT (only when right-clicking empty page area)
+                    if root.ctx-is-plain-page : VerticalLayout {
+                        spacing: 1px;
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.arrow-left-line;
+                            title: "Back";
+                            shortcut: "Alt+Left";
+                            enabled: root.ctx-page-can-back;
+                            clicked => {
+                                root.page-menu-action-requested("back");
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.arrow-right-line;
+                            title: "Forward";
+                            shortcut: "Alt+Right";
+                            enabled: root.ctx-page-can-forward;
+                            clicked => {
+                                root.page-menu-action-requested("forward");
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: root.ctx-page-is-loading ? RemixIcons.close-line : RemixIcons.refresh-line;
+                            title: root.ctx-page-is-loading ? "Stop" : "Reload";
+                            shortcut: "Ctrl+R";
+                            clicked => {
+                                root.page-menu-action-requested(root.ctx-page-is-loading ? "stop" : "reload");
+                                root.toggle-panel("");
+                            }
+                        }
                         MenuDivider {}
-                        for ext in root.extensions : VerticalLayout {
-                            if ext.enabled : MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.puzzle-line;
-                                title: ext.name;
-                                has-submenu: true;
-                                clicked => {
-                                    root.open-extension-popup-requested(ext.id);
+                        if !root.ctx-page-is-internal : MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.download-2-line;
+                            title: "Save as...";
+                            shortcut: "Ctrl+S";
+                            clicked => {
+                                root.page-menu-action-requested("save_page");
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.printer-line;
+                            title: "Print...";
+                            shortcut: "Ctrl+P";
+                            clicked => {
+                                root.page-menu-edit-cmd-requested("print");
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuDivider {}
+                        if !root.ctx-page-is-internal : MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.file-copy-line;
+                            title: "Copy page URL";
+                            clicked => {
+                                root.page-menu-action-requested("copy_url");
+                                root.toggle-panel("");
+                            }
+                        }
+                        if !root.ctx-page-is-internal : MenuRowButton {
+                            compact: true;
+                            icon-commands: root.ctx-page-bookmarked ? RemixIcons.star-fill : RemixIcons.star-line;
+                            title: root.ctx-page-bookmarked ? "Remove bookmark" : "Bookmark this page";
+                            active: root.ctx-page-bookmarked;
+                            clicked => {
+                                root.page-menu-action-requested("bookmark");
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.search-line;
+                            title: "Find on page";
+                            shortcut: "Ctrl+F";
+                            clicked => {
+                                root.page-menu-action-requested("find");
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuDivider {}
+                        if !root.ctx-page-is-internal : MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.code-s-slash-line;
+                            title: "View page source";
+                            shortcut: "Ctrl+U";
+                            clicked => {
+                                root.page-menu-edit-cmd-requested("view_source");
+                                root.toggle-panel("");
+                            }
+                        }
+                        MenuRowButton {
+                            compact: true;
+                            reserve-icon-space: true;
+                            title: "More tools";
+                            has-submenu: true;
+                            submenu-open: root.page-menu-more-open;
+                            clicked => {
+                                root.page-menu-more-open = !root.page-menu-more-open;
+                            }
+                        }
+                        if root.page-menu-more-open : Rectangle {
+                            border-radius: Theme.radius-sm;
+                            background: Theme.bg-surface;
+
+                            VerticalLayout {
+                                padding-left: 8px;
+                                padding-right: 4px;
+                                padding-top: 2px;
+                                padding-bottom: 2px;
+                                spacing: 1px;
+
+                                if !root.ctx-page-is-internal && !root.ctx-page-is-split : MenuRowButton {
+                                    compact: true;
+                                    icon-commands: RemixIcons.layout-column-line;
+                                    title: "Open in Split View";
+                                    clicked => {
+                                        root.page-menu-action-requested("open_page_split");
+                                        root.toggle-panel("");
+                                    }
+                                }
+                                if !root.ctx-page-is-internal : MenuRowButton {
+                                    compact: true;
+                                    icon-commands: RemixIcons.window-line;
+                                    title: "Open in new window";
+                                    clicked => {
+                                        root.page-menu-action-requested("open_page_new_window");
+                                        root.toggle-panel("");
+                                    }
+                                }
+                                if !root.ctx-page-is-internal : MenuRowButton {
+                                    compact: true;
+                                    icon-commands: RemixIcons.spy-line;
+                                    title: "Open in Incognito window";
+                                    clicked => {
+                                        root.page-menu-action-requested("open_page_incognito_window");
+                                        root.toggle-panel("");
+                                    }
+                                }
+                                if !root.ctx-page-is-split : MenuRowButton {
+                                    compact: true;
+                                    icon-commands: root.active-tab-muted ? RemixIcons.volume-mute-line : RemixIcons.volume-up-line;
+                                    title: root.active-tab-muted ? "Unmute tab" : "Mute tab";
+                                    active: root.active-tab-muted;
+                                    clicked => {
+                                        root.toggle-mute-active-tab-requested();
+                                        root.toggle-panel("");
+                                    }
+                                }
+                                if !root.ctx-page-is-internal : MenuRowButton {
+                                    compact: true;
+                                    icon-commands: RemixIcons.shield-check-line;
+                                    title: "Site info & permissions";
+                                    clicked => {
+                                        root.page-menu-action-requested("site_info");
+                                    }
+                                }
+                                MenuRowButton {
+                                    compact: true;
+                                    icon-commands: RemixIcons.download-line;
+                                    title: "Downloads";
+                                    shortcut: "Ctrl+J";
+                                    clicked => {
+                                        root.navigate-requested(Theme.url-downloads);
+                                        root.toggle-panel("");
+                                    }
+                                }
+                                MenuRowButton {
+                                    compact: true;
+                                    icon-commands: RemixIcons.puzzle-line;
+                                    title: "Extensions";
+                                    clicked => {
+                                        root.navigate-requested(Theme.url-extensions);
+                                        root.toggle-panel("");
+                                    }
                                 }
                             }
                         }
                     }
+
+                    // 6. ALWAYS AVAILABLE IN CHROMIUM DEVTOOLS FOOTER
                     MenuDivider {}
-                    if !root.ctx-page-is-internal : MenuRowButton {
-                        compact: true;
-                        icon-commands: RemixIcons.shield-check-line;
-                        title: "Site info & permissions";
-                        has-submenu: true;
-                        clicked => {
-                            root.page-menu-action-requested("site_info");
-                        }
-                    }
-                    MenuRowButton {
-                        compact: true;
-                        reserve-icon-space: true;
-                        title: "More tools";
-                        has-submenu: true;
-                        submenu-open: root.page-menu-more-open;
-                        clicked => {
-                            root.page-menu-more-open = !root.page-menu-more-open;
-                        }
-                    }
-                    if root.page-menu-more-open : Rectangle {
-                        border-radius: Theme.radius-sm;
-                        background: Theme.bg-surface;
-
-                        VerticalLayout {
-                            padding-left: 8px;
-                            padding-right: 4px;
-                            padding-top: 2px;
-                            padding-bottom: 2px;
-                            spacing: 1px;
-
-                            if !root.ctx-page-is-internal && !root.ctx-page-is-split : MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.layout-column-line;
-                                title: "Open in Split View";
-                                clicked => {
-                                    root.page-menu-action-requested("open_page_split");
-                                    root.toggle-panel("");
-                                }
-                            }
-                            if !root.ctx-page-is-internal : MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.window-line;
-                                title: "Open in new window";
-                                clicked => {
-                                    root.page-menu-action-requested("open_page_new_window");
-                                    root.toggle-panel("");
-                                }
-                            }
-                            if !root.ctx-page-is-internal : MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.spy-line;
-                                title: "Open in Incognito window";
-                                clicked => {
-                                    root.page-menu-action-requested("open_page_incognito_window");
-                                    root.toggle-panel("");
-                                }
-                            }
-                            if !root.ctx-page-is-split : MenuRowButton {
-                                compact: true;
-                                icon-commands: root.active-tab-muted ? RemixIcons.volume-mute-line : RemixIcons.volume-up-line;
-                                title: root.active-tab-muted ? "Unmute tab" : "Mute tab";
-                                active: root.active-tab-muted;
-                                clicked => {
-                                    root.toggle-mute-active-tab-requested();
-                                    root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.code-s-slash-line;
-                                title: "View page source";
-                                shortcut: "Ctrl+U";
-                                clicked => {
-                                    root.page-menu-edit-cmd-requested("view_source");
-                                    root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.terminal-box-line;
-                                title: "Developer tools";
-                                shortcut: "Ctrl+Shift+I";
-                                clicked => {
-                                    root.open-devtools-requested();
-                                    root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.download-line;
-                                title: "Downloads";
-                                shortcut: "Ctrl+J";
-                                clicked => {
-                                    root.navigate-requested(Theme.url-downloads);
-                                    root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.puzzle-line;
-                                title: "Extensions";
-                                clicked => {
-                                    root.navigate-requested(Theme.url-extensions);
-                                    root.toggle-panel("");
-                                }
-                            }
-                        }
-                    }
                     MenuRowButton {
                         compact: true;
                         icon-commands: RemixIcons.terminal-box-line;
@@ -5378,12 +5373,15 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // HOME PAGE CUSTOMIZATION MODAL (anchored bottom-right; shortcuts are managed separately on Start Page)
+                // HOME PAGE CUSTOMIZATION POPUP (wallpapers, gradients, custom image; no search engine selector)
                 if root.active-panel == "customize" : VerticalLayout {
                     spacing: 10px;
 
                     DrawerHeader {
                         title: "Customize Home Page";
+                        icon-commands: RemixIcons.palette-line;
+                        icon-bg: Theme.accent-subtle;
+                        compact: true;
                         close-requested => { root.toggle-panel(""); }
                     }
 
@@ -5392,6 +5390,7 @@ export component AppWindow inherits Window {
 
                         CompactActionButton {
                             horizontal-stretch: 1;
+                            height: 28px;
                             label: "Open Full Page";
                             clicked => {
                                 root.navigate-requested(Theme.url-customize);
@@ -5400,6 +5399,7 @@ export component AppWindow inherits Window {
                         }
 
                         CompactActionButton {
+                            height: 28px;
                             label: Theme.dark-mode ? "Light Theme" : "Dark Theme";
                             clicked => { root.toggle-theme-requested(); }
                         }
@@ -5407,111 +5407,13 @@ export component AppWindow inherits Window {
 
                     MenuDivider {}
 
-                    Text {
-                        text: "Background Theme";
-                        color: Theme.text-secondary;
-                        font-size: Theme.font-ui-sm;
-                        font-weight: 600;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 26px;
-                            label: "Default";
-                            active: root.newtab-bg-preset == "default";
-                            clicked => { root.set-newtab-bg-preset-requested("default"); }
-                        }
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 26px;
-                            label: "Aurora";
-                            active: root.newtab-bg-preset == "aurora";
-                            clicked => { root.set-newtab-bg-preset-requested("aurora"); }
-                        }
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 26px;
-                            label: "Sunset";
-                            active: root.newtab-bg-preset == "sunset";
-                            clicked => { root.set-newtab-bg-preset-requested("sunset"); }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 26px;
-                            label: "Forest";
-                            active: root.newtab-bg-preset == "forest";
-                            clicked => { root.set-newtab-bg-preset-requested("forest"); }
-                        }
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 26px;
-                            label: "Midnight";
-                            active: root.newtab-bg-preset == "midnight";
-                            clicked => { root.set-newtab-bg-preset-requested("midnight"); }
-                        }
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 26px;
-                            label: "Paper";
-                            active: root.newtab-bg-preset == "paper";
-                            clicked => { root.set-newtab-bg-preset-requested("paper"); }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 28px;
-                            label: "Choose Wallpaper...";
-                            primary: true;
-                            clicked => { root.pick-newtab-bg-image-requested(); }
-                        }
-                        if root.newtab-has-bg-image || root.newtab-bg-preset != "default" : CompactActionButton {
-                            height: 28px;
-                            label: "Reset";
-                            clicked => { root.clear-newtab-bg-image-requested(); }
-                        }
-                    }
-
-                    MenuDivider {}
-
-                    Text {
-                        text: "Home Search Engine";
-                        color: Theme.text-secondary;
-                        font-size: Theme.font-ui-sm;
-                        font-weight: 600;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 26px;
-                            label: "DuckDuckGo";
-                            active: root.default-search-engine == "duckduckgo";
-                            clicked => { root.set-default-search-engine-requested("duckduckgo"); }
-                        }
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 26px;
-                            label: "Google";
-                            active: root.default-search-engine == "google";
-                            clicked => { root.set-default-search-engine-requested("google"); }
-                        }
-                        CompactActionButton {
-                            horizontal-stretch: 1;
-                            height: 26px;
-                            label: "GitHub";
-                            active: root.default-search-engine == "github";
-                            clicked => { root.set-default-search-engine-requested("github"); }
-                        }
+                    BackgroundGalleryPicker {
+                        active-preset: root.newtab-bg-preset;
+                        has-custom-image: root.newtab-has-bg-image;
+                        compact: true;
+                        preset-selected(preset) => { root.set-newtab-bg-preset-requested(preset); }
+                        pick-custom-image => { root.pick-newtab-bg-image-requested(); }
+                        reset-background => { root.clear-newtab-bg-image-requested(); }
                     }
                 }
 

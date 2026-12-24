@@ -3,9 +3,11 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  Check,
   Clock,
   Code2,
   Globe,
+  Image as ImageIcon,
   Moon,
   MoreVertical,
   Palette,
@@ -18,6 +20,7 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -71,7 +74,79 @@ interface BrowserSimulatorModuleProps {
   onOpenExtensionsView: () => void;
 }
 
-type HomeBgPreset = 'default' | 'aurora' | 'sunset' | 'forest' | 'midnight' | 'paper';
+type HomeBgPreset =
+  | 'default'
+  | 'aurora'
+  | 'sunset'
+  | 'forest'
+  | 'ocean'
+  | 'ember'
+  | 'midnight'
+  | 'paper'
+  | 'wall_alpine'
+  | 'wall_dunes'
+  | 'wall_coast'
+  | 'wall_pine'
+  | 'wall_fjord'
+  | 'wall_glass'
+  | 'image';
+
+type GradientPreset =
+  | 'default'
+  | 'aurora'
+  | 'sunset'
+  | 'forest'
+  | 'ocean'
+  | 'ember'
+  | 'midnight'
+  | 'paper';
+
+const WALLPAPER_LIBRARY: { id: HomeBgPreset; label: string; src: string; thumb: string }[] = [
+  { id: 'wall_alpine', label: 'Alpine Dawn', src: '/assets/wallpapers/alpine.jpg', thumb: '/assets/wallpapers/thumbs/alpine.jpg' },
+  { id: 'wall_dunes', label: 'Desert Dunes', src: '/assets/wallpapers/dunes.jpg', thumb: '/assets/wallpapers/thumbs/dunes.jpg' },
+  { id: 'wall_coast', label: 'Coast', src: '/assets/wallpapers/coast.jpg', thumb: '/assets/wallpapers/thumbs/coast.jpg' },
+  { id: 'wall_pine', label: 'Misty Pine', src: '/assets/wallpapers/pine.jpg', thumb: '/assets/wallpapers/thumbs/pine.jpg' },
+  { id: 'wall_fjord', label: 'Nordic Lake', src: '/assets/wallpapers/fjord.jpg', thumb: '/assets/wallpapers/thumbs/fjord.jpg' },
+  { id: 'wall_glass', label: 'Silk Glass', src: '/assets/wallpapers/glass.jpg', thumb: '/assets/wallpapers/thumbs/glass.jpg' },
+];
+
+const MAX_WALL_W = 1600;
+const MAX_WALL_H = 900;
+
+function resizeImageFileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Unsupported file type'));
+      return;
+    }
+    const objUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, MAX_WALL_W / img.width, MAX_WALL_H / img.height);
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas unavailable'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      reject(new Error('Failed to decode image'));
+    };
+    img.src = objUrl;
+  });
+}
 
 interface SimulatorShortcut {
   title: string;
@@ -102,36 +177,59 @@ const DEFAULT_SIM_SHORTCUTS: SimulatorShortcut[] = [
   },
 ];
 
-const BG_PRESET_CLASSES: Record<HomeBgPreset, { light: string; dark: string; label: string }> = {
+const BG_PRESET_CLASSES: Record<
+  GradientPreset,
+  { light: string; dark: string; swatch: string; label: string; lightSwatch?: boolean }
+> = {
   default: {
     light: 'bg-white text-slate-900',
     dark: 'bg-page-dark',
+    swatch: 'linear-gradient(135deg, #f5f5f7 0%, #e5e5ea 100%)',
     label: 'Default',
+    lightSwatch: true,
   },
   aurora: {
     light: 'bg-gradient-to-br from-slate-900 via-blue-900 to-sky-600 text-white',
     dark: 'bg-gradient-to-br from-slate-950 via-blue-950 to-sky-700 text-white',
+    swatch: 'linear-gradient(135deg, #161618 0%, #1C2E4A 52%, #0A84FF 100%)',
     label: 'Aurora',
   },
   sunset: {
     light: 'bg-gradient-to-br from-purple-950 via-pink-700 to-amber-500 text-white',
     dark: 'bg-gradient-to-br from-purple-950 via-pink-800 to-amber-600 text-white',
+    swatch: 'linear-gradient(135deg, #2D1B3E 0%, #B8336A 54%, #FF9F0A 100%)',
     label: 'Sunset',
   },
   forest: {
     light: 'bg-gradient-to-br from-emerald-950 via-emerald-800 to-emerald-500 text-white',
     dark: 'bg-gradient-to-br from-emerald-950 via-emerald-900 to-emerald-600 text-white',
+    swatch: 'linear-gradient(135deg, #10261A 0%, #1B4D36 52%, #30D158 100%)',
     label: 'Forest',
+  },
+  ocean: {
+    light: 'bg-gradient-to-br from-slate-950 via-cyan-900 to-sky-400 text-white',
+    dark: 'bg-gradient-to-br from-slate-950 via-cyan-950 to-sky-600 text-white',
+    swatch: 'linear-gradient(135deg, #0C1B2A 0%, #0E5A7A 52%, #38BDF8 100%)',
+    label: 'Ocean',
+  },
+  ember: {
+    light: 'bg-gradient-to-br from-stone-950 via-orange-800 to-amber-500 text-white',
+    dark: 'bg-gradient-to-br from-stone-950 via-orange-900 to-amber-600 text-white',
+    swatch: 'linear-gradient(135deg, #2A1215 0%, #9A3412 52%, #F59E0B 100%)',
+    label: 'Ember',
   },
   midnight: {
     light: 'bg-gradient-to-br from-slate-950 via-slate-800 to-indigo-900 text-white',
     dark: 'bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 text-white',
+    swatch: 'linear-gradient(135deg, #0E0E10 0%, #1E1E24 58%, #2C2C46 100%)',
     label: 'Midnight',
   },
   paper: {
     light: 'bg-gradient-to-br from-slate-50 via-indigo-100 to-pink-100 text-slate-900',
     dark: 'bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-slate-100',
-    label: 'Soft Paper',
+    swatch: 'linear-gradient(135deg, #FAFAFC 0%, #E8F0FF 55%, #F6ECF8 100%)',
+    label: 'Paper',
+    lightSwatch: true,
   },
 };
 
@@ -187,9 +285,142 @@ export function BrowserSimulatorModule({
   const [devToolsOpen, setDevToolsOpen] = useState(false);
   const [windowPreset, setWindowPreset] = useState<'compact' | 'default' | 'max'>('default');
   const [bgPreset, setBgPreset] = useState<HomeBgPreset>('default');
+  const [customBgUrl, setCustomBgUrl] = useState<string>('');
+  const bgFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [shortcuts, setShortcuts] = useState<SimulatorShortcut[]>(DEFAULT_SIM_SHORTCUTS);
   const [newShortcutTitle, setNewShortcutTitle] = useState('');
   const [newShortcutUrl, setNewShortcutUrl] = useState('');
+
+  const handleUploadBg = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const resizedUrl = await resizeImageFileToDataUrl(file);
+      setCustomBgUrl(resizedUrl);
+      setBgPreset('image');
+    } catch {
+      // Ignore invalid image files cleanly
+    }
+  };
+
+  const activeWallpaper = WALLPAPER_LIBRARY.find((w) => w.id === bgPreset);
+  const activeBgImageUrl = bgPreset === 'image' ? customBgUrl : activeWallpaper?.src ?? '';
+  const activeBgLabel =
+    bgPreset === 'image'
+      ? 'Custom Image'
+      : activeWallpaper?.label ??
+        BG_PRESET_CLASSES[(bgPreset in BG_PRESET_CLASSES ? bgPreset : 'default') as GradientPreset].label;
+
+  const renderBackgroundPicker = (compact: boolean) => (
+    <div className={compact ? 'space-y-2.5' : 'space-y-4'}>
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <p className="text-token-xs font-semibold text-ink-secondary">Wallpaper Library</p>
+          <span className="text-token-xs text-ink-muted">{activeBgLabel}</span>
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          {WALLPAPER_LIBRARY.map((wall) => {
+            const active = bgPreset === wall.id;
+            return (
+              <button
+                key={wall.id}
+                type="button"
+                onClick={() => setBgPreset(wall.id)}
+                className={`group relative overflow-hidden rounded-lg border text-left transition-colors ${
+                  compact ? 'h-14' : 'h-24'
+                } ${active ? 'border-[var(--accent-primary)] ring-1 ring-[var(--accent-primary)]' : 'border-hairline hover:border-blue-400/70'}`}
+              >
+                <img
+                  src={wall.thumb}
+                  alt={wall.label}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/35 to-transparent px-1.5 py-0.5">
+                  <span className="block truncate text-[10px] font-semibold text-white">{wall.label}</span>
+                </div>
+                {active && (
+                  <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-blue-600 text-white">
+                    <Check className="h-2.5 w-2.5" />
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <p className="text-token-xs font-semibold text-ink-secondary">Gradients & Colors</p>
+        <div className="grid grid-cols-4 gap-1.5">
+          {(Object.keys(BG_PRESET_CLASSES) as GradientPreset[]).map((preset) => {
+            const cfg = BG_PRESET_CLASSES[preset];
+            const active = bgPreset === preset;
+            return (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setBgPreset(preset)}
+                style={{ background: cfg.swatch }}
+                className={`relative overflow-hidden rounded-lg border transition-colors ${
+                  compact ? 'h-10' : 'h-14'
+                } ${active ? 'border-[var(--accent-primary)] ring-1 ring-[var(--accent-primary)]' : 'border-hairline hover:border-blue-400/70'}`}
+              >
+                <span
+                  className={`absolute inset-x-0 bottom-0 block truncate px-1 py-0.5 text-[9.5px] font-semibold ${
+                    cfg.lightSwatch ? 'bg-white/75 text-slate-900' : 'bg-black/40 text-white'
+                  }`}
+                >
+                  {cfg.label}
+                </span>
+                {active && (
+                  <span className="absolute right-1 top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-blue-600 text-white">
+                    <Check className="h-2.5 w-2.5" />
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <div className="flex items-center gap-1.5">
+          <input
+            ref={bgFileInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleUploadBg}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => bgFileInputRef.current?.click()}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold btn-token-primary whitespace-nowrap"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>{bgPreset === 'image' && customBgUrl ? 'Change Custom Image...' : 'Upload Background Image...'}</span>
+          </button>
+          {(bgPreset !== 'default' || customBgUrl) && (
+            <button
+              type="button"
+              onClick={() => {
+                setCustomBgUrl('');
+                setBgPreset('default');
+              }}
+              className="rounded-lg border border-hairline bg-chrome px-2.5 py-1.5 text-xs font-semibold text-ink hover:bg-subtle whitespace-nowrap"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+        <p className="text-[10px] text-ink-muted">
+          Large images are resized to 1600×900 max before saving to reduce RAM usage.
+        </p>
+      </div>
+    </div>
+  );
 
   // Sync draft when active tab changes
   React.useEffect(() => {
@@ -298,18 +529,32 @@ export function BrowserSimulatorModule({
         setHomeQuery('');
       };
 
-      const surfaceClass = pageDarkSurface
-        ? BG_PRESET_CLASSES[bgPreset].dark
-        : BG_PRESET_CLASSES[bgPreset].light;
-      const isVivid = bgPreset !== 'default' && bgPreset !== 'paper';
+      const gradKey = (bgPreset in BG_PRESET_CLASSES ? bgPreset : 'default') as GradientPreset;
+      const surfaceClass = activeBgImageUrl
+        ? 'bg-slate-900 text-white'
+        : pageDarkSurface
+          ? BG_PRESET_CLASSES[gradKey].dark
+          : BG_PRESET_CLASSES[gradKey].light;
+      const isVivid = Boolean(activeBgImageUrl) || (bgPreset !== 'default' && bgPreset !== 'paper');
 
       return (
         <div
-          className={`min-h-[440px] flex flex-col items-center justify-center p-8 transition-colors duration-150 ${surfaceClass}`}
+          className={`relative min-h-[440px] flex flex-col items-center justify-center p-8 overflow-hidden transition-colors duration-150 ${surfaceClass}`}
         >
-          <div className="w-full max-w-2xl space-y-7">
+          {activeBgImageUrl && (
+            <>
+              <img
+                src={activeBgImageUrl}
+                alt={activeBgLabel}
+                referrerPolicy="no-referrer"
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+              />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/20 via-black/35 to-black/50" />
+            </>
+          )}
+          <div className="relative z-10 w-full max-w-2xl space-y-7">
             <div className="flex items-center justify-center gap-2.5">
-              <h1 className="text-2xl font-bold tracking-tight">{APP_NAME}</h1>
+              <h1 className="text-2xl font-bold tracking-tight drop-shadow-sm">{APP_NAME}</h1>
             </div>
 
             <form onSubmit={handleHomeSearch} className="relative mx-auto max-w-xl">
@@ -454,6 +699,14 @@ export function BrowserSimulatorModule({
             )}
           </div>
 
+          {/* Subtle bottom-left active wallpaper badge */}
+          {activeBgImageUrl && (
+            <div className="absolute left-4 bottom-4 z-10 inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/40 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm">
+              <ImageIcon className="h-3 w-3" />
+              <span>{activeBgLabel}</span>
+            </div>
+          )}
+
           {/* Floating Bottom-Right Customize Button */}
           <button
             type="button"
@@ -464,7 +717,7 @@ export function BrowserSimulatorModule({
               setAddShortcutOpen(false);
               setCustomizeOpen((prev) => !prev);
             }}
-            className={`absolute right-4 bottom-4 z-10 inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold shadow-md transition-colors ${
+            className={`absolute right-4 bottom-4 z-10 inline-flex w-auto items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold shadow-md transition-colors whitespace-nowrap shrink-0 ${
               customizeOpen
                 ? 'border-[var(--accent-primary)] btn-token-primary'
                 : pageDarkSurface || isVivid
@@ -520,23 +773,8 @@ export function BrowserSimulatorModule({
               </div>
 
               <div className="border-t border-hairline pt-3">
-                <p className="text-xs font-semibold text-ink mb-2">Home Page Background</p>
-                <div className="flex flex-wrap gap-2">
-                  {(Object.keys(BG_PRESET_CLASSES) as HomeBgPreset[]).map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setBgPreset(preset)}
-                      className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                        bgPreset === preset
-                          ? 'border-[var(--accent-primary)] btn-token-primary'
-                          : 'border-hairline bg-surface text-ink hover:bg-subtle'
-                      }`}
-                    >
-                      {BG_PRESET_CLASSES[preset].label}
-                    </button>
-                  ))}
-                </div>
+                <p className="text-xs font-semibold text-ink mb-2">Home Page Background & Wallpaper Library</p>
+                {renderBackgroundPicker(false)}
               </div>
             </div>
 
@@ -1231,9 +1469,9 @@ export function BrowserSimulatorModule({
           <div className={`relative ${devToolsOpen ? 'lg:col-span-8' : 'lg:col-span-12'}`}>
             {renderViewportContent()}
 
-            {/* Bottom-right Customize Home Page Modal (no shortcuts inside) */}
+            {/* Bottom-right Customize Home Page Modal (no search engine selector) */}
             {customizeOpen && (
-              <div className="absolute right-4 bottom-14 z-20 w-80 rounded-xl border border-hairline bg-surface p-3.5 shadow-xl space-y-3">
+              <div className="absolute right-4 bottom-14 z-20 w-[360px] max-w-[calc(100%-2rem)] rounded-xl border border-hairline bg-surface p-3.5 shadow-xl space-y-3">
                 <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
                   <div className="flex items-center gap-2">
                     <Palette className="h-4 w-4 text-blue-600" />
@@ -1273,27 +1511,7 @@ export function BrowserSimulatorModule({
                   </button>
                 </div>
 
-                <div className="space-y-1.5">
-                  <p className="text-token-xs font-semibold text-ink-secondary">
-                    Background Preset
-                  </p>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(Object.keys(BG_PRESET_CLASSES) as HomeBgPreset[]).map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setBgPreset(preset)}
-                        className={`rounded-md border px-2 py-1 text-token-xs font-medium transition-colors ${
-                          bgPreset === preset
-                            ? 'border-[var(--accent-primary)] btn-token-primary'
-                            : 'border-hairline bg-chrome text-ink hover:bg-subtle'
-                        }`}
-                      >
-                        {BG_PRESET_CLASSES[preset].label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {renderBackgroundPicker(true)}
               </div>
             )}
 

@@ -733,3 +733,360 @@ export component FormField inherits VerticalLayout {
     }
 }
 
+export component WallpaperThumbCard inherits Rectangle {
+    in property <image> preview-image;
+    in property <string> label: "";
+    in property <bool> active: false;
+    in property <length> card-height: 62px;
+    callback clicked();
+
+    height: root.card-height;
+    border-radius: Theme.radius-sm;
+    background: Theme.bg-input;
+    clip: true;
+    border-width: root.active ? 2px : Theme.border-thin;
+    border-color: root.active ? Theme.accent-primary : (thumb-touch.has-hover ? Theme.accent-primary.with-alpha(0.65) : Theme.border-hairline);
+    animate border-color { duration: Theme.anim-fast; }
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.preview-image;
+        image-fit: cover;
+    }
+
+    // Soft bottom scrim for crisp caption contrast
+    Rectangle {
+        x: 0px;
+        y: parent.height - 22px;
+        width: parent.width;
+        height: 22px;
+        background: @linear-gradient(180deg, #00000000 0%, #000000A8 100%);
+
+        Text {
+            x: 6px;
+            y: 3px;
+            width: parent.width - 12px;
+            height: parent.height - 4px;
+            text: root.label;
+            color: #FFFFFF;
+            font-size: 10px;
+            font-weight: Theme.weight-semibold;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    if root.active : Rectangle {
+        x: parent.width - 20px;
+        y: 5px;
+        width: 15px;
+        height: 15px;
+        border-radius: 7.5px;
+        background: Theme.accent-primary;
+
+        VectorIcon {
+            x: 0px;
+            y: 0px;
+            width: 15px;
+            height: 15px;
+            icon-commands: RemixIcons.check-line;
+            icon-color: Theme.text-on-accent;
+            icon-size: 10px;
+        }
+    }
+
+    thumb-touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component GradientSwatchCard inherits Rectangle {
+    in property <brush> swatch-brush;
+    in property <string> label: "";
+    in property <bool> active: false;
+    in property <bool> light-swatch: false;
+    in property <length> card-height: 44px;
+    callback clicked();
+
+    height: root.card-height;
+    border-radius: Theme.radius-sm;
+    background: root.swatch-brush;
+    clip: true;
+    border-width: root.active ? 2px : Theme.border-thin;
+    border-color: root.active ? Theme.accent-primary : (swatch-touch.has-hover ? Theme.accent-primary.with-alpha(0.65) : Theme.border-hairline);
+    animate border-color { duration: Theme.anim-fast; }
+
+    Rectangle {
+        x: 0px;
+        y: parent.height - 19px;
+        width: parent.width;
+        height: 19px;
+        background: root.light-swatch ? #FFFFFFB8 : #0000005E;
+
+        Text {
+            x: 5px;
+            y: 1px;
+            width: parent.width - 10px;
+            height: parent.height - 2px;
+            text: root.label;
+            color: root.light-swatch ? Theme.text-on-light : #FFFFFF;
+            font-size: 9.5px;
+            font-weight: Theme.weight-semibold;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    if root.active : Rectangle {
+        x: parent.width - 18px;
+        y: 4px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.accent-primary;
+
+        VectorIcon {
+            x: 0px;
+            y: 0px;
+            width: 14px;
+            height: 14px;
+            icon-commands: RemixIcons.check-line;
+            icon-color: Theme.text-on-accent;
+            icon-size: 9.5px;
+        }
+    }
+
+    swatch-touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component BackgroundGalleryPicker inherits VerticalLayout {
+    in property <string> active-preset: "default";
+    in property <bool> has-custom-image: false;
+    in property <bool> compact: true;
+
+    callback preset-selected(string);
+    callback pick-custom-image();
+    callback reset-background();
+
+    spacing: root.compact ? 10px : 16px;
+
+    // 1. Default Image Background Library (pre-resized 240x135 thumbnails for minimal RAM)
+    VerticalLayout {
+        spacing: root.compact ? 6px : 8px;
+
+        HorizontalLayout {
+            alignment: space-between;
+
+            Text {
+                text: "Wallpaper Library";
+                color: Theme.text-secondary;
+                font-size: root.compact ? Theme.font-ui-sm : Theme.font-ui;
+                font-weight: Theme.weight-semibold;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: Theme.bg-preset-label(root.active-preset);
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                vertical-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: root.compact ? 6px : 10px;
+
+            WallpaperThumbCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 60px : 92px;
+                preview-image: @image-url("../../assets/wallpapers/thumbs/alpine.jpg");
+                label: "Alpine Dawn";
+                active: root.active-preset == "wall_alpine";
+                clicked => { root.preset-selected("wall_alpine"); }
+            }
+
+            WallpaperThumbCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 60px : 92px;
+                preview-image: @image-url("../../assets/wallpapers/thumbs/dunes.jpg");
+                label: "Desert Dunes";
+                active: root.active-preset == "wall_dunes";
+                clicked => { root.preset-selected("wall_dunes"); }
+            }
+
+            WallpaperThumbCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 60px : 92px;
+                preview-image: @image-url("../../assets/wallpapers/thumbs/coast.jpg");
+                label: "Coast";
+                active: root.active-preset == "wall_coast";
+                clicked => { root.preset-selected("wall_coast"); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: root.compact ? 6px : 10px;
+
+            WallpaperThumbCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 60px : 92px;
+                preview-image: @image-url("../../assets/wallpapers/thumbs/pine.jpg");
+                label: "Misty Pine";
+                active: root.active-preset == "wall_pine";
+                clicked => { root.preset-selected("wall_pine"); }
+            }
+
+            WallpaperThumbCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 60px : 92px;
+                preview-image: @image-url("../../assets/wallpapers/thumbs/fjord.jpg");
+                label: "Nordic Lake";
+                active: root.active-preset == "wall_fjord";
+                clicked => { root.preset-selected("wall_fjord"); }
+            }
+
+            WallpaperThumbCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 60px : 92px;
+                preview-image: @image-url("../../assets/wallpapers/thumbs/glass.jpg");
+                label: "Silk Glass";
+                active: root.active-preset == "wall_glass";
+                clicked => { root.preset-selected("wall_glass"); }
+            }
+        }
+    }
+
+    // 2. Curated Gradients & Solid Default
+    VerticalLayout {
+        spacing: root.compact ? 6px : 8px;
+
+        Text {
+            text: "Gradients & Colors";
+            color: Theme.text-secondary;
+            font-size: root.compact ? Theme.font-ui-sm : Theme.font-ui;
+            font-weight: Theme.weight-semibold;
+        }
+
+        HorizontalLayout {
+            spacing: root.compact ? 6px : 8px;
+
+            GradientSwatchCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 42px : 54px;
+                swatch-brush: Theme.start-bg("default");
+                label: "Default";
+                light-swatch: !Theme.dark-mode;
+                active: root.active-preset == "default";
+                clicked => { root.preset-selected("default"); }
+            }
+
+            GradientSwatchCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 42px : 54px;
+                swatch-brush: Theme.start-bg("aurora");
+                label: "Aurora";
+                active: root.active-preset == "aurora";
+                clicked => { root.preset-selected("aurora"); }
+            }
+
+            GradientSwatchCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 42px : 54px;
+                swatch-brush: Theme.start-bg("sunset");
+                label: "Sunset";
+                active: root.active-preset == "sunset";
+                clicked => { root.preset-selected("sunset"); }
+            }
+
+            GradientSwatchCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 42px : 54px;
+                swatch-brush: Theme.start-bg("forest");
+                label: "Forest";
+                active: root.active-preset == "forest";
+                clicked => { root.preset-selected("forest"); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: root.compact ? 6px : 8px;
+
+            GradientSwatchCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 42px : 54px;
+                swatch-brush: Theme.start-bg("ocean");
+                label: "Ocean";
+                active: root.active-preset == "ocean";
+                clicked => { root.preset-selected("ocean"); }
+            }
+
+            GradientSwatchCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 42px : 54px;
+                swatch-brush: Theme.start-bg("ember");
+                label: "Ember";
+                active: root.active-preset == "ember";
+                clicked => { root.preset-selected("ember"); }
+            }
+
+            GradientSwatchCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 42px : 54px;
+                swatch-brush: Theme.start-bg("midnight");
+                label: "Midnight";
+                active: root.active-preset == "midnight";
+                clicked => { root.preset-selected("midnight"); }
+            }
+
+            GradientSwatchCard {
+                horizontal-stretch: 1;
+                card-height: root.compact ? 42px : 54px;
+                swatch-brush: Theme.start-bg("paper");
+                label: "Paper";
+                light-swatch: true;
+                active: root.active-preset == "paper";
+                clicked => { root.preset-selected("paper"); }
+            }
+        }
+    }
+
+    // 3. Custom Image Upload (auto-resized before saving to keep RAM usage low)
+    VerticalLayout {
+        spacing: 5px;
+
+        HorizontalLayout {
+            spacing: 6px;
+
+            CompactActionButton {
+                horizontal-stretch: 1;
+                height: root.compact ? 30px : 34px;
+                label: root.active-preset == "image" && root.has-custom-image ? "Change Custom Image..." : "Upload Background Image...";
+                primary: true;
+                clicked => { root.pick-custom-image(); }
+            }
+
+            if root.has-custom-image || root.active-preset != "default" : CompactActionButton {
+                height: root.compact ? 30px : 34px;
+                label: "Reset";
+                clicked => { root.reset-background(); }
+            }
+        }
+
+        Text {
+            text: "Large images are resized to 1600×900 max before saving to reduce RAM usage.";
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+    }
+}

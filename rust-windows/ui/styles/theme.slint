@@ -37,6 +37,7 @@ export global Theme {
     out property <color> shadow-card: dark-mode ? #00000090 : #00000020;
     out property <color> shadow-tab: dark-mode ? #00000050 : #00000014;
     out property <color> overlay-image: dark-mode ? #16161878 : #00000040;
+    out property <brush> start-overlay-scrim: @linear-gradient(180deg, #00000024 0%, #0000004A 55%, #0000006E 100%);
 
     // ------------------------------------------------------------------
     // Text & Foreground Tokens
@@ -166,23 +167,55 @@ export global Theme {
         return preset == "aurora"   ? @linear-gradient(135deg, #161618 0%, #1C2E4A 52%, #0A84FF 100%) :
                preset == "sunset"   ? @linear-gradient(135deg, #2D1B3E 0%, #B8336A 54%, #FF9F0A 100%) :
                preset == "forest"   ? @linear-gradient(135deg, #10261A 0%, #1B4D36 52%, #30D158 100%) :
+               preset == "ocean"    ? @linear-gradient(135deg, #0C1B2A 0%, #0E5A7A 52%, #38BDF8 100%) :
+               preset == "ember"    ? @linear-gradient(135deg, #2A1215 0%, #9A3412 52%, #F59E0B 100%) :
                preset == "midnight" ? @linear-gradient(135deg, #0E0E10 0%, #1E1E24 58%, #2C2C46 100%) :
                preset == "paper"    ? @linear-gradient(135deg, #FAFAFC 0%, #E8F0FF 55%, #F6ECF8 100%) :
                                       bg-canvas;
+    }
+
+    public pure function is-image-preset(preset: string) -> bool {
+        return preset == "image"
+            || preset == "wall_alpine"
+            || preset == "wall_dunes"
+            || preset == "wall_coast"
+            || preset == "wall_pine"
+            || preset == "wall_fjord"
+            || preset == "wall_glass";
     }
 
     public pure function start-bg-is-dark(preset: string, has-img: bool) -> bool {
         return preset == "aurora"
             || preset == "sunset"
             || preset == "forest"
+            || preset == "ocean"
+            || preset == "ember"
             || preset == "midnight"
-            || (preset == "image" && has-img);
+            || (is-image-preset(preset) && has-img);
     }
 
     public pure function start-hero-text(preset: string, has-img: bool) -> color {
         return start-bg-is-dark(preset, has-img)
             ? text-on-accent
             : (preset == "paper" ? text-on-light : text-primary);
+    }
+
+    public pure function bg-preset-label(preset: string) -> string {
+        return preset == "wall_alpine" ? "Alpine Dawn" :
+               preset == "wall_dunes"  ? "Desert Dunes" :
+               preset == "wall_coast"  ? "Coastal Horizon" :
+               preset == "wall_pine"   ? "Misty Pine" :
+               preset == "wall_fjord"  ? "Nordic Lake" :
+               preset == "wall_glass"  ? "Silk Glass" :
+               preset == "image"       ? "Custom Image" :
+               preset == "aurora"      ? "Aurora" :
+               preset == "sunset"      ? "Sunset" :
+               preset == "forest"      ? "Forest" :
+               preset == "ocean"       ? "Ocean" :
+               preset == "ember"       ? "Ember" :
+               preset == "midnight"    ? "Midnight" :
+               preset == "paper"       ? "Soft Paper" :
+                                         "Default";
     }
 
     // ------------------------------------------------------------------

@@ -45,17 +45,17 @@ export component StartPage inherits Rectangle {
     background: Theme.start-bg(root.background-preset);
     clip: true;
 
-    if root.background-preset == "image" && root.has-background-image : Image {
+    if Theme.is-image-preset(root.background-preset) && root.has-background-image : Image {
         width: 100%;
         height: 100%;
         source: root.background-image;
         image-fit: cover;
     }
 
-    if root.background-preset == "image" && root.has-background-image : Rectangle {
+    if Theme.is-image-preset(root.background-preset) && root.has-background-image : Rectangle {
         width: 100%;
         height: 100%;
-        background: Theme.overlay-image;
+        background: Theme.start-overlay-scrim;
     }
 
     ScrollView {
@@ -174,6 +174,7 @@ export component StartPage inherits Rectangle {
                                 VerticalLayout {
                                     alignment: center;
                                     Rectangle {
+                                        width: eng-content.preferred-width;
                                         height: Theme.pill-height;
                                         border-radius: Theme.radius-pill;
                                         background: eng-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-chrome;
@@ -196,7 +197,7 @@ export component StartPage inherits Rectangle {
                                             }
                                         }
 
-                                        HorizontalLayout {
+                                        eng-content := HorizontalLayout {
                                             padding-left: 10px;
                                             padding-right: 10px;
                                             Text {
@@ -351,6 +352,7 @@ export component StartPage inherits Rectangle {
                             padding-top: Theme.space-xs;
 
                             Rectangle {
+                                width: add-sc-content.preferred-width;
                                 height: Theme.btn-height-lg;
                                 border-radius: Theme.radius-search;
                                 background: add-sc-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-card;
@@ -368,7 +370,7 @@ export component StartPage inherits Rectangle {
                                     clicked => { root.add-shortcut-requested(); }
                                 }
 
-                                HorizontalLayout {
+                                add-sc-content := HorizontalLayout {
                                     padding-left: 14px;
                                     padding-right: 16px;
                                     spacing: Theme.space-sm;
@@ -398,19 +400,61 @@ export component StartPage inherits Rectangle {
         }
     }
 
-    // Floating Bottom-Right Customize Button (Chrome/Edge style)
+    // Subtle bottom-left active wallpaper label (when using a curated wallpaper)
+    if Theme.is-image-preset(root.background-preset) && root.has-background-image && root.show-customize-button : Rectangle {
+        x: 20px;
+        y: max(12px, parent.height - self.height - 20px);
+        width: wall-label-content.preferred-width;
+        height: 28px;
+        border-radius: 14px;
+        background: #00000052;
+        border-width: Theme.border-thin;
+        border-color: #FFFFFF28;
+
+        wall-label-content := HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 12px;
+            spacing: 6px;
+
+            VerticalLayout {
+                alignment: center;
+                VectorIcon {
+                    width: 14px;
+                    height: 14px;
+                    icon-commands: RemixIcons.image-line;
+                    icon-color: #FFFFFFDC;
+                    icon-size: 12px;
+                }
+            }
+
+            Text {
+                text: Theme.bg-preset-label(root.background-preset);
+                color: #FFFFFFEC;
+                font-size: Theme.font-xs;
+                font-weight: Theme.weight-medium;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Floating Bottom-Right Customize Button (explicit content width prevents full-width stretch)
     if root.show-customize-button : Rectangle {
-        x: parent.width - self.width - 20px;
-        y: parent.height - self.height - 18px;
+        width: cust-content.preferred-width;
         height: Theme.btn-height-lg;
+        x: max(12px, parent.width - self.width - 20px);
+        y: max(12px, parent.height - self.height - 18px);
         border-radius: Theme.radius-search;
-        background: cust-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-card;
+        background: cust-touch.has-hover
+            ? Theme.bg-surface-hover
+            : (Theme.start-bg-is-dark(root.background-preset, root.has-background-image)
+                ? Theme.bg-card.with-alpha(0.92)
+                : Theme.bg-card);
         border-width: Theme.border-thin;
         border-color: (root.customize-active || cust-touch.has-hover) ? Theme.accent-primary : Theme.border-hairline;
         drop-shadow-blur: 14px;
         drop-shadow-offset-y: 4px;
         drop-shadow-color: Theme.shadow-popup;
-        animate background { duration: Theme.anim-fast; }
+        animate background, border-color { duration: Theme.anim-fast; }
 
         cust-touch := TouchArea {
             width: 100%;
@@ -419,7 +463,7 @@ export component StartPage inherits Rectangle {
             clicked => { root.customize-requested(); }
         }
 
-        HorizontalLayout {
+        cust-content := HorizontalLayout {
             padding-left: 14px;
             padding-right: 16px;
             spacing: Theme.space-sm;
@@ -427,6 +471,8 @@ export component StartPage inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 VectorIcon {
+                    width: 16px;
+                    height: 16px;
                     icon-commands: RemixIcons.palette-line;
                     icon-color: root.customize-active ? Theme.accent-primary : Theme.text-primary;
                     icon-size: Theme.icon-sm;
