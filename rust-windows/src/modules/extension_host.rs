@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
 
-const MAX_CRX_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
-const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_ZIP_ENTRY_COUNT: usize = 10_000;
+const MAX_CRX_DOWNLOAD_BYTES: usize = 128 * 1024 * 1024;
+const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ZIP_ENTRY_COUNT: usize = 25_000;
 const CHROMIUM_CRX_PROD_VERSION: &str = "131.0.6778.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +49,8 @@ pub struct ContentScriptRule {
     pub css: Option<Vec<String>>,
     #[serde(default)]
     pub run_at: Option<String>,
+    #[serde(default)]
+    pub all_frames: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -197,6 +199,11 @@ pub struct LiveExtensionScript {
     pub css_contents: Vec<String>,
     pub js_contents: Vec<String>,
     pub site_access: String,
+    pub run_at: String,
+    pub all_frames: bool,
+    pub manifest_name: String,
+    pub manifest_version_str: String,
+    pub messages_raw_json: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -862,7 +869,8 @@ impl ExtensionHostModule {
         let mut last_err = String::new();
         let agent = ureq::AgentBuilder::new()
             .redirects(10)
-            .timeout(Duration::from_secs(30))
+            .timeout_connect(Duration::from_secs(20))
+            .timeout_read(Duration::from_secs(60))
             .build();
 
         for download_url in &candidate_urls {
@@ -891,7 +899,7 @@ impl ExtensionHostModule {
                         continue;
                     }
                     if bytes.len() > MAX_CRX_DOWNLOAD_BYTES {
-                        return Err("Extension package exceeds 64 MB safety limit.".to_string());
+                        return Err("Extension package exceeds 128 MB safety limit.".to_string());
                     }
                     if bytes.is_empty() {
                         last_err = format!(
@@ -954,7 +962,7 @@ impl ExtensionHostModule {
         let meta = fs::metadata(archive_path)
             .map_err(|e| format!("Cannot inspect {}: {}", archive_path.display(), e))?;
         if meta.len() > MAX_CRX_DOWNLOAD_BYTES as u64 {
-            return Err("Extension package exceeds 64 MB safety limit.".to_string());
+            return Err("Extension package exceeds 128 MB safety limit.".to_string());
         }
         let bytes = fs::read(archive_path)
             .map_err(|e| format!("Failed reading {}: {}", archive_path.display(), e))?;
@@ -991,7 +999,7 @@ impl ExtensionHostModule {
         let meta = fs::metadata(archive_path)
             .map_err(|e| format!("Cannot inspect {}: {}", archive_path.display(), e))?;
         if meta.len() > MAX_CRX_DOWNLOAD_BYTES as u64 {
-            return Err("Archive file exceeds 64 MB safety limit.".to_string());
+            return Err("Archive file exceeds 128 MB safety limit.".to_string());
         }
         let bytes = fs::read(archive_path)
             .map_err(|e| format!("Failed reading {}: {}", archive_path.display(), e))?;
@@ -1319,7 +1327,8 @@ impl ExtensionHostModule {
         let extensions = self.list_extensions();
         let agent = ureq::AgentBuilder::new()
             .redirects(8)
-            .timeout(Duration::from_secs(18))
+            .timeout_connect(Duration::from_secs(15))
+            .timeout_read(Duration::from_secs(45))
             .build();
         let mut results = Vec::new();
 
@@ -1489,6 +1498,16 @@ impl ExtensionHostModule {
             let Some(rules) = ext.manifest.content_scripts.as_ref() else {
                 continue;
             };
+            let string_msgs = self.load_string_messages_for_extension(&ext.id);
+            let raw_msgs = self.load_messages_for_extension(&ext.id);
+            let messages_raw_json = if raw_msgs.is_empty() {
+                "{}".to_string()
+            } else {
+                serde_json::to_string(&raw_msgs).unwrap_or_else(|_| "{}".to_string())
+            };
+            let manifest_name = ext.manifest.name.clone();
+            let manifest_version_str = ext.manifest.version.clone();
+
             for rule in rules {
                 if rule.matches.is_empty() {
                     continue;
@@ -1499,7 +1518,12 @@ impl ExtensionHostModule {
                         if let Some(p) = resolve_safe_asset_in_dir(&ext.path, rel) {
                             if let Ok(text) = fs::read_to_string(&p) {
                                 if !text.trim().is_empty() {
-                                    css_contents.push(text);
+                                    let localized = if text.contains("__MSG_") && !string_msgs.is_empty() {
+                                        replace_msg_tokens(&text, &string_msgs)
+                                    } else {
+                                        text
+                                    };
+                                    css_contents.push(localized);
                                 }
                             }
                         }
@@ -1518,6 +1542,12 @@ impl ExtensionHostModule {
                     }
                 }
                 if !css_contents.is_empty() || !js_contents.is_empty() {
+                    let run_at = rule
+                        .run_at
+                        .as_deref()
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "document_idle".to_string());
                     out.push(LiveExtensionScript {
                         ext_id: ext.id.clone(),
                         matches: rule.matches.clone(),
@@ -1525,6 +1555,11 @@ impl ExtensionHostModule {
                         css_contents,
                         js_contents,
                         site_access: site_access.clone(),
+                        run_at,
+                        all_frames: rule.all_frames.unwrap_or(false),
+                        manifest_name: manifest_name.clone(),
+                        manifest_version_str: manifest_version_str.clone(),
+                        messages_raw_json: messages_raw_json.clone(),
                     });
                 }
             }
@@ -1580,57 +1615,183 @@ fn normalize_rel_url_path(rel_path: &str) -> String {
         .to_string()
 }
 
+fn strip_json_comments_and_trailing_commas(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            let ch = input[i..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            if ch == '\\' && i + ch.len_utf8() < bytes.len() {
+                let esc = input[i + ch.len_utf8()..].chars().next().unwrap_or('\0');
+                out.push(esc);
+                i += ch.len_utf8() + esc.len_utf8();
+                continue;
+            }
+            if ch == '"' {
+                in_str = false;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    // Strip trailing commas before `}` or `]` outside strings
+    let mut cleaned = String::with_capacity(out.len());
+    let chars: Vec<char> = out.chars().collect();
+    let mut idx = 0usize;
+    let mut str_mode = false;
+    while idx < chars.len() {
+        let c = chars[idx];
+        if str_mode {
+            cleaned.push(c);
+            if c == '\\' && idx + 1 < chars.len() {
+                cleaned.push(chars[idx + 1]);
+                idx += 2;
+                continue;
+            }
+            if c == '"' {
+                str_mode = false;
+            }
+            idx += 1;
+            continue;
+        }
+        if c == '"' {
+            str_mode = true;
+            cleaned.push(c);
+            idx += 1;
+            continue;
+        }
+        if c == ',' {
+            let mut look = idx + 1;
+            while look < chars.len() && chars[look].is_ascii_whitespace() {
+                look += 1;
+            }
+            if look < chars.len() && (chars[look] == '}' || chars[look] == ']') {
+                idx += 1;
+                continue;
+            }
+        }
+        cleaned.push(c);
+        idx += 1;
+    }
+    cleaned
+}
+
 fn load_extension_messages_raw(
     ext_dir: &Path,
     default_locale: Option<&str>,
 ) -> serde_json::Map<String, serde_json::Value> {
-    let mut candidate_locales = Vec::new();
-    if let Some(def) = default_locale {
-        if !def.trim().is_empty() {
-            candidate_locales.push(def.trim().to_string());
-        }
-    }
-    for fallback in ["en", "en_US", "en_GB"] {
-        if !candidate_locales
-            .iter()
-            .any(|l| l.eq_ignore_ascii_case(fallback))
-        {
-            candidate_locales.push(fallback.to_string());
-        }
-    }
-
     let locales_dir = ext_dir.join("_locales");
+    let mut discovered: Vec<String> = Vec::new();
     if let Ok(entries) = fs::read_dir(&locales_dir) {
-        let mut discovered: Vec<String> = entries
+        discovered = entries
             .flatten()
             .filter(|e| e.path().is_dir())
             .filter_map(|e| e.file_name().into_string().ok())
             .collect();
         discovered.sort();
-        for loc in discovered {
+    }
+
+    let mut candidate_locales: Vec<String> = Vec::new();
+    let mut push_locale_match = |want: &str| {
+        let norm = want.trim().replace('-', "_");
+        if norm.is_empty() {
+            return;
+        }
+        // 1. Exact case-insensitive match against discovered folders (handles en-US -> en_US)
+        if let Some(found) = discovered
+            .iter()
+            .find(|d| d.replace('-', "_").eq_ignore_ascii_case(&norm))
+        {
             if !candidate_locales
                 .iter()
-                .any(|l| l.eq_ignore_ascii_case(&loc))
+                .any(|c| c.eq_ignore_ascii_case(found))
             {
-                candidate_locales.push(loc);
+                candidate_locales.push(found.clone());
             }
+        } else if !candidate_locales
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(&norm))
+        {
+            candidate_locales.push(norm.clone());
+        }
+        // 2. Base language fallback (e.g., en_US -> en, zh_CN -> zh)
+        if let Some((base, _)) = norm.split_once('_') {
+            if let Some(found) = discovered
+                .iter()
+                .find(|d| d.replace('-', "_").eq_ignore_ascii_case(base))
+            {
+                if !candidate_locales
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(found))
+                {
+                    candidate_locales.push(found.clone());
+                }
+            }
+        }
+    };
+
+    if let Some(def) = default_locale {
+        push_locale_match(def);
+    }
+    for fallback in ["en", "en_US", "en_GB"] {
+        push_locale_match(fallback);
+    }
+    for loc in &discovered {
+        if !candidate_locales
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(loc))
+        {
+            candidate_locales.push(loc.clone());
         }
     }
 
     for loc in candidate_locales {
         let msg_path = locales_dir.join(&loc).join("messages.json");
-        if let Ok(raw) = fs::read_to_string(&msg_path) {
-            let clean = raw.trim_start_matches('\u{feff}');
-            if let Ok(serde_json::Value::Object(map)) =
-                serde_json::from_str::<serde_json::Value>(clean)
-            {
-                if !map.is_empty() {
-                    let mut lowered = serde_json::Map::with_capacity(map.len());
-                    for (k, v) in map {
-                        lowered.insert(k.to_ascii_lowercase(), v);
-                    }
-                    return lowered;
+        let Ok(raw) = fs::read_to_string(&msg_path) else {
+            continue;
+        };
+        let clean = raw.trim_start_matches('\u{feff}');
+        let parsed = serde_json::from_str::<serde_json::Value>(clean).or_else(|_| {
+            let relaxed = strip_json_comments_and_trailing_commas(clean);
+            serde_json::from_str::<serde_json::Value>(&relaxed)
+        });
+        if let Ok(serde_json::Value::Object(map)) = parsed {
+            if !map.is_empty() {
+                let mut lowered = serde_json::Map::with_capacity(map.len());
+                for (k, v) in map {
+                    lowered.insert(k.to_ascii_lowercase(), v);
                 }
+                return lowered;
             }
         }
     }
@@ -1742,6 +1903,7 @@ pub struct ExtensionPolyfillContext<'a> {
     pub popup_url: Option<&'a str>,
     pub api_base_url: Option<&'a str>,
     pub is_popup: bool,
+    pub is_background: bool,
 }
 
 pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String {
@@ -1770,6 +1932,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
         None => "null".to_string(),
     };
     let is_popup_js = if ctx.is_popup { "true" } else { "false" };
+    let is_bg_js = if ctx.is_background { "true" } else { "false" };
 
     format!(
         r#"(function(){{
@@ -1786,6 +1949,9 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
   var POPUP_URL = {popup_url_json};
   var API_BASE = {api_base_json};
   var IS_POPUP = {is_popup_js};
+  var IS_BG = {is_bg_js};
+  var CLIENT_ROLE = IS_BG ? 'bg' : (IS_POPUP ? 'popup' : 'page');
+  var CLIENT_ID = CLIENT_ROLE + '_' + Math.random().toString(36).slice(2) + '_' + Date.now().toString(36);
 
   var ACTIVE_TAB = {{
     id: 1,
@@ -1813,15 +1979,15 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
   }}
 
   function postJson(path, payload){{
-    if (!API_BASE) return;
+    if (!API_BASE) return Promise.resolve(null);
     try {{
-      fetch(API_BASE + path, {{
+      return fetch(API_BASE + path, {{
         method: 'POST',
         headers: {{ 'Content-Type': 'application/json' }},
         body: JSON.stringify(payload || {{}}),
         keepalive: true
-      }}).catch(function(){{}});
-    }} catch(_e) {{}}
+      }}).then(function(r){{ return r.ok ? r.json().catch(function(){{ return null; }}) : null; }}).catch(function(){{ return null; }});
+    }} catch(_e) {{ return Promise.resolve(null); }}
   }}
 
   function resolveExtUrl(p){{
@@ -1839,6 +2005,34 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     try {{ return new URL(s, window.location.href).href; }} catch(_e) {{ return s; }}
   }}
 
+  // Rewrite chrome-extension:// fetches & XHRs transparently to local HTTP extension host
+  try {{
+    var origFetch = window.fetch;
+    if (typeof origFetch === 'function') {{
+      window.fetch = function(input, init){{
+        try {{
+          if (typeof input === 'string' && /^chrome-extension:\/\//i.test(input)) {{
+            input = resolveExtUrl(input);
+          }} else if (input && typeof input.url === 'string' && /^chrome-extension:\/\//i.test(input.url)) {{
+            input = new Request(resolveExtUrl(input.url), input);
+          }}
+        }} catch(_e) {{}}
+        return origFetch.call(this, input, init);
+      }};
+    }}
+    var origXhrOpen = XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open;
+    if (typeof origXhrOpen === 'function') {{
+      XMLHttpRequest.prototype.open = function(method, url){{
+        try {{
+          if (typeof url === 'string' && /^chrome-extension:\/\//i.test(url)) {{
+            arguments[1] = resolveExtUrl(url);
+          }}
+        }} catch(_e) {{}}
+        return origXhrOpen.apply(this, arguments);
+      }};
+    }}
+  }} catch(_e) {{}}
+
   function makeEvent(){{
     var listeners = [];
     return {{
@@ -1846,6 +2040,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
       removeListener: function(fn){{ var i = listeners.indexOf(fn); if (i !== -1) listeners.splice(i, 1); }},
       hasListener: function(fn){{ return listeners.indexOf(fn) !== -1; }},
       hasListeners: function(){{ return listeners.length > 0; }},
+      _getListeners: function(){{ return listeners.slice(); }},
       dispatch: function(){{
         var args = arguments;
         listeners.slice().forEach(function(fn){{ try {{ fn.apply(null, args); }} catch(_e) {{}} }});
@@ -1854,9 +2049,11 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
   }}
 
   function makePromiseOrCb(value, cb){{
-    c.runtime.lastError = null;
     if (typeof cb === 'function') {{
-      try {{ cb(value); }} catch(_e) {{}}
+      Promise.resolve().then(function(){{
+        c.runtime.lastError = null;
+        try {{ cb(value); }} catch(_e) {{}}
+      }});
     }}
     return Promise.resolve(value);
   }}
@@ -1873,24 +2070,213 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
 
   var c = window.chrome = window.chrome || {{}};
   window.browser = window.browser || c;
+  try {{ if (typeof globalThis !== 'undefined') {{ globalThis.chrome = c; globalThis.browser = window.browser; }} }} catch(_e) {{}}
+  try {{ if (typeof self !== 'undefined') {{ self.chrome = c; self.browser = window.browser; }} }} catch(_e) {{}}
 
-  // --- chrome.runtime ---
+  // --- Cross-context Extension Message Bus (BroadcastChannel + HTTP relay) ---
+  var pendingReplies = {{}};
+  var openPorts = {{}};
+  var busChannel = null;
+  var busSeq = 0;
+  var seenBusIds = {{}};
+  function markSeen(id){{
+    if (!id) return false;
+    if (seenBusIds[id]) return true;
+    seenBusIds[id] = 1;
+    var keys = Object.keys(seenBusIds);
+    if (keys.length > 400) {{
+      for (var i = 0; i < 200; i++) delete seenBusIds[keys[i]];
+    }}
+    return false;
+  }}
+
+  function busEmit(ev){{
+    ev = ev || {{}};
+    ev.fromClient = CLIENT_ID;
+    ev.fromRole = CLIENT_ROLE;
+    if (!ev.busId) ev.busId = CLIENT_ID + ':' + Math.random().toString(36).slice(2);
+    markSeen(ev.busId);
+    try {{ if (busChannel) busChannel.postMessage(ev); }} catch(_e) {{}}
+    if (API_BASE) {{
+      var endpoint = ev.kind === 'reply' ? '/bus/reply' : '/bus/send';
+      postJson('/api/ext/' + encodeURIComponent(EXT_ID) + endpoint, ev);
+    }}
+  }}
+
   var rtOnMessage = makeEvent();
   var rtOnConnect = makeEvent();
   var rtOnInstalled = makeEvent();
   var rtOnStartup = makeEvent();
   var rtOnSuspend = makeEvent();
   var rtOnUpdateAvailable = makeEvent();
-  function makePort(info){{
-    return {{
-      name: (info && info.name) || '',
-      sender: {{ id: EXT_ID, url: window.location.href, tab: ACTIVE_TAB }},
-      onMessage: makeEvent(),
-      onDisconnect: makeEvent(),
-      postMessage: function(){{}},
-      disconnect: function(){{}}
+
+  function dispatchIncomingMessage(ev){{
+    var listeners = rtOnMessage._getListeners();
+    if (!listeners.length) return;
+    var responded = false;
+    var wantsAsync = false;
+    var sendResp = function(resp){{
+      if (responded) return;
+      responded = true;
+      busEmit({{
+        kind: 'reply',
+        toClient: ev.fromClient,
+        reqId: ev.reqId,
+        response: cloneVal(resp)
+      }});
     }};
+    var sender = ev.sender || {{ id: EXT_ID, url: ev.senderUrl || '', tab: ACTIVE_TAB }};
+    for (var i = 0; i < listeners.length; i++) {{
+      try {{
+        var r = listeners[i](cloneVal(ev.message), sender, sendResp);
+        if (r === true) {{
+          wantsAsync = true;
+        }} else if (r && typeof r.then === 'function') {{
+          wantsAsync = true;
+          r.then(function(val){{ if (val !== undefined) sendResp(val); }}).catch(function(){{}});
+        }}
+      }} catch(_e) {{}}
+    }}
+    if (!responded && !wantsAsync) {{
+      // Synchronous listener chose not to send a response
+    }}
   }}
+
+  function makeLivePort(portId, name, remoteClient, senderObj){{
+    var onMsg = makeEvent();
+    var onDisc = makeEvent();
+    var closed = false;
+    var port = {{
+      name: name || '',
+      sender: senderObj || {{ id: EXT_ID, url: window.location.href, tab: ACTIVE_TAB }},
+      onMessage: onMsg,
+      onDisconnect: onDisc,
+      postMessage: function(msg){{
+        if (closed) return;
+        busEmit({{ kind: 'port_msg', portId: portId, toClient: remoteClient || '', message: cloneVal(msg) }});
+      }},
+      disconnect: function(){{
+        if (closed) return;
+        closed = true;
+        delete openPorts[portId];
+        busEmit({{ kind: 'port_disc', portId: portId, toClient: remoteClient || '' }});
+        try {{ onDisc.dispatch(port); }} catch(_e) {{}}
+      }},
+      _deliver: function(msg){{ if (!closed) onMsg.dispatch(cloneVal(msg), port); }},
+      _remoteDisconnect: function(){{
+        if (closed) return;
+        closed = true;
+        delete openPorts[portId];
+        try {{ onDisc.dispatch(port); }} catch(_e) {{}}
+      }}
+    }};
+    openPorts[portId] = port;
+    return port;
+  }}
+
+  var storageAreasByName = {{}};
+  function handleBusEvent(ev){{
+    if (!ev || typeof ev !== 'object') return;
+    if (ev.fromClient === CLIENT_ID) return;
+    if (ev.busId && markSeen(ev.busId)) return;
+    if (ev.toClient && ev.toClient !== CLIENT_ID) return;
+    if (ev.kind === 'msg') {{
+      if (ev.target === 'bg' && !IS_BG) return;
+      if (ev.target === 'content') return;
+      dispatchIncomingMessage(ev);
+    }} else if (ev.kind === 'reply') {{
+      var p = pendingReplies[ev.reqId];
+      if (p) {{
+        delete pendingReplies[ev.reqId];
+        p.resolve(ev.response);
+      }}
+    }} else if (ev.kind === 'port_open') {{
+      if (ev.target === 'bg' && !IS_BG) return;
+      if (ev.target === 'content') return;
+      var incomingPort = makeLivePort(ev.portId, ev.name || '', ev.fromClient, ev.sender);
+      rtOnConnect.dispatch(incomingPort);
+    }} else if (ev.kind === 'port_msg') {{
+      var targetPort = openPorts[ev.portId];
+      if (targetPort) targetPort._deliver(ev.message);
+    }} else if (ev.kind === 'port_disc') {{
+      var discPort = openPorts[ev.portId];
+      if (discPort) discPort._remoteDisconnect();
+    }} else if (ev.kind === 'storage_change') {{
+      var areaObj = storageAreasByName[ev.area];
+      if (areaObj && areaObj._applyRemote) areaObj._applyRemote(ev.changes || {{}});
+    }}
+  }}
+
+  try {{
+    if (typeof BroadcastChannel !== 'undefined') {{
+      busChannel = new BroadcastChannel('kestrel_ext_bus_' + EXT_ID);
+      busChannel.onmessage = function(m){{ handleBusEvent(m.data); }};
+    }}
+  }} catch(_e) {{}}
+
+  if (API_BASE) {{
+    var pollActive = false;
+    var pollBus = function(){{
+      if (pollActive) return;
+      pollActive = true;
+      fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/bus/poll?client=' + encodeURIComponent(CLIENT_ID) + '&since=' + busSeq + '&role=' + encodeURIComponent(CLIENT_ROLE))
+        .then(function(r){{ return r.ok ? r.json() : null; }})
+        .then(function(data){{
+          if (data && typeof data.seq === 'number') busSeq = data.seq;
+          if (data && Array.isArray(data.events)) {{
+            data.events.forEach(handleBusEvent);
+          }}
+        }})
+        .catch(function(){{}})
+        .then(function(){{ pollActive = false; }});
+    }};
+    setTimeout(pollBus, 50);
+    setInterval(pollBus, IS_BG ? 250 : 350);
+  }}
+
+  function sendBusMessage(message, target, cb, timeoutMs){{
+    var reqId = CLIENT_ID + '_r_' + Math.random().toString(36).slice(2);
+    var senderObj = {{ id: EXT_ID, url: window.location.href, tab: IS_BG ? undefined : ACTIVE_TAB }};
+    var resolved = false;
+    var promise = new Promise(function(resolve){{
+      var timer = setTimeout(function(){{
+        if (resolved) return;
+        resolved = true;
+        delete pendingReplies[reqId];
+        c.runtime.lastError = null;
+        if (typeof cb === 'function') {{ try {{ cb(undefined); }} catch(_e) {{}} }}
+        resolve(undefined);
+      }}, timeoutMs || 800);
+      pendingReplies[reqId] = {{
+        resolve: function(resp){{
+          if (resolved) return;
+          resolved = true;
+          clearTimeout(timer);
+          c.runtime.lastError = null;
+          if (typeof cb === 'function') {{ try {{ cb(resp); }} catch(_e) {{}} }}
+          resolve(resp);
+        }}
+      }};
+    }});
+    busEmit({{
+      kind: 'msg',
+      target: target || 'any',
+      reqId: reqId,
+      message: cloneVal(message),
+      sender: senderObj
+    }});
+    return promise;
+  }}
+
+  function parseSendMessageArgs(args){{
+    var cb = null;
+    if (args.length > 0 && typeof args[args.length - 1] === 'function') {{
+      cb = args.pop();
+    }}
+    var msg = args.length >= 2 && typeof args[0] === 'string' ? args[1] : args[0];
+    return {{ msg: msg, cb: cb }};
+  }}
+
   c.runtime = Object.assign(c.runtime || {{}}, {{
     id: EXT_ID,
     lastError: null,
@@ -1903,6 +2289,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
       return makePromiseOrCb({{ name: 'Kestrel', vendor: 'Kestrel', version: '131.0', buildID: '' }}, cb);
     }},
     getBackgroundPage: function(cb){{ return makePromiseOrCb(null, cb); }},
+    getPackageDirectoryEntry: function(cb){{ return makePromiseOrCb(null, cb); }},
     getContexts: function(_filter, cb){{ return makePromiseOrCb([], cb); }},
     requestUpdateCheck: function(cb){{ return makePromiseOrCb(['no_update', {{ version: (MANIFEST && MANIFEST.version) || '1.0' }}], cb); }},
     reload: function(){{ try {{ window.location.reload(); }} catch(_e) {{}} }},
@@ -1911,11 +2298,23 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
       return makePromiseOrCb(undefined, cb);
     }},
     sendMessage: function(){{
-      var args = Array.prototype.slice.call(arguments);
-      var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args[args.length - 1] : null;
-      return makePromiseOrCb(undefined, cb);
+      var p = parseSendMessageArgs(Array.prototype.slice.call(arguments));
+      return sendBusMessage(p.msg, IS_BG ? 'any' : 'bg', p.cb, 900);
     }},
-    connect: function(_id, info){{ return makePort(info || _id); }},
+    sendNativeMessage: function(_app, _msg, cb){{ return makePromiseOrCb(undefined, cb); }},
+    connect: function(_id, info){{
+      var opts = (typeof _id === 'object' && _id !== null) ? _id : (info || {{}});
+      var portId = CLIENT_ID + '_p_' + Math.random().toString(36).slice(2);
+      var port = makeLivePort(portId, opts.name || '', '', {{ id: EXT_ID, url: window.location.href, tab: ACTIVE_TAB }});
+      busEmit({{
+        kind: 'port_open',
+        target: IS_BG ? 'any' : 'bg',
+        portId: portId,
+        name: opts.name || '',
+        sender: {{ id: EXT_ID, url: window.location.href, tab: ACTIVE_TAB }}
+      }});
+      return port;
+    }},
     setUninstallURL: function(_u, cb){{ return makePromiseOrCb(undefined, cb); }},
     onMessage: rtOnMessage,
     onMessageExternal: makeEvent(),
@@ -1992,9 +2391,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
   var lsPrefix = 'kestrel_ext_' + EXT_ID + '_';
   function makeStorageArea(areaName, initialObj, persist){{
     var mem = {{}};
-    if (initialObj && typeof initialObj === 'object') {{
-      Object.keys(initialObj).forEach(function(k){{ mem[k] = cloneVal(initialObj[k]); }});
-    }} else if (persist) {{
+    if (persist) {{
       try {{
         var p = lsPrefix + areaName + '_';
         for (var i = 0; i < localStorage.length; i++) {{
@@ -2005,13 +2402,34 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
         }}
       }} catch(_e) {{}}
     }}
+    if (initialObj && typeof initialObj === 'object') {{
+      Object.keys(initialObj).forEach(function(k){{ mem[k] = cloneVal(initialObj[k]); }});
+    }}
     function readKey(k){{
       return Object.prototype.hasOwnProperty.call(mem, k) ? cloneVal(mem[k]) : undefined;
     }}
-    return {{
+    var areaOnChanged = makeEvent();
+    function applyRemote(changes){{
+      if (!changes || typeof changes !== 'object') return;
+      Object.keys(changes).forEach(function(k){{
+        var ch = changes[k];
+        if (!ch) return;
+        if (Object.prototype.hasOwnProperty.call(ch, 'newValue')) {{
+          mem[k] = cloneVal(ch.newValue);
+          if (persist) {{ try {{ localStorage.setItem(lsPrefix + areaName + '_' + k, JSON.stringify(mem[k])); }} catch(_e) {{}} }}
+        }} else {{
+          delete mem[k];
+          if (persist) {{ try {{ localStorage.removeItem(lsPrefix + areaName + '_' + k); }} catch(_e) {{}} }}
+        }}
+      }});
+      try {{ areaOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
+      try {{ storageOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
+    }}
+    var api = {{
       QUOTA_BYTES: areaName === 'sync' ? 102400 : 10485760,
       QUOTA_BYTES_PER_ITEM: 8192,
       MAX_ITEMS: 512,
+      _applyRemote: applyRemote,
       get: function(keys, cb){{
         if (typeof keys === 'function') {{ cb = keys; keys = null; }}
         var out = {{}};
@@ -2032,6 +2450,9 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
           }});
         }}
         return makePromiseOrCb(out, cb);
+      }},
+      getKeys: function(cb){{
+        return makePromiseOrCb(Object.keys(mem), cb);
       }},
       set: function(items, cb){{
         var changes = {{}};
@@ -2054,7 +2475,9 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
           }}
         }}
         if (Object.keys(changes).length > 0) {{
+          try {{ areaOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
           try {{ storageOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
+          busEmit({{ kind: 'storage_change', area: areaName, changes: changes }});
         }}
         return makePromiseOrCb(undefined, cb);
       }},
@@ -2074,7 +2497,9 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
           postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, remove: arr }});
         }}
         if (Object.keys(changes).length > 0) {{
+          try {{ areaOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
           try {{ storageOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
+          busEmit({{ kind: 'storage_change', area: areaName, changes: changes }});
         }}
         return makePromiseOrCb(undefined, cb);
       }},
@@ -2097,7 +2522,9 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
           }}
         }}
         if (Object.keys(changes).length > 0) {{
+          try {{ areaOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
           try {{ storageOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
+          busEmit({{ kind: 'storage_change', area: areaName, changes: changes }});
         }}
         return makePromiseOrCb(undefined, cb);
       }},
@@ -2108,8 +2535,10 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
         return makePromiseOrCb(bytes, cb);
       }},
       setAccessLevel: function(_opts, cb){{ return makePromiseOrCb(undefined, cb); }},
-      onChanged: storageOnChanged
+      onChanged: areaOnChanged
     }};
+    storageAreasByName[areaName] = api;
+    return api;
   }}
   c.storage = {{
     local: makeStorageArea('local', INIT_LOCAL, true),
@@ -2143,12 +2572,40 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
       return makePromiseOrCb(undefined, cb);
     }},
     remove: function(_ids, cb){{ return makePromiseOrCb(undefined, cb); }},
+    getSelected: function(_winId, cb){{
+      if (typeof _winId === 'function') cb = _winId;
+      return makePromiseOrCb(cloneVal(ACTIVE_TAB), cb);
+    }},
+    captureVisibleTab: function(_winId, _opts, cb){{
+      if (typeof _winId === 'function') cb = _winId;
+      else if (typeof _opts === 'function') cb = _opts;
+      return makePromiseOrCb('', cb);
+    }},
+    detectLanguage: function(_id, cb){{
+      if (typeof _id === 'function') cb = _id;
+      return makePromiseOrCb('en', cb);
+    }},
+    getZoom: function(_id, cb){{ if (typeof _id === 'function') cb = _id; return makePromiseOrCb(1, cb); }},
+    setZoom: function(_id, _z, cb){{ if (typeof _z === 'function') cb = _z; return makePromiseOrCb(undefined, cb); }},
     sendMessage: function(){{
       var args = Array.prototype.slice.call(arguments);
-      var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args[args.length - 1] : null;
-      return makePromiseOrCb(undefined, cb);
+      var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args.pop() : null;
+      var msg = args.length >= 2 ? args[1] : args[0];
+      return sendBusMessage(msg, 'content', cb, 900);
     }},
-    connect: function(_id, info){{ return makePort(info); }},
+    sendRequest: function(){{
+      var args = Array.prototype.slice.call(arguments);
+      var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args.pop() : null;
+      var msg = args.length >= 2 ? args[1] : args[0];
+      return sendBusMessage(msg, 'content', cb, 900);
+    }},
+    connect: function(_id, info){{
+      var portId = CLIENT_ID + '_tp_' + Math.random().toString(36).slice(2);
+      var opts = info || {{}};
+      var port = makeLivePort(portId, opts.name || '', '', {{ id: EXT_ID, url: window.location.href, tab: ACTIVE_TAB }});
+      busEmit({{ kind: 'port_open', target: 'content', portId: portId, name: opts.name || '', sender: {{ id: EXT_ID, url: window.location.href, tab: ACTIVE_TAB }} }});
+      return port;
+    }},
     insertCSS: function(_id, _d, cb){{ if (typeof _id === 'function') cb = _id; else if (typeof _d === 'function') cb = _d; return makePromiseOrCb(undefined, cb); }},
     executeScript: function(_id, _d, cb){{ if (typeof _id === 'function') cb = _id; else if (typeof _d === 'function') cb = _d; return makePromiseOrCb([], cb); }},
     onUpdated: makeEvent(),
@@ -2156,7 +2613,8 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     onRemoved: makeEvent(),
     onCreated: makeEvent(),
     onHighlighted: makeEvent(),
-    onReplaced: makeEvent()
+    onReplaced: makeEvent(),
+    onZoomChange: makeEvent()
   }};
 
   // --- chrome.windows ---
@@ -2173,7 +2631,8 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     remove: function(_id, cb){{ return makePromiseOrCb(undefined, cb); }},
     onCreated: makeEvent(),
     onRemoved: makeEvent(),
-    onFocusChanged: makeEvent()
+    onFocusChanged: makeEvent(),
+    onBoundsChanged: makeEvent()
   }};
 
   // --- chrome.extension ---
@@ -2182,6 +2641,10 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     getURL: resolveExtUrl,
     getViews: function(){{ return [window]; }},
     getBackgroundPage: function(){{ return null; }},
+    sendMessage: c.runtime.sendMessage,
+    sendRequest: c.runtime.sendMessage,
+    onMessage: rtOnMessage,
+    onRequest: rtOnMessage,
     isAllowedIncognitoAccess: function(cb){{ return makePromiseOrCb(true, cb); }},
     isAllowedFileSchemeAccess: function(cb){{ return makePromiseOrCb(true, cb); }}
   }};
@@ -2312,6 +2775,96 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     getTree: function(cb){{ return makePromiseOrCb([], cb); }},
     search: function(_q, cb){{ return makePromiseOrCb([], cb); }}
   }};
+  c.action.getUserSettings = c.action.getUserSettings || function(cb){{ return makePromiseOrCb({{ isOnToolbar: true }}, cb); }};
+  c.action.setBadgeTextColor = c.action.setBadgeTextColor || function(_o, cb){{ return makePromiseOrCb(undefined, cb); }};
+  c.action.getBadgeTextColor = c.action.getBadgeTextColor || function(_o, cb){{ return makePromiseOrCb('#FFFFFF', cb); }};
+  c.webRequest = c.webRequest || {{
+    onBeforeRequest: makeEvent(),
+    onBeforeSendHeaders: makeEvent(),
+    onHeadersReceived: makeEvent(),
+    onCompleted: makeEvent(),
+    onErrorOccurred: makeEvent()
+  }};
+  c.webNavigation = c.webNavigation || {{
+    onCommitted: makeEvent(),
+    onCompleted: makeEvent(),
+    onDOMContentLoaded: makeEvent(),
+    onBeforeNavigate: makeEvent(),
+    onHistoryStateUpdated: makeEvent(),
+    getAllFrames: function(_o, cb){{ return makePromiseOrCb([], cb); }}
+  }};
+  c.idle = c.idle || {{
+    queryState: function(_s, cb){{ return makePromiseOrCb('active', cb); }},
+    setDetectionInterval: function(){{}},
+    onStateChanged: makeEvent()
+  }};
+  c.offscreen = c.offscreen || {{
+    createDocument: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    closeDocument: function(cb){{ return makePromiseOrCb(undefined, cb); }},
+    hasDocument: function(cb){{ return makePromiseOrCb(false, cb); }}
+  }};
+  c.declarativeContent = c.declarativeContent || {{
+    onPageChanged: {{ addRules: function(_r, cb){{ return makePromiseOrCb(undefined, cb); }}, removeRules: function(_r, cb){{ return makePromiseOrCb(undefined, cb); }}, getRules: function(_r, cb){{ return makePromiseOrCb([], cb); }} }}
+  }};
+
+  // --- Service Worker compatibility & lifecycle events for background workers ---
+  if (IS_BG) {{
+    window.self = window;
+    if (typeof window.importScripts !== 'function') {{
+      window.importScripts = function(){{
+        var bgDir = typeof window.__kestrelBgDir === 'string' ? window.__kestrelBgDir : '';
+        for (var i = 0; i < arguments.length; i++) {{
+          try {{
+            var rawArg = String(arguments[i] || '');
+            var candidates = [resolveExtUrl(rawArg)];
+            if (bgDir && !/^(https?:|chrome-extension:|\/)/i.test(rawArg)) {{
+              candidates.unshift(resolveExtUrl(bgDir + rawArg));
+            }}
+            for (var j = 0; j < candidates.length; j++) {{
+              var xhr = new XMLHttpRequest();
+              xhr.open('GET', candidates[j], false);
+              xhr.send(null);
+              if (xhr.status >= 200 && xhr.status < 300 && xhr.responseText) {{
+                (0, eval)(xhr.responseText);
+                break;
+              }}
+            }}
+          }} catch(_e) {{}}
+        }}
+      }};
+    }}
+    window.skipWaiting = window.skipWaiting || function(){{ return Promise.resolve(); }};
+    window.clients = window.clients || {{
+      claim: function(){{ return Promise.resolve(); }},
+      matchAll: function(){{ return Promise.resolve([]); }},
+      get: function(){{ return Promise.resolve(undefined); }},
+      openWindow: function(u){{ openExternalOrTab(u, true); return Promise.resolve(null); }}
+    }};
+    window.registration = window.registration || {{
+      scope: EXT_BASE || '/',
+      update: function(){{ return Promise.resolve(); }},
+      showNotification: function(){{ return Promise.resolve(); }}
+    }};
+    window.addEventListener('load', function(){{
+      setTimeout(function(){{
+        try {{
+          var verKey = lsPrefix + '__installed_version__';
+          var prevVer = localStorage.getItem(verKey);
+          var curVer = (MANIFEST && MANIFEST.version) || '1.0';
+          if (!prevVer) {{
+            localStorage.setItem(verKey, curVer);
+            rtOnInstalled.dispatch({{ reason: 'install' }});
+          }} else if (prevVer !== curVer) {{
+            localStorage.setItem(verKey, curVer);
+            rtOnInstalled.dispatch({{ reason: 'update', previousVersion: prevVer }});
+          }}
+        }} catch(_e) {{
+          try {{ rtOnInstalled.dispatch({{ reason: 'install' }}); }} catch(_e2) {{}}
+        }}
+        try {{ rtOnStartup.dispatch(); }} catch(_e) {{}}
+      }}, 30);
+    }});
+  }}
 
   // --- Popup Flexible Auto-Resize & Navigation Handling (Chrome/Edge spec: max 800x600) ---
   if (IS_POPUP && API_BASE) {{
@@ -2518,7 +3071,10 @@ pub fn extract_store_id_from_browsing_url(url: &str) -> Option<(RemoteStoreKind,
 
 fn parse_manifest_json(raw: &str) -> Result<ExtensionManifest, String> {
     let clean = raw.trim_start_matches('\u{feff}').trim();
-    serde_json::from_str::<ExtensionManifest>(clean).map_err(|e| e.to_string())
+    serde_json::from_str::<ExtensionManifest>(clean).or_else(|_| {
+        let relaxed = strip_json_comments_and_trailing_commas(clean);
+        serde_json::from_str::<ExtensionManifest>(&relaxed).map_err(|e| e.to_string())
+    })
 }
 
 // ============================================================================
@@ -3354,7 +3910,11 @@ fn extract_crx_or_zip_to_dir(bytes: &[u8], dest_dir: &Path) -> Result<(), String
         .map_err(|e| format!("Failed opening extension archive: {}", e))?;
 
     if archive.len() > MAX_ZIP_ENTRY_COUNT {
-        return Err("Extension archive has too many files.".to_string());
+        return Err(format!(
+            "Extension archive has too many files ({} > {}).",
+            archive.len(),
+            MAX_ZIP_ENTRY_COUNT
+        ));
     }
 
     // Detect if manifest.json lives inside a single common wrapper folder (common in GitHub ZIP exports)
@@ -3425,7 +3985,7 @@ fn extract_crx_or_zip_to_dir(bytes: &[u8], dest_dir: &Path) -> Result<(), String
         total_bytes = total_bytes.saturating_add(entry.size());
         if total_bytes > MAX_ZIP_UNCOMPRESSED_BYTES {
             let _ = fs::remove_dir_all(&staging_dir);
-            return Err("Unpacked extension exceeds 64 MB limit.".to_string());
+            return Err("Unpacked extension exceeds 512 MB limit.".to_string());
         }
 
         if let Some(parent) = out_path.parent() {

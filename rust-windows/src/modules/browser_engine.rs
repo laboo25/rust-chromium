@@ -2541,6 +2541,13 @@ unsafe extern "system" fn lh_on_load_start(
         return;
     }
 
+    if tab_id == "__ext_popup__"
+        || tab_id == "__ext_bg__"
+        || crate::modules::webui_server::is_webui_http_url(&frame_url)
+    {
+        return;
+    }
+
     if !frame_url.starts_with("http://") && !frame_url.starts_with("https://") {
         return;
     }
@@ -2552,14 +2559,19 @@ unsafe extern "system" fn lh_on_load_start(
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 
-    let has_matching = scripts
+    for rule in scripts
         .iter()
-        .any(|r| r.site_access != "On click" && rule_matches_url(r, &frame_url));
-    if has_matching {
-        let shim = build_chrome_api_shim(&frame_url, "");
-        let shim_s = OwnedCefString::from_str(&shim);
-        let shim_src = OwnedCefString::from_str("kestrel://extension-shim");
-        exec_js(frame, &shim_s.raw, &shim_src.raw, 0);
+        .filter(|r| {
+            r.site_access != "On click"
+                && r.run_at == "document_start"
+                && rule_matches_url(r, &frame_url)
+        })
+    {
+        let payload = build_extension_inject_js(rule, &frame_url, "");
+        let code_s = OwnedCefString::from_str(&payload);
+        let src_url = format!("kestrel://extension/{}/document_start", rule.ext_id);
+        let src_s = OwnedCefString::from_str(&src_url);
+        exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 }
 
@@ -2631,18 +2643,20 @@ unsafe extern "system" fn lh_on_load_end(
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 
-    let matching: Vec<&LiveExtensionScript> = scripts
-        .iter()
-        .filter(|r| r.site_access != "On click" && rule_matches_url(r, &frame_url))
-        .collect();
-    if !matching.is_empty() {
-        let shim = build_chrome_api_shim(&frame_url, "");
-        let shim_s = OwnedCefString::from_str(&shim);
-        let shim_src = OwnedCefString::from_str("kestrel://extension-shim");
-        exec_js(frame, &shim_s.raw, &shim_src.raw, 0);
-
+    if tab_id != "__ext_popup__"
+        && tab_id != "__ext_bg__"
+        && !crate::modules::webui_server::is_webui_http_url(&frame_url)
+    {
+        let matching: Vec<&LiveExtensionScript> = scripts
+            .iter()
+            .filter(|r| {
+                r.site_access != "On click"
+                    && r.run_at != "document_start"
+                    && rule_matches_url(r, &frame_url)
+            })
+            .collect();
         for rule in matching {
-            let payload = build_extension_inject_js(rule);
+            let payload = build_extension_inject_js(rule, &frame_url, "");
             let code_s = OwnedCefString::from_str(&payload);
             let src_url = format!("kestrel://extension/{}", rule.ext_id);
             let src_s = OwnedCefString::from_str(&src_url);
@@ -2902,7 +2916,11 @@ fn build_chrome_api_shim(active_url: &str, active_title: &str) -> String {
     )
 }
 
-fn build_extension_inject_js(rule: &LiveExtensionScript) -> String {
+fn build_extension_inject_js(
+    rule: &LiveExtensionScript,
+    active_url: &str,
+    active_title: &str,
+) -> String {
     let mut out = String::new();
     let ext_id_json = serde_json::to_string(&rule.ext_id).unwrap_or_else(|_| "\"ext\"".to_string());
     if !rule.css_contents.is_empty() {
@@ -2913,11 +2931,474 @@ fn build_extension_inject_js(rule: &LiveExtensionScript) -> String {
             ext_id_json, css_json
         ));
     }
-    for js in &rule.js_contents {
-        out.push_str("(function(){try{\n");
-        out.push_str(js);
-        out.push_str("\n}catch(e){console.warn('[Kestrel Ext]', e);}})();\n");
+    if rule.js_contents.is_empty() {
+        return out;
     }
+    let api_base = crate::modules::webui_server::webui_base_url().unwrap_or_default();
+    let api_base_json = serde_json::to_string(&api_base).unwrap_or_else(|_| "\"\"".to_string());
+    let name_json =
+        serde_json::to_string(&rule.manifest_name).unwrap_or_else(|_| "\"Extension\"".to_string());
+    let ver_json =
+        serde_json::to_string(&rule.manifest_version_str).unwrap_or_else(|_| "\"1.0\"".to_string());
+    let url_json = serde_json::to_string(active_url).unwrap_or_else(|_| "\"\"".to_string());
+    let title_json = serde_json::to_string(active_title).unwrap_or_else(|_| "\"\"".to_string());
+    let messages_raw = if rule.messages_raw_json.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        rule.messages_raw_json
+            .replace("</", "<\\/")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029")
+    };
+    let joined_js = rule.js_contents.join("\n;\n");
+    out.push_str(&format!(
+        r#"(function(){{
+  var EXT_ID = {ext_id_json};
+  var API_BASE = {api_base_json};
+  var EXT_BASE = API_BASE ? (API_BASE + '/ext/' + encodeURIComponent(EXT_ID) + '/') : '';
+  var I18N_MESSAGES = {messages_raw};
+  var MANIFEST_OBJ = {{ manifest_version: 3, name: {name_json}, version: {ver_json} }};
+  var TAB_OBJ = {{ id: 1, index: 0, windowId: 1, active: true, highlighted: true, selected: true, status: 'complete', url: {url_json}, title: {title_json} }};
+  var CLIENT_ID = 'cs_' + EXT_ID.slice(0, 8) + '_' + Math.random().toString(36).slice(2) + '_' + Date.now().toString(36);
+  var pendingReplies = {{}};
+  var openPorts = {{}};
+  var seenBusIds = {{}};
+  var busSeq = 0;
+
+  function cloneVal(v){{
+    if (v === undefined) return undefined;
+    try {{ return JSON.parse(JSON.stringify(v)); }} catch(_e) {{ return v; }}
+  }}
+  function makeEvent(){{
+    var listeners = [];
+    return {{
+      addListener: function(fn){{ if (typeof fn === 'function' && listeners.indexOf(fn) === -1) listeners.push(fn); }},
+      removeListener: function(fn){{ var i = listeners.indexOf(fn); if (i !== -1) listeners.splice(i, 1); }},
+      hasListener: function(fn){{ return listeners.indexOf(fn) !== -1; }},
+      hasListeners: function(){{ return listeners.length > 0; }},
+      _getListeners: function(){{ return listeners.slice(); }},
+      dispatch: function(){{
+        var args = arguments;
+        listeners.slice().forEach(function(fn){{ try {{ fn.apply(null, args); }} catch(_e) {{}} }});
+      }}
+    }};
+  }}
+  function makePromiseOrCb(val, cb){{
+    if (typeof cb === 'function') {{
+      Promise.resolve().then(function(){{
+        kChrome.runtime.lastError = null;
+        try {{ cb(val); }} catch(_e) {{}}
+      }});
+    }}
+    return Promise.resolve(val);
+  }}
+  function resolveExtUrl(p){{
+    var s = String(p || '');
+    s = s.replace(/^chrome-extension:\/\/[^/]+\//i, '').replace(/^\/+/, '');
+    if (EXT_BASE) {{
+      try {{ return new URL(s, EXT_BASE).href; }} catch(_e) {{ return EXT_BASE + s; }}
+    }}
+    return s;
+  }}
+  function markSeen(id){{
+    if (!id) return false;
+    if (seenBusIds[id]) return true;
+    seenBusIds[id] = 1;
+    var keys = Object.keys(seenBusIds);
+    if (keys.length > 300) {{ for (var i = 0; i < 150; i++) delete seenBusIds[keys[i]]; }}
+    return false;
+  }}
+  function postJson(path, payload){{
+    if (!API_BASE) return Promise.resolve(null);
+    try {{
+      return fetch(API_BASE + path, {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify(payload || {{}}),
+        keepalive: true
+      }}).then(function(r){{ return r.ok ? r.json().catch(function(){{ return null; }}) : null; }}).catch(function(){{ return null; }});
+    }} catch(_e) {{ return Promise.resolve(null); }}
+  }}
+  function busEmit(ev){{
+    ev = ev || {{}};
+    ev.fromClient = CLIENT_ID;
+    ev.fromRole = 'content';
+    if (!ev.busId) ev.busId = CLIENT_ID + ':' + Math.random().toString(36).slice(2);
+    markSeen(ev.busId);
+    if (API_BASE) {{
+      var ep = ev.kind === 'reply' ? '/bus/reply' : '/bus/send';
+      postJson('/api/ext/' + encodeURIComponent(EXT_ID) + ep, ev);
+    }}
+  }}
+  function formatI18n(entry, substitutions){{
+    if (!entry || typeof entry.message !== 'string') return '';
+    var subs = Array.isArray(substitutions) ? substitutions : (substitutions != null ? [substitutions] : []);
+    var msg = entry.message;
+    var ph = entry.placeholders;
+    if (ph && typeof ph === 'object') {{
+      var phMap = {{}};
+      Object.keys(ph).forEach(function(pk){{
+        var def = ph[pk];
+        if (def && typeof def.content === 'string') {{
+          phMap[pk.toLowerCase()] = def.content.replace(/\$(\d+)/g, function(_m, idx){{
+            var n = parseInt(idx, 10) - 1;
+            return (n >= 0 && n < subs.length && subs[n] != null) ? String(subs[n]) : '';
+          }});
+        }}
+      }});
+      msg = msg.replace(/\$([A-Za-z0-9_@]+)\$/g, function(full, pk){{
+        var low = pk.toLowerCase();
+        return Object.prototype.hasOwnProperty.call(phMap, low) ? phMap[low] : full;
+      }});
+    }}
+    return msg.replace(/\$\$|\$(\d+)/g, function(m, idx){{
+      if (m === '$$') return '$';
+      var n = parseInt(idx, 10) - 1;
+      return (n >= 0 && n < subs.length && subs[n] != null) ? String(subs[n]) : '';
+    }});
+  }}
+
+  var rtOnMessage = makeEvent();
+  var rtOnConnect = makeEvent();
+  var storageOnChanged = makeEvent();
+  var storageAreas = {{}};
+  var memByArea = {{ local: {{}}, sync: {{}}, session: {{}}, managed: {{}} }};
+  var hydrated = !API_BASE;
+  var hydratePromise = hydrated ? Promise.resolve() : new Promise(function(resolve){{
+    var done = false;
+    var finish = function(){{ if (!done) {{ done = true; hydrated = true; resolve(); }} }};
+    var timer = setTimeout(finish, 250);
+    fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/storage')
+      .then(function(r){{ return r.ok ? r.json() : null; }})
+      .then(function(data){{
+        if (data && data.local && typeof data.local === 'object') {{
+          Object.keys(data.local).forEach(function(k){{
+            if (!Object.prototype.hasOwnProperty.call(memByArea.local, k)) memByArea.local[k] = data.local[k];
+          }});
+        }}
+        if (data && data.sync && typeof data.sync === 'object') {{
+          Object.keys(data.sync).forEach(function(k){{
+            if (!Object.prototype.hasOwnProperty.call(memByArea.sync, k)) memByArea.sync[k] = data.sync[k];
+          }});
+        }}
+      }})
+      .catch(function(){{}})
+      .then(function(){{ clearTimeout(timer); finish(); }});
+  }});
+
+  function makeArea(areaName, persist){{
+    var areaOnChanged = makeEvent();
+    function readMem(keys){{
+      var mem = memByArea[areaName] || {{}};
+      var out = {{}};
+      if (keys == null) {{
+        Object.keys(mem).forEach(function(k){{ out[k] = cloneVal(mem[k]); }});
+      }} else if (typeof keys === 'string') {{
+        if (Object.prototype.hasOwnProperty.call(mem, keys)) out[keys] = cloneVal(mem[keys]);
+      }} else if (Array.isArray(keys)) {{
+        keys.forEach(function(k){{ if (Object.prototype.hasOwnProperty.call(mem, k)) out[k] = cloneVal(mem[k]); }});
+      }} else if (typeof keys === 'object') {{
+        Object.keys(keys).forEach(function(k){{
+          out[k] = Object.prototype.hasOwnProperty.call(mem, k) ? cloneVal(mem[k]) : cloneVal(keys[k]);
+        }});
+      }}
+      return out;
+    }}
+    var api = {{
+      _applyRemote: function(changes){{
+        if (!changes || typeof changes !== 'object') return;
+        var mem = memByArea[areaName] || {{}};
+        Object.keys(changes).forEach(function(k){{
+          var ch = changes[k];
+          if (!ch) return;
+          if (Object.prototype.hasOwnProperty.call(ch, 'newValue')) mem[k] = cloneVal(ch.newValue);
+          else delete mem[k];
+        }});
+        areaOnChanged.dispatch(changes, areaName);
+        storageOnChanged.dispatch(changes, areaName);
+      }},
+      get: function(keys, cb){{
+        if (typeof keys === 'function') {{ cb = keys; keys = null; }}
+        var p = hydratePromise.then(function(){{
+          var out = readMem(keys);
+          if (typeof cb === 'function') {{ kChrome.runtime.lastError = null; try {{ cb(out); }} catch(_e) {{}} }}
+          return out;
+        }});
+        return p;
+      }},
+      set: function(items, cb){{
+        var mem = memByArea[areaName] || {{}};
+        var changes = {{}};
+        var toPersist = {{}};
+        if (items && typeof items === 'object') {{
+          Object.keys(items).forEach(function(k){{
+            var oldV = Object.prototype.hasOwnProperty.call(mem, k) ? cloneVal(mem[k]) : undefined;
+            var newV = cloneVal(items[k]);
+            mem[k] = newV;
+            toPersist[k] = newV;
+            var ch = {{ newValue: cloneVal(newV) }};
+            if (oldV !== undefined) ch.oldValue = oldV;
+            changes[k] = ch;
+          }});
+          if (persist && API_BASE && Object.keys(toPersist).length > 0) {{
+            postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, set: toPersist }});
+          }}
+        }}
+        if (Object.keys(changes).length > 0) {{
+          areaOnChanged.dispatch(changes, areaName);
+          storageOnChanged.dispatch(changes, areaName);
+          busEmit({{ kind: 'storage_change', area: areaName, changes: changes }});
+        }}
+        return makePromiseOrCb(undefined, cb);
+      }},
+      remove: function(keys, cb){{
+        var mem = memByArea[areaName] || {{}};
+        var arr = Array.isArray(keys) ? keys : (keys != null ? [keys] : []);
+        var changes = {{}};
+        arr.forEach(function(k){{
+          if (Object.prototype.hasOwnProperty.call(mem, k)) {{
+            changes[k] = {{ oldValue: cloneVal(mem[k]) }};
+            delete mem[k];
+          }}
+        }});
+        if (persist && API_BASE && arr.length > 0) {{
+          postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, remove: arr }});
+        }}
+        if (Object.keys(changes).length > 0) {{
+          areaOnChanged.dispatch(changes, areaName);
+          storageOnChanged.dispatch(changes, areaName);
+          busEmit({{ kind: 'storage_change', area: areaName, changes: changes }});
+        }}
+        return makePromiseOrCb(undefined, cb);
+      }},
+      clear: function(cb){{
+        var mem = memByArea[areaName] || {{}};
+        var changes = {{}};
+        Object.keys(mem).forEach(function(k){{ changes[k] = {{ oldValue: cloneVal(mem[k]) }}; }});
+        memByArea[areaName] = {{}};
+        if (persist && API_BASE) {{
+          postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, clear: true }});
+        }}
+        if (Object.keys(changes).length > 0) {{
+          areaOnChanged.dispatch(changes, areaName);
+          storageOnChanged.dispatch(changes, areaName);
+          busEmit({{ kind: 'storage_change', area: areaName, changes: changes }});
+        }}
+        return makePromiseOrCb(undefined, cb);
+      }},
+      onChanged: areaOnChanged
+    }};
+    storageAreas[areaName] = api;
+    return api;
+  }}
+
+  function makeLivePort(portId, name, remoteClient, senderObj){{
+    var onMsg = makeEvent();
+    var onDisc = makeEvent();
+    var closed = false;
+    var port = {{
+      name: name || '',
+      sender: senderObj || {{ id: EXT_ID, url: window.location.href, tab: TAB_OBJ }},
+      onMessage: onMsg,
+      onDisconnect: onDisc,
+      postMessage: function(msg){{
+        if (closed) return;
+        busEmit({{ kind: 'port_msg', portId: portId, toClient: remoteClient || '', message: cloneVal(msg) }});
+      }},
+      disconnect: function(){{
+        if (closed) return;
+        closed = true;
+        delete openPorts[portId];
+        busEmit({{ kind: 'port_disc', portId: portId, toClient: remoteClient || '' }});
+        onDisc.dispatch(port);
+      }},
+      _deliver: function(msg){{ if (!closed) onMsg.dispatch(cloneVal(msg), port); }},
+      _remoteDisconnect: function(){{
+        if (closed) return;
+        closed = true;
+        delete openPorts[portId];
+        onDisc.dispatch(port);
+      }}
+    }};
+    openPorts[portId] = port;
+    return port;
+  }}
+
+  function handleBusEvent(ev){{
+    if (!ev || typeof ev !== 'object') return;
+    if (ev.fromClient === CLIENT_ID) return;
+    if (ev.busId && markSeen(ev.busId)) return;
+    if (ev.toClient && ev.toClient !== CLIENT_ID) return;
+    if (ev.kind === 'msg') {{
+      if (ev.target === 'bg') return;
+      var listeners = rtOnMessage._getListeners();
+      if (!listeners.length) return;
+      var responded = false;
+      var sendResp = function(resp){{
+        if (responded) return;
+        responded = true;
+        busEmit({{ kind: 'reply', toClient: ev.fromClient, reqId: ev.reqId, response: cloneVal(resp) }});
+      }};
+      var sender = ev.sender || {{ id: EXT_ID, url: '', tab: TAB_OBJ }};
+      for (var i = 0; i < listeners.length; i++) {{
+        try {{
+          var r = listeners[i](cloneVal(ev.message), sender, sendResp);
+          if (r && typeof r.then === 'function') {{
+            r.then(function(val){{ if (val !== undefined) sendResp(val); }}).catch(function(){{}});
+          }}
+        }} catch(_e) {{}}
+      }}
+    }} else if (ev.kind === 'reply') {{
+      var p = pendingReplies[ev.reqId];
+      if (p) {{ delete pendingReplies[ev.reqId]; p.resolve(ev.response); }}
+    }} else if (ev.kind === 'port_open') {{
+      if (ev.target === 'bg') return;
+      rtOnConnect.dispatch(makeLivePort(ev.portId, ev.name || '', ev.fromClient, ev.sender));
+    }} else if (ev.kind === 'port_msg') {{
+      var tp = openPorts[ev.portId];
+      if (tp) tp._deliver(ev.message);
+    }} else if (ev.kind === 'port_disc') {{
+      var dp = openPorts[ev.portId];
+      if (dp) dp._remoteDisconnect();
+    }} else if (ev.kind === 'storage_change') {{
+      var a = storageAreas[ev.area];
+      if (a && a._applyRemote) a._applyRemote(ev.changes || {{}});
+    }}
+  }}
+
+  if (API_BASE) {{
+    var pollActive = false;
+    var poll = function(){{
+      if (pollActive) return;
+      pollActive = true;
+      fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/bus/poll?client=' + encodeURIComponent(CLIENT_ID) + '&since=' + busSeq + '&role=content')
+        .then(function(r){{ return r.ok ? r.json() : null; }})
+        .then(function(data){{
+          if (data && typeof data.seq === 'number') busSeq = data.seq;
+          if (data && Array.isArray(data.events)) data.events.forEach(handleBusEvent);
+        }})
+        .catch(function(){{}})
+        .then(function(){{ pollActive = false; }});
+    }};
+    setTimeout(poll, 120);
+    setInterval(poll, 550);
+  }}
+
+  function sendMsg(msg, cb){{
+    var reqId = CLIENT_ID + '_r_' + Math.random().toString(36).slice(2);
+    var resolved = false;
+    var p = new Promise(function(resolve){{
+      var timer = setTimeout(function(){{
+        if (resolved) return;
+        resolved = true;
+        delete pendingReplies[reqId];
+        kChrome.runtime.lastError = null;
+        if (typeof cb === 'function') {{ try {{ cb(undefined); }} catch(_e) {{}} }}
+        resolve(undefined);
+      }}, 900);
+      pendingReplies[reqId] = {{
+        resolve: function(resp){{
+          if (resolved) return;
+          resolved = true;
+          clearTimeout(timer);
+          kChrome.runtime.lastError = null;
+          if (typeof cb === 'function') {{ try {{ cb(resp); }} catch(_e) {{}} }}
+          resolve(resp);
+        }}
+      }};
+    }});
+    busEmit({{
+      kind: 'msg',
+      target: 'bg',
+      reqId: reqId,
+      message: cloneVal(msg),
+      sender: {{ id: EXT_ID, url: window.location.href, tab: TAB_OBJ }}
+    }});
+    return p;
+  }}
+
+  var kChrome = {{
+    runtime: {{
+      id: EXT_ID,
+      lastError: null,
+      getManifest: function(){{ return cloneVal(MANIFEST_OBJ); }},
+      getURL: resolveExtUrl,
+      sendMessage: function(){{
+        var args = Array.prototype.slice.call(arguments);
+        var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args.pop() : null;
+        var msg = args.length >= 2 && typeof args[0] === 'string' ? args[1] : args[0];
+        return sendMsg(msg, cb);
+      }},
+      connect: function(_id, info){{
+        var opts = (typeof _id === 'object' && _id !== null) ? _id : (info || {{}});
+        var portId = CLIENT_ID + '_p_' + Math.random().toString(36).slice(2);
+        var port = makeLivePort(portId, opts.name || '', '', {{ id: EXT_ID, url: window.location.href, tab: TAB_OBJ }});
+        busEmit({{ kind: 'port_open', target: 'bg', portId: portId, name: opts.name || '', sender: {{ id: EXT_ID, url: window.location.href, tab: TAB_OBJ }} }});
+        return port;
+      }},
+      onMessage: rtOnMessage,
+      onConnect: rtOnConnect,
+      onInstalled: makeEvent()
+    }},
+    extension: {{
+      getURL: resolveExtUrl,
+      inIncognitoContext: false,
+      sendMessage: function(){{ return kChrome.runtime.sendMessage.apply(null, arguments); }},
+      sendRequest: function(){{ return kChrome.runtime.sendMessage.apply(null, arguments); }},
+      onMessage: rtOnMessage,
+      onRequest: rtOnMessage
+    }},
+    storage: {{
+      local: makeArea('local', true),
+      sync: makeArea('sync', true),
+      session: makeArea('session', false),
+      managed: makeArea('managed', false),
+      onChanged: storageOnChanged
+    }},
+    i18n: {{
+      getUILanguage: function(){{ return navigator.language || 'en-US'; }},
+      getMessage: function(name, subs){{
+        if (!name) return '';
+        var key = String(name);
+        if (key === '@@ui_locale') return (navigator.language || 'en-US').replace('-', '_');
+        if (key === '@@extension_id') return EXT_ID;
+        if (key === '@@bidi_dir') return 'ltr';
+        if (key === '@@bidi_reversed_dir') return 'rtl';
+        if (key === '@@bidi_start_edge') return 'left';
+        if (key === '@@bidi_end_edge') return 'right';
+        var entry = I18N_MESSAGES && I18N_MESSAGES[key.toLowerCase()];
+        return entry ? formatI18n(entry, subs) : '';
+      }}
+    }},
+    tabs: {{
+      query: function(_q, cb){{ return makePromiseOrCb([cloneVal(TAB_OBJ)], cb); }},
+      sendMessage: function(){{
+        var args = Array.prototype.slice.call(arguments);
+        var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args.pop() : null;
+        var msg = args.length >= 2 ? args[1] : args[0];
+        return sendMsg(msg, cb);
+      }}
+    }}
+  }};
+
+  (function(chrome, browser){{
+    try {{
+{joined_js}
+    }} catch(e) {{
+      try {{ console.warn('[Kestrel Ext]', EXT_ID, e); }} catch(_e) {{}}
+    }}
+  }})(kChrome, kChrome);
+}})();
+"#,
+        ext_id_json = ext_id_json,
+        api_base_json = api_base_json,
+        messages_raw = messages_raw,
+        name_json = name_json,
+        ver_json = ver_json,
+        url_json = url_json,
+        title_json = title_json,
+        joined_js = joined_js
+    ));
     out
 }
 
@@ -3952,24 +4433,14 @@ unsafe extern "system" fn cmh_on_before_context_menu(
     browser: *mut CefBrowser,
     _frame: *mut CefFrame,
     _params: *mut CefContextMenuParams,
-    model: *mut CefMenuModel,
+    _model: *mut CefMenuModel,
 ) {
-    if !browser.is_null() {
-        let bptr = browser as usize;
-        let bid = cef_browser_id(browser);
-        let use_native_menu = shared_state()
-            .lock()
-            .map(|s| is_popup_browser(&s, bid, bptr) || lookup_tab_id(&s, bid, bptr).is_none())
-            .unwrap_or(false);
-        if use_native_menu {
-            return;
-        }
-    }
-    if !model.is_null() {
-        if let Some(clear_fn) = (*model).clear {
-            clear_fn(model);
-        }
-    }
+    // IMPORTANT: Do NOT call `model->clear()` here!
+    // In CEF/Chromium, an empty CefMenuModel (count == 0) causes CEF to short-circuit
+    // and never call `run_context_menu`, which completely breaks custom page context menus.
+    // Leaving the default model populated guarantees `cmh_run_context_menu` fires, where
+    // we cancel the native Win32 menu via `callback->cancel()` and show Kestrel's `page-menu`.
+    let _ = browser;
 }
 
 unsafe extern "system" fn cmh_run_context_menu(
@@ -3985,7 +4456,15 @@ unsafe extern "system" fn cmh_run_context_menu(
         let bid = cef_browser_id(browser);
         let use_native_menu = shared_state()
             .lock()
-            .map(|s| is_popup_browser(&s, bid, bptr) || lookup_tab_id(&s, bid, bptr).is_none())
+            .map(|s| {
+                if is_popup_browser(&s, bid, bptr) {
+                    return true;
+                }
+                match lookup_tab_id(&s, bid, bptr) {
+                    Some(tid) => tid == "__ext_popup__",
+                    None => true,
+                }
+            })
             .unwrap_or(false);
         if use_native_menu {
             return 0;
@@ -7976,12 +8455,8 @@ impl BrowserEngineModule {
                 let frame = get_frame(browser);
                 if !frame.is_null() {
                     if let Some(exec_js) = (*frame).execute_java_script {
-                        let shim = build_chrome_api_shim(current_url, "");
-                        let shim_s = OwnedCefString::from_str(&shim);
-                        let shim_src = OwnedCefString::from_str("kestrel://extension-shim");
-                        exec_js(frame, &shim_s.raw, &shim_src.raw, 0);
                         for rule in &rules {
-                            let code = build_extension_inject_js(rule);
+                            let code = build_extension_inject_js(rule, current_url, "");
                             let code_s = OwnedCefString::from_str(&code);
                             let src = OwnedCefString::from_str(&format!("kestrel://extension/{}", ext_id));
                             exec_js(frame, &code_s.raw, &src.raw, 0);

@@ -75,7 +75,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.84";
+    in-out property <string> app-version: "v0.1.0-alpha.86";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -100,6 +100,13 @@ export component AppWindow inherits Window {
     in-out property <length> drag-offset-x: 0px;
     in-out property <length> dragging-origin-x: 0px;
     in-out property <int> pinned-tab-count: 0;
+    in-out property <length> tab-scroll-offset: 0px;
+    private property <length> tab-strip-max-width: max(180px, root.width - (root.is-incognito-window ? 416px : 320px));
+    private property <int> unpinned-tab-count: max(1, root.tabs.length - root.pinned-tab-count);
+    private property <length> dynamic-unpinned-tab-w: max(
+        80px,
+        min(184px, max(80px, root.tab-strip-max-width - 44px - (root.pinned-tab-count * 50px)) / root.unpinned-tab-count)
+    );
     in-out property <[OmniboxSuggestionData]> omnibox-suggestions: [];
     in-out property <int> omnibox-selected-index: -1;
     in-out property <[OmniboxSuggestionData]> start-search-suggestions: [];
@@ -823,9 +830,13 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Scrollable Capsule Tab Island
-                    Rectangle {
-                        width: min(tabs-row.preferred-width + 37px, max(180px, root.width - (root.is-incognito-window ? 404px : 308px)));
+                    // Scrollable Capsule Tab Island (dynamic shrinking + wheel scroll + overflow arrows + unclipped + button)
+                    tab-island := Rectangle {
+                        private property <bool> tabs-overflow: (tabs-row.preferred-width + 45px) > root.tab-strip-max-width;
+                        private property <length> max-tab-scroll: max(0px, tabs-row.preferred-width - tab-viewport.width);
+                        private property <length> clamped-scroll-x: max(-tab-island.max-tab-scroll, min(0px, root.tab-scroll-offset));
+
+                        width: tab-island.tabs-overflow ? root.tab-strip-max-width : (tabs-row.preferred-width + 45px);
                         height: 30px;
                         border-radius: Theme.radius-island;
                         background: Theme.bg-tab-island;
@@ -833,100 +844,185 @@ export component AppWindow inherits Window {
                         clip: true;
 
                         HorizontalLayout {
-                            padding-left: 3px;
-                            padding-right: 3px;
+                            padding-left: 5px;
+                            padding-right: 5px;
                             padding-top: 2px;
                             padding-bottom: 2px;
-                            spacing: 3px;
+                            spacing: 4px;
 
-                            Flickable {
+                            if tab-island.tabs-overflow : SvgIconButton {
+                                width: 22px;
+                                height: 26px;
+                                corner-radius: 11px;
+                                icon-commands: RemixIcons.arrow-left-s-line;
+                                icon-size: 14px;
+                                enabled: tab-island.clamped-scroll-x < -1px;
+                                clicked => {
+                                    root.tab-scroll-offset = min(0px, tab-island.clamped-scroll-x + max(150px, tab-viewport.width * 0.65));
+                                }
+                            }
+
+                            tab-viewport := Rectangle {
                                 horizontal-stretch: 1;
                                 height: 26px;
-                                interactive: root.dragging-tab-id == "";
-                                content-width: tabs-row.preferred-width;
+                                clip: true;
+                                background: transparent;
 
-                                tabs-row := HorizontalLayout {
-                                    height: 26px;
-                                    spacing: 0px;
-                                    alignment: start;
+                                TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    scroll-event(ev) => {
+                                        if (tab-island.tabs-overflow) {
+                                            let delta = abs(ev.delta-x) > abs(ev.delta-y) ? ev.delta-x : ev.delta-y;
+                                            root.tab-scroll-offset = max(
+                                                -tab-island.max-tab-scroll,
+                                                min(0px, tab-island.clamped-scroll-x + delta)
+                                            );
+                                            return EventResult.accept;
+                                        }
+                                        return EventResult.reject;
+                                    }
 
-                                    for tab[idx] in root.tabs : BrowserTabItem {
-                                        tab: tab;
-                                        tab-index: idx;
-                                        total-tab-count: root.tabs.length;
-                                        pinned-tab-count: root.pinned-tab-count;
-                                        dragging-tab-id: root.dragging-tab-id;
-                                        dragging-tab-index: root.dragging-tab-index;
-                                        drag-target-index: root.drag-target-index;
-                                        drag-slot-width: root.drag-slot-width;
-                                        select-tab(id) => {
-                                            if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
-                                                root.toggle-panel("");
+                                    Rectangle {
+                                        x: tab-island.clamped-scroll-x;
+                                        y: 0px;
+                                        width: max(tab-viewport.width, tabs-row.preferred-width);
+                                        height: 26px;
+
+                                        animate x {
+                                            duration: root.dragging-tab-id == "" ? 140ms : 0ms;
+                                            easing: ease-out;
+                                        }
+
+                                        tabs-row := HorizontalLayout {
+                                            x: 0px;
+                                            y: 0px;
+                                            height: 26px;
+                                            spacing: 0px;
+                                            alignment: start;
+
+                                            for tab[idx] in root.tabs : BrowserTabItem {
+                                                tab: tab;
+                                                tab-index: idx;
+                                                total-tab-count: root.tabs.length;
+                                                pinned-tab-count: root.pinned-tab-count;
+                                                target-tab-width: root.dynamic-unpinned-tab-w;
+                                                dragging-tab-id: root.dragging-tab-id;
+                                                dragging-tab-index: root.dragging-tab-index;
+                                                drag-target-index: root.drag-target-index;
+                                                drag-slot-width: root.drag-slot-width;
+                                                select-tab(id) => {
+                                                    if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
+                                                        root.toggle-panel("");
+                                                    }
+                                                    root.select-tab-requested(id);
+                                                }
+                                                close-tab(id) => {
+                                                    if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
+                                                        root.toggle-panel("");
+                                                    }
+                                                    root.close-tab-requested(id);
+                                                }
+                                                middle-clicked(id) => {
+                                                    if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
+                                                        root.toggle-panel("");
+                                                    }
+                                                    root.close-tab-requested(id);
+                                                }
+                                                context-menu-requested(id, anchor-x) => {
+                                                    root.open-tab-context-menu(id, tab.title, tab.pinned, anchor-x);
+                                                }
+                                                toggle-group-collapsed(gid) => {
+                                                    if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
+                                                        root.toggle-panel("");
+                                                    }
+                                                    root.toggle-group-collapsed-requested(gid);
+                                                }
+                                                group-context-menu-requested(gid, anchor-x) => {
+                                                    root.open-tab-group-menu(gid, anchor-x);
+                                                }
+                                                drag-started(t, start-idx, slot-w, slot-abs-x) => {
+                                                    if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
+                                                        root.toggle-panel("");
+                                                    }
+                                                    root.dragging-tab = t;
+                                                    root.dragging-tab-id = t.id;
+                                                    root.dragging-tab-index = start-idx;
+                                                    root.drag-target-index = start-idx;
+                                                    root.drag-slot-width = max(44px, slot-w);
+                                                    root.drag-offset-x = 0px;
+                                                    root.dragging-origin-x = slot-abs-x - tabs-row.absolute-position.x;
+                                                }
+                                                drag-updated(target-idx, clamped-dx) => {
+                                                    root.drag-target-index = target-idx;
+                                                    root.drag-offset-x = clamped-dx;
+                                                }
+                                                drag-ended(id, delta) => {
+                                                    root.dragging-tab-id = "";
+                                                    root.dragging-tab-index = -1;
+                                                    root.drag-target-index = -1;
+                                                    root.drag-offset-x = 0px;
+                                                    if (delta != 0) {
+                                                        root.drag-move-tab-requested(id, delta);
+                                                    }
+                                                }
+                                                drag-canceled => {
+                                                    root.dragging-tab-id = "";
+                                                    root.dragging-tab-index = -1;
+                                                    root.drag-target-index = -1;
+                                                    root.drag-offset-x = 0px;
+                                                }
                                             }
-                                            root.select-tab-requested(id);
                                         }
-                                        close-tab(id) => {
-                                            if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
-                                                root.toggle-panel("");
-                                            }
-                                            root.close-tab-requested(id);
-                                        }
-                                        middle-clicked(id) => {
-                                            if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
-                                                root.toggle-panel("");
-                                            }
-                                            root.close-tab-requested(id);
-                                        }
-                                        context-menu-requested(id, anchor-x) => {
-                                            root.open-tab-context-menu(id, tab.title, tab.pinned, anchor-x);
-                                        }
-                                        toggle-group-collapsed(gid) => {
-                                            if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
-                                                root.toggle-panel("");
-                                            }
-                                            root.toggle-group-collapsed-requested(gid);
-                                        }
-                                        group-context-menu-requested(gid, anchor-x) => {
-                                            root.open-tab-group-menu(gid, anchor-x);
-                                        }
-                                        drag-started(t, start-idx, slot-w, slot-abs-x) => {
-                                            if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
-                                                root.toggle-panel("");
-                                            }
-                                            root.dragging-tab = t;
-                                            root.dragging-tab-id = t.id;
-                                            root.dragging-tab-index = start-idx;
-                                            root.drag-target-index = start-idx;
-                                            root.drag-slot-width = max(44px, slot-w);
-                                            root.drag-offset-x = 0px;
-                                            root.dragging-origin-x = slot-abs-x - tabs-row.absolute-position.x;
-                                        }
-                                        drag-updated(target-idx, clamped-dx) => {
-                                            root.drag-target-index = target-idx;
-                                            root.drag-offset-x = clamped-dx;
-                                        }
-                                        drag-ended(id, delta) => {
-                                            root.dragging-tab-id = "";
-                                            root.dragging-tab-index = -1;
-                                            root.drag-target-index = -1;
-                                            root.drag-offset-x = 0px;
-                                            if (delta != 0) {
-                                                root.drag-move-tab-requested(id, delta);
-                                            }
-                                        }
-                                        drag-canceled => {
-                                            root.dragging-tab-id = "";
-                                            root.dragging-tab-index = -1;
-                                            root.drag-target-index = -1;
-                                            root.drag-offset-x = 0px;
+
+                                        if root.dragging-tab-id != "" : FloatingTabGhost {
+                                            tab: root.dragging-tab;
+                                            ghost-width: max(44px, root.drag-slot-width - Theme.space-2xs);
+                                            ghost-x: root.dragging-origin-x + root.drag-offset-x;
                                         }
                                     }
                                 }
 
-                                if root.dragging-tab-id != "" : FloatingTabGhost {
-                                    tab: root.dragging-tab;
-                                    ghost-width: max(44px, root.drag-slot-width - Theme.space-2xs);
-                                    ghost-x: root.dragging-origin-x + root.drag-offset-x;
+                                // Soft left/right edge fade cues when hidden tabs exist off-screen
+                                if tab-island.tabs-overflow && tab-island.clamped-scroll-x < -1px : Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: 14px;
+                                    height: parent.height;
+                                    background: @linear-gradient(90deg, Theme.bg-tab-island 0%, transparent 100%);
+                                }
+
+                                if tab-island.tabs-overflow && tab-island.clamped-scroll-x > -tab-island.max-tab-scroll + 1px : Rectangle {
+                                    x: max(0px, parent.width - 14px);
+                                    y: 0px;
+                                    width: 14px;
+                                    height: parent.height;
+                                    background: @linear-gradient(270deg, Theme.bg-tab-island 0%, transparent 100%);
+                                }
+                            }
+
+                            if tab-island.tabs-overflow : SvgIconButton {
+                                width: 22px;
+                                height: 26px;
+                                corner-radius: 11px;
+                                icon-commands: RemixIcons.arrow-right-s-line;
+                                icon-size: 14px;
+                                enabled: tab-island.clamped-scroll-x > -tab-island.max-tab-scroll + 1px;
+                                clicked => {
+                                    root.tab-scroll-offset = max(
+                                        -tab-island.max-tab-scroll,
+                                        tab-island.clamped-scroll-x - max(150px, tab-viewport.width * 0.65)
+                                    );
+                                }
+                            }
+
+                            if tab-island.tabs-overflow : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 1px;
+                                    height: 14px;
+                                    background: Theme.border-hairline;
+                                    opacity: 0.75;
                                 }
                             }
 
@@ -940,6 +1036,7 @@ export component AppWindow inherits Window {
                                     if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
                                         root.toggle-panel("");
                                     }
+                                    root.tab-scroll-offset = -100000px;
                                     root.new-tab-requested();
                                 }
                             }
@@ -971,15 +1068,43 @@ export component AppWindow inherits Window {
 
                         VerticalLayout {
                             alignment: center;
-                            SvgIconButton {
-                                width: 26px;
+                            Rectangle {
+                                width: 32px;
                                 height: 26px;
-                                corner-radius: 13px;
-                                icon-commands: RemixIcons.stack-line;
-                                icon-size: 14px;
-                                active: root.active-panel == "tab-manager";
-                                clicked => {
-                                    root.toggle-panel("tab-manager");
+                                SvgIconButton {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: 26px;
+                                    height: 26px;
+                                    corner-radius: 13px;
+                                    icon-commands: RemixIcons.stack-line;
+                                    icon-size: 14px;
+                                    active: root.active-panel == "tab-manager";
+                                    clicked => {
+                                        root.toggle-panel("tab-manager");
+                                    }
+                                }
+                                if root.tabs.length > 0 : Rectangle {
+                                    x: 16px;
+                                    y: 1px;
+                                    min-width: 15px;
+                                    height: 14px;
+                                    border-radius: 7px;
+                                    background: root.active-panel == "tab-manager" ? Theme.accent-primary : Theme.bg-tab-island;
+                                    border-width: Theme.border-thin;
+                                    border-color: Theme.border-hairline;
+                                    HorizontalLayout {
+                                        padding-left: 3px;
+                                        padding-right: 3px;
+                                        Text {
+                                            text: root.tabs.length;
+                                            color: root.active-panel == "tab-manager" ? white : Theme.text-secondary;
+                                            font-size: 9px;
+                                            font-weight: Theme.weight-bold;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -121,6 +121,131 @@ struct ExtStorageUpdateReq {
     remove: Option<Vec<String>>,
     #[serde(default)]
     clear: bool,
+    #[serde(default)]
+    broadcast: bool,
+    #[serde(default)]
+    from_client: String,
+}
+
+struct ExtBusEvent {
+    seq: u64,
+    from_client: String,
+    to_client: String,
+    kind: String,
+    target: String,
+    payload: serde_json::Value,
+    created_ms: u64,
+}
+
+struct ExtMessageHub {
+    next_seq: u64,
+    by_ext: HashMap<String, VecDeque<ExtBusEvent>>,
+}
+
+impl ExtMessageHub {
+    fn new() -> Self {
+        Self {
+            next_seq: 0,
+            by_ext: HashMap::new(),
+        }
+    }
+
+    fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    fn publish(&mut self, ext_id: &str, payload: serde_json::Value) -> u64 {
+        const MAX_EVENTS_PER_EXT: usize = 256;
+        const EVENT_TTL_MS: u64 = 15_000;
+        let now = Self::now_ms();
+        self.next_seq = self.next_seq.saturating_add(1);
+        let seq = self.next_seq;
+        let from_client = payload
+            .get("fromClient")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let to_client = payload
+            .get("toClient")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let kind = payload
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let target = payload
+            .get("target")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let q = self.by_ext.entry(ext_id.to_string()).or_default();
+        while let Some(front) = q.front() {
+            if q.len() >= MAX_EVENTS_PER_EXT || now.saturating_sub(front.created_ms) > EVENT_TTL_MS {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
+        q.push_back(ExtBusEvent {
+            seq,
+            from_client,
+            to_client,
+            kind,
+            target,
+            payload,
+            created_ms: now,
+        });
+        seq
+    }
+
+    fn poll(
+        &mut self,
+        ext_id: &str,
+        client: &str,
+        role: &str,
+        since_seq: u64,
+    ) -> (u64, Vec<serde_json::Value>) {
+        const EVENT_TTL_MS: u64 = 15_000;
+        let now = Self::now_ms();
+        let latest = self.next_seq;
+        let Some(q) = self.by_ext.get_mut(ext_id) else {
+            return (latest, Vec::new());
+        };
+        while let Some(front) = q.front() {
+            if now.saturating_sub(front.created_ms) > EVENT_TTL_MS {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
+        let mut out = Vec::new();
+        for ev in q.iter() {
+            if ev.seq <= since_seq {
+                continue;
+            }
+            if !client.is_empty() && ev.from_client == client {
+                continue;
+            }
+            if !ev.to_client.is_empty() && !client.is_empty() && ev.to_client != client {
+                continue;
+            }
+            if (ev.kind == "msg" || ev.kind == "port_open") && !role.is_empty() {
+                if ev.target == "bg" && role != "bg" {
+                    continue;
+                }
+                if ev.target == "content" && role != "content" {
+                    continue;
+                }
+            }
+            out.push(ev.payload.clone());
+        }
+        (latest, out)
+    }
 }
 
 static WEBUI_BASE_URL: OnceLock<String> = OnceLock::new();
@@ -182,6 +307,10 @@ pub fn ext_bg_host_url() -> Option<String> {
         .map(|base| format!("{}/ext-bg-host", base))
 }
 
+pub fn webui_base_url() -> Option<String> {
+    WEBUI_BASE_URL.get().cloned()
+}
+
 pub struct WebUiServerModule {
     listener_addr: String,
     shutdown: Arc<AtomicBool>,
@@ -218,6 +347,7 @@ impl WebUiServerModule {
         let shutdown = Arc::new(AtomicBool::new(false));
         let actions = Arc::new(Mutex::new(Vec::new()));
         let storage_lock = Arc::new(Mutex::new(()));
+        let ext_bus = Arc::new(Mutex::new(ExtMessageHub::new()));
 
         const WEBUI_WORKER_THREADS: usize = 6;
         let queue: Arc<(Mutex<VecDeque<TcpStream>>, Condvar)> =
@@ -235,6 +365,7 @@ impl WebUiServerModule {
             let eh_w = eh.clone();
             let st_dir_w = ext_storage_dir.clone();
             let st_lock_w = storage_lock.clone();
+            let bus_w = ext_bus.clone();
             std::thread::Builder::new()
                 .name(format!("kestrel-webui-{}", idx))
                 .spawn(move || loop {
@@ -257,7 +388,7 @@ impl WebUiServerModule {
                     if let Some(stream) = stream {
                         handle_connection(
                             stream, &act_w, &hs_w, &ps_w, &tm_w, &ds_w, &ss_w, &eh_w, &st_dir_w,
-                            &st_lock_w,
+                            &st_lock_w, &bus_w,
                         );
                     }
                 })
@@ -353,6 +484,7 @@ fn handle_connection(
     eh: &ExtensionHostModule,
     ext_storage_dir: &Path,
     storage_lock: &Mutex<()>,
+    ext_bus: &Mutex<ExtMessageHub>,
 ) {
     let mut buf = [0u8; 8192];
     let n = match stream.read(&mut buf) {
@@ -454,16 +586,95 @@ fn handle_connection(
         }
     }
 
-    // Persistent per-extension chrome.storage API
+    // Persistent per-extension chrome.storage API (GET & POST)
+    if method == "GET" && path.starts_with("/api/ext/") && path.ends_with("/storage") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/storage");
+        let ext_id = url_decode(mid);
+        let (local, sync) = read_ext_storage_file(ext_storage_dir, storage_lock, &ext_id);
+        let json = serde_json::to_vec(&serde_json::json!({ "local": local, "sync": sync }))
+            .unwrap_or_else(|_| br#"{"local":{},"sync":{}}"#.to_vec());
+        write_response(&mut stream, "200 OK", "application/json", &json);
+        return;
+    }
     if method == "POST" && path.starts_with("/api/ext/") && path.ends_with("/storage") {
         let mid = path
             .trim_start_matches("/api/ext/")
             .trim_end_matches("/storage");
         let ext_id = url_decode(mid);
         if let Ok(req) = serde_json::from_slice::<ExtStorageUpdateReq>(body) {
-            update_ext_storage_file(ext_storage_dir, storage_lock, &ext_id, &req);
+            if let Some((area_key, changes)) =
+                update_ext_storage_file(ext_storage_dir, storage_lock, &ext_id, &req)
+            {
+                if req.broadcast && !changes.is_empty() {
+                    if let Ok(mut hub) = ext_bus.lock() {
+                        hub.publish(
+                            &ext_id,
+                            serde_json::json!({
+                                "kind": "storage_change",
+                                "area": area_key,
+                                "changes": changes,
+                                "fromClient": req.from_client,
+                            }),
+                        );
+                    }
+                }
+            }
         }
         write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        return;
+    }
+
+    // Cross-context extension message bus relay (send / reply / poll)
+    if method == "POST"
+        && path.starts_with("/api/ext/")
+        && (path.ends_with("/bus/send") || path.ends_with("/bus/reply"))
+    {
+        let suffix = if path.ends_with("/bus/reply") {
+            "/bus/reply"
+        } else {
+            "/bus/send"
+        };
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches(suffix);
+        let ext_id = url_decode(mid);
+        if ext_id.is_empty() || ext_id.len() > 128 || body.len() > 262_144 {
+            write_response(&mut stream, "400 Bad Request", "application/json", br#"{"ok":false}"#);
+            return;
+        }
+        let mut seq = 0u64;
+        if let Ok(payload) = serde_json::from_slice::<serde_json::Value>(body) {
+            if payload.is_object() {
+                if let Ok(mut hub) = ext_bus.lock() {
+                    seq = hub.publish(&ext_id, payload);
+                }
+            }
+        }
+        let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "seq": seq }))
+            .unwrap_or_else(|_| br#"{"ok":true,"seq":0}"#.to_vec());
+        write_response(&mut stream, "200 OK", "application/json", &json);
+        return;
+    }
+    if method == "GET" && path.starts_with("/api/ext/") && path.ends_with("/bus/poll") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/bus/poll");
+        let ext_id = url_decode(mid);
+        let client = query_param(query_str, "client").unwrap_or_default();
+        let role = query_param(query_str, "role").unwrap_or_default();
+        let since = query_param(query_str, "since")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let (seq, events) = if let Ok(mut hub) = ext_bus.lock() {
+            hub.poll(&ext_id, &client, &role, since)
+        } else {
+            (since, Vec::new())
+        };
+        let json = serde_json::to_vec(&serde_json::json!({ "seq": seq, "events": events }))
+            .unwrap_or_else(|_| br#"{"seq":0,"events":[]}"#.to_vec());
+        write_response(&mut stream, "200 OK", "application/json", &json);
         return;
     }
 
@@ -671,9 +882,19 @@ fn serve_extension_file(
     let mime = mime_for_ext(&ext_lower);
 
     if ext_lower == "html" || ext_lower == "htm" {
-        let html = String::from_utf8_lossy(&bytes)
+        let raw_html = String::from_utf8_lossy(&bytes)
             .trim_start_matches('\u{feff}')
             .to_string();
+        let html = if raw_html.contains("__MSG_") {
+            let msgs = eh.load_string_messages_for_extension(ext_id);
+            if msgs.is_empty() {
+                raw_html
+            } else {
+                replace_msg_tokens(&raw_html, &msgs)
+            }
+        } else {
+            raw_html
+        };
         let api_base = WEBUI_BASE_URL.get().map(|s| s.as_str()).unwrap_or("");
         let ext_base = format!("{}/ext/{}/", api_base, encode_path_segment(ext_id));
         let manifest = eh.load_manifest_json_for_extension(ext_id);
@@ -721,6 +942,7 @@ fn serve_extension_file(
                 Some(api_base)
             },
             is_popup,
+            is_background: false,
         });
         let injected = inject_script_into_html_head(&html, &polyfill);
         write_response(stream, "200 OK", mime, injected.as_bytes());
@@ -801,7 +1023,19 @@ fn build_ext_bg_page_html(
         popup_url: popup_url.as_deref(),
         api_base_url: if api_base.is_empty() { None } else { Some(api_base) },
         is_popup: false,
+        is_background: true,
     });
+
+    let bg_dir = match &spec {
+        BackgroundSpec::ServiceWorker { path, .. } => {
+            path.rsplit_once('/').map(|(d, _)| format!("{}/", d)).unwrap_or_default()
+        }
+        BackgroundSpec::Scripts { paths } => paths
+            .first()
+            .and_then(|p| p.rsplit_once('/').map(|(d, _)| format!("{}/", d)))
+            .unwrap_or_default(),
+    };
+    let bg_dir_json = serde_json::to_string(&bg_dir).unwrap_or_else(|_| "\"\"".to_string());
 
     let mut scripts_html = String::new();
     match spec {
@@ -832,8 +1066,8 @@ fn build_ext_bg_page_html(
     }
 
     Some(format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><script data-kestrel-polyfill=\"1\">{}</script><script>if(!window.importScripts){{window.importScripts=function(){{}};}}if(!window.self){{window.self=window;}}</script></head><body>{}</body></html>",
-        polyfill, scripts_html
+        "<!doctype html><html><head><meta charset=\"utf-8\"><script>window.__kestrelBgDir={};</script><script data-kestrel-polyfill=\"1\">{}</script></head><body>{}</body></html>",
+        bg_dir_json, polyfill, scripts_html
     ))
 }
 
@@ -921,11 +1155,11 @@ fn update_ext_storage_file(
     storage_lock: &Mutex<()>,
     ext_id: &str,
     req: &ExtStorageUpdateReq,
-) {
+) -> Option<(&'static str, serde_json::Map<String, serde_json::Value>)> {
     let area_key = match req.area.as_str() {
         "sync" => "sync",
         "local" => "local",
-        _ => return,
+        _ => return None,
     };
     let _guard = storage_lock.lock().ok();
     let _ = fs::create_dir_all(ext_storage_dir);
@@ -945,18 +1179,34 @@ fn update_ext_storage_file(
     if !entry.is_object() {
         *entry = serde_json::Value::Object(serde_json::Map::new());
     }
+    let mut changes = serde_json::Map::new();
     if let serde_json::Value::Object(map) = entry {
         if req.clear {
+            for (k, old_v) in map.iter() {
+                let mut ch = serde_json::Map::new();
+                ch.insert("oldValue".to_string(), old_v.clone());
+                changes.insert(k.clone(), serde_json::Value::Object(ch));
+            }
             map.clear();
         }
         if let Some(ref rem) = req.remove {
             for k in rem {
-                map.remove(k);
+                if let Some(old_v) = map.remove(k) {
+                    let mut ch = serde_json::Map::new();
+                    ch.insert("oldValue".to_string(), old_v);
+                    changes.insert(k.clone(), serde_json::Value::Object(ch));
+                }
             }
         }
         if let Some(ref set_map) = req.set {
             for (k, v) in set_map {
-                map.insert(k.clone(), v.clone());
+                let old_opt = map.insert(k.clone(), v.clone());
+                let mut ch = serde_json::Map::new();
+                if let Some(old_v) = old_opt {
+                    ch.insert("oldValue".to_string(), old_v);
+                }
+                ch.insert("newValue".to_string(), v.clone());
+                changes.insert(k.clone(), serde_json::Value::Object(ch));
             }
         }
     }
@@ -966,6 +1216,7 @@ fn update_ext_storage_file(
             let _ = fs::rename(&tmp, &path);
         }
     }
+    Some((area_key, changes))
 }
 
 fn extract_ext_id_from_referer(header_str: &str) -> Option<String> {

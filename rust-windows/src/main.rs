@@ -6988,12 +6988,23 @@ fn sync_ui_from_state(
     ui.set_pinned_tab_count(raw_tabs.iter().filter(|t| t.is_pinned).count() as i32);
     // Update the existing VecModel in-place so Slint keeps BrowserTabItem instances alive
     // and smoothly animates tab island collapse/expand transitions.
+    let mut prev_tab_count = 0usize;
+    let mut prev_active_id: Option<String> = None;
     let existing_tabs_model = ui.get_tabs();
     if let Some(vm) = existing_tabs_model
         .as_any()
         .downcast_ref::<VecModel<TabItemData>>()
     {
-        let common = vm.row_count().min(tab_items.len());
+        prev_tab_count = vm.row_count();
+        for i in 0..prev_tab_count {
+            if let Some(cur) = vm.row_data(i) {
+                if cur.active {
+                    prev_active_id = Some(cur.id.to_string());
+                    break;
+                }
+            }
+        }
+        let common = prev_tab_count.min(tab_items.len());
         for i in 0..common {
             let next = &tab_items[i];
             let changed = vm
@@ -7031,6 +7042,62 @@ fn sync_ui_from_state(
         }
     } else {
         ui.set_tabs(ModelRc::from(Rc::new(VecModel::from(tab_items.clone()))));
+    }
+
+    // Keep newly opened or newly activated tabs scrolled cleanly into view (never clipped behind `+`).
+    let next_active_pos = tab_items.iter().position(|t| t.active);
+    let next_active_id = next_active_pos.map(|i| tab_items[i].id.to_string());
+    let tab_added = tab_items.len() > prev_tab_count && prev_tab_count > 0;
+    let active_changed = next_active_id.is_some() && next_active_id != prev_active_id;
+    if let Some(active_idx) = next_active_pos {
+        if tab_added && active_idx + 1 >= tab_items.len() {
+            ui.set_tab_scroll_offset(-100_000.0);
+        } else if active_changed || tab_added {
+            let win_w = ui.window().size().width as f32 / ui.window().scale_factor().max(0.5);
+            let reserved = if ui.get_is_incognito_window() {
+                416.0
+            } else {
+                320.0
+            };
+            let strip_max = (win_w - reserved).max(180.0);
+            let pinned_cnt = raw_tabs.iter().filter(|t| t.is_pinned).count();
+            let unpinned_cnt = tab_items.len().saturating_sub(pinned_cnt).max(1);
+            let est_unpinned_w = ((strip_max - 44.0 - (pinned_cnt as f32 * 50.0)).max(80.0)
+                / unpinned_cnt as f32)
+                .clamp(80.0, 184.0);
+            let mut left_x = 0.0f32;
+            let mut active_w = est_unpinned_w;
+            for (i, t) in tab_items.iter().enumerate() {
+                let is_visible = t.group_id.is_empty() || !t.group_collapsed || t.active;
+                let w = if !is_visible {
+                    0.0
+                } else if t.pinned {
+                    50.0
+                } else {
+                    let chip_w = if !t.group_id.is_empty() && t.is_group_start {
+                        84.0
+                    } else {
+                        0.0
+                    };
+                    chip_w + if t.active { est_unpinned_w.max(122.0) } else { est_unpinned_w } + 4.0
+                };
+                if i == active_idx {
+                    active_w = w;
+                    break;
+                }
+                left_x += w;
+            }
+            let right_x = left_x + active_w;
+            let view_w = (strip_max - 86.0).max(100.0);
+            let cur_off = ui.get_tab_scroll_offset().min(0.0);
+            let vis_left = -cur_off;
+            let vis_right = vis_left + view_w;
+            if left_x < vis_left {
+                ui.set_tab_scroll_offset(-left_x);
+            } else if right_x > vis_right {
+                ui.set_tab_scroll_offset(-(right_x - view_w));
+            }
+        }
     }
     if need_mgr_tabs {
         let manager_tab_items: Vec<TabItemData> = tab_items
