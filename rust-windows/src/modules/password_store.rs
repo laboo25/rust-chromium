@@ -2005,8 +2005,10 @@ impl PasswordStoreModule {
 
             // Also remove from never-save list if user explicitly saves this origin
             payload.settings.never_save_origins.retain(|o| o != &saved.origin);
-            st.settings_cache = payload.settings.clone();
-            st.entry_count_cache = payload.entries.len();
+            let settings_cache = payload.settings.clone();
+            let entry_count = payload.entries.len();
+            st.settings_cache = settings_cache;
+            st.entry_count_cache = entry_count;
             st.last_activity_unix = now;
             let env = self.seal_payload_locked(&mut st)?;
             (saved, env)
@@ -2047,9 +2049,10 @@ impl PasswordStoreModule {
             let payload = st.payload.as_mut().ok_or_else(|| "Vault is locked".to_string())?;
             let before = payload.entries.len();
             payload.entries.retain(|e| e.id != id);
-            let removed = payload.entries.len() != before;
+            let after = payload.entries.len();
+            let removed = after != before;
             if removed {
-                st.entry_count_cache = payload.entries.len();
+                st.entry_count_cache = after;
                 st.last_activity_unix = now_unix();
                 (true, Some(self.seal_payload_locked(&mut st)?))
             } else {
@@ -2213,7 +2216,8 @@ impl PasswordStoreModule {
                 }
             }
 
-            st.entry_count_cache = payload.entries.len();
+            let entry_count = payload.entries.len();
+            st.entry_count_cache = entry_count;
             st.last_activity_unix = now;
             let env = self.seal_payload_locked(&mut st)?;
             (

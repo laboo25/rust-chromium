@@ -2386,7 +2386,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_password_fill_requested(move |id| {
-            if let Some(active) = c.tm.get_active_tab() {
+            if let Some(active) = c.tm.active_tab() {
                 if let Ok(entry) = c.ps.get_entry_secret(id.as_str()) {
                     let totp = if !entry.totp_secret.is_empty() {
                         generate_totp_now(&entry.totp_secret)
@@ -5820,7 +5820,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui.invoke_navigate_requested(SharedString::from("kestrel://bookmarks"))
                         }
                         "autofill-login" => {
-                            if let Some(active) = c.tm.get_active_tab() {
+                            if let Some(active) = c.tm.active_tab() {
                                 let creds = c.ps.matches_for_autofill(&active.url);
                                 if !c.ps.is_locked() && creds.len() == 1 {
                                     if c.eng.autofill_tab_credentials(&active.id, &active.url, &creds) {
@@ -6819,7 +6819,7 @@ fn sync_site_passwords_popover(ui: &AppWindow, ctx: &AppCtx) {
         ui.set_site_passwords(ModelRc::from(Rc::new(VecModel::<PasswordSiteItemData>::default())));
         return;
     }
-    let active_url = ctx.tm.get_active_tab().map(|t| t.url).unwrap_or_default();
+    let active_url = ctx.tm.active_tab().map(|t| t.url).unwrap_or_default();
     let list = ctx.ps.matches_for_site_popover(&active_url);
     let items: Vec<PasswordSiteItemData> = list
         .into_iter()

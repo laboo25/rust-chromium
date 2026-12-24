@@ -145,10 +145,11 @@ impl FaviconCacheModule {
         let dirty = self.dirty.clone();
         let eviction_epoch = self.eviction_epoch.clone();
 
+        let thread_url = icon_url.clone();
         let spawn_res = std::thread::Builder::new()
             .name("kestrel-favicon".to_string())
             .spawn(move || {
-                let decoded = fetch_and_decode_favicon(&icon_url);
+                let decoded = fetch_and_decode_favicon(&thread_url);
                 let is_ready = decoded.is_some();
                 let slot = match decoded {
                     Some(icon) => CacheSlot::Ready(icon),
@@ -167,10 +168,10 @@ impl FaviconCacheModule {
                             eviction_epoch.fetch_add(1, Ordering::AcqRel);
                         }
                     }
-                    map.insert(icon_url.clone(), slot);
+                    map.insert(thread_url.clone(), slot);
                 }
                 if let Ok(mut flight) = in_flight.lock() {
-                    flight.remove(&icon_url);
+                    flight.remove(&thread_url);
                 }
                 active_fetches.fetch_sub(1, Ordering::Relaxed);
                 if is_ready {

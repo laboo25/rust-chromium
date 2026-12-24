@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.1.0-alpha.83';
+export const APP_VERSION = '0.1.0-alpha.84';
 export const NEXT_BETA_VERSION = '0.2.0-beta.1';
 export const APP_NAME = 'Kestrel';
 export const APP_DISPLAY_NAME = 'Kestrel Browser';
