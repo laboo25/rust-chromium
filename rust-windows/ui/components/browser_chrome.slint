@@ -459,7 +459,7 @@ export component BrowserTabItem inherits HorizontalLayout {
             if !tab.pinned : HorizontalLayout {
                 padding-left: 9px;
                 padding-right: Theme.space-sm;
-                spacing: Theme.space-sm;
+                spacing: 0px;
 
                 VerticalLayout {
                     alignment: center;
@@ -503,6 +503,7 @@ export component BrowserTabItem inherits HorizontalLayout {
                 }
 
                 if tab.incognito && tab.has_favicon : VerticalLayout {
+                    padding-left: Theme.space-sm;
                     alignment: center;
                     Path {
                         width: Theme.icon-xs;
@@ -517,18 +518,23 @@ export component BrowserTabItem inherits HorizontalLayout {
                     }
                 }
 
-                Text {
+                HorizontalLayout {
                     horizontal-stretch: 1;
-                    text: tab.title;
-                    color: tab.incognito ? Theme.incognito-text : (tab.active ? Theme.text-primary : Theme.text-secondary);
-                    font-size: Theme.font-ui-sm;
-                    font-weight: tab.active ? Theme.weight-semibold : Theme.weight-medium;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
+                    padding-left: Theme.space-sm;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: tab.title;
+                        color: tab.incognito ? Theme.incognito-text : (tab.active ? Theme.text-primary : Theme.text-secondary);
+                        font-size: Theme.font-ui-sm;
+                        font-weight: tab.active ? Theme.weight-semibold : Theme.weight-medium;
+                        horizontal-alignment: left;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
                 }
 
                 if tab.muted : VerticalLayout {
+                    padding-left: Theme.space-sm;
                     alignment: center;
                     Path {
                         width: 11px;
@@ -543,13 +549,20 @@ export component BrowserTabItem inherits HorizontalLayout {
                     }
                 }
 
-                if tab.active || touch.has-hover || close-touch.has-hover || parent.width >= 96px : VerticalLayout {
-                    alignment: center;
+                close-slot := Rectangle {
+                    private property <bool> show-close: tab.active || touch.has-hover || close-touch.has-hover || tab-slot.width >= 96px;
+                    width: self.show-close ? (Theme.icon-md + Theme.space-xs) : 0px;
+                    background: transparent;
+                    clip: true;
+
                     Rectangle {
+                        x: Theme.space-xs;
+                        y: (parent.height - self.height) / 2;
                         width: Theme.icon-md;
                         height: Theme.icon-md;
                         border-radius: Theme.radius-btn;
                         background: close-touch.has-hover ? Theme.bg-hover-subtle : transparent;
+                        visible: close-slot.show-close;
 
                         close-touch := TouchArea {
                             width: 100%;
