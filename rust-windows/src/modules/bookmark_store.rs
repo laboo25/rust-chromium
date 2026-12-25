@@ -7,8 +7,8 @@ use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::registry::{
-    atomic_write_json_file, BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry,
-    APP_VERSION,
+    atomic_write_json_file, normalize_site_host, site_host_matches, BrowserModule,
+    ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +71,27 @@ impl BookmarkStoreModule {
             self.change_epoch.fetch_add(1, Ordering::Relaxed);
             let _ = self.persist();
         }
+    }
+
+    pub fn remove_by_hosts(&self, hosts: &[String]) -> usize {
+        let targets: std::collections::HashSet<String> = hosts
+            .iter()
+            .filter_map(|h| normalize_site_host(h))
+            .collect();
+        if targets.is_empty() {
+            return 0;
+        }
+        let mut removed = 0usize;
+        if let Ok(mut list) = self.bookmarks.write() {
+            let before = list.len();
+            list.retain(|b| !site_host_matches(&b.url, &targets));
+            removed = before.saturating_sub(list.len());
+        }
+        if removed > 0 {
+            self.change_epoch.fetch_add(1, Ordering::Relaxed);
+            let _ = self.persist();
+        }
+        removed
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {

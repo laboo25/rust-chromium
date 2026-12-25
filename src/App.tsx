@@ -61,6 +61,7 @@ const SEED_HISTORY: HistoryEntry[] = [
 function deriveTitleFromUrl(url: string): string {
   if (url === internalUrl('start')) return `${APP_NAME} Start`;
   if (url === internalUrl('history')) return `${APP_NAME} History`;
+  if (url === internalUrl('site-data')) return 'Site Data & Cookies';
   if (url === internalUrl('customize')) return 'Customize Home Page';
   if (url.includes('news.kestrel.dev')) return 'Kestrel Daily';
   if (url.includes('manifest.json')) return 'manifest.json';
@@ -360,6 +361,50 @@ export default function App() {
           onClearHistory={handleClearHistory}
           onToggleExtension={handleToggleExtension}
           onOpenExtensionsView={() => setActiveView('extensions')}
+          onRemoveHistoryByHosts={(hosts) => {
+            const set = new Set(hosts.map((h) => h.toLowerCase()));
+            const toRemove = historyEntries.filter((e) => {
+              try {
+                return set.has(new URL(e.url).hostname.replace(/\.$/, '').toLowerCase());
+              } catch {
+                return false;
+              }
+            }).length;
+            if (toRemove > 0) {
+              setHistoryEntries((prev) =>
+                prev.filter((e) => {
+                  try {
+                    return !set.has(new URL(e.url).hostname.replace(/\.$/, '').toLowerCase());
+                  } catch {
+                    return true;
+                  }
+                }),
+              );
+            }
+            return toRemove;
+          }}
+          onRemoveBookmarksByHosts={(hosts) => {
+            const set = new Set(hosts.map((h) => h.toLowerCase()));
+            const toRemove = bookmarks.filter((b) => {
+              try {
+                return set.has(new URL(b.url).hostname.replace(/\.$/, '').toLowerCase());
+              } catch {
+                return false;
+              }
+            }).length;
+            if (toRemove > 0) {
+              setBookmarks((prev) =>
+                prev.filter((b) => {
+                  try {
+                    return !set.has(new URL(b.url).hostname.replace(/\.$/, '').toLowerCase());
+                  } catch {
+                    return true;
+                  }
+                }),
+              );
+            }
+            return toRemove;
+          }}
         />
       ),
     });

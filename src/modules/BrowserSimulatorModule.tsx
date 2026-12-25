@@ -46,6 +46,7 @@ import {
   type HistoryFilterKey,
   HistoryViewModule,
 } from './HistoryViewModule';
+import { SiteDataViewModule } from './SiteDataViewModule';
 
 interface BrowserSimulatorModuleProps {
   tabs: BrowserTab[];
@@ -72,6 +73,8 @@ interface BrowserSimulatorModuleProps {
   ) => void;
   onToggleExtension: (id: string, enabled: boolean) => void;
   onOpenExtensionsView: () => void;
+  onRemoveHistoryByHosts: (hosts: string[]) => number;
+  onRemoveBookmarksByHosts: (hosts: string[]) => number;
 }
 
 type HomeBgPreset =
@@ -271,6 +274,8 @@ export function BrowserSimulatorModule({
   onClearHistory,
   onToggleExtension,
   onOpenExtensionsView,
+  onRemoveHistoryByHosts,
+  onRemoveBookmarksByHosts,
 }: BrowserSimulatorModuleProps) {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const [addressDraft, setAddressDraft] = useState(activeTab?.url ?? internalUrl('start'));
@@ -516,6 +521,20 @@ export function BrowserSimulatorModule({
           onNewTab={onNewTab}
           onRemoveEntry={onRemoveHistoryEntry}
           onClearHistory={onClearHistory}
+        />
+      );
+    }
+
+    if (url === internalUrl('site-data')) {
+      return (
+        <SiteDataViewModule
+          tabs={tabs}
+          historyEntries={historyEntries}
+          bookmarks={bookmarks}
+          pageDarkSurface={pageDarkSurface}
+          onNavigate={onNavigate}
+          onRemoveHistoryByHosts={onRemoveHistoryByHosts}
+          onRemoveBookmarksByHosts={onRemoveBookmarksByHosts}
         />
       );
     }
@@ -1396,6 +1415,17 @@ export function BrowserSimulatorModule({
                 >
                   <span>History</span>
                   <Clock className="h-3.5 w-3.5 text-ink-muted" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate(internalUrl('site-data'));
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
+                >
+                  <span>Site Data &amp; Cookies</span>
+                  <ShieldCheck className="h-3.5 w-3.5 text-ink-muted" />
                 </button>
                 <button
                   type="button"

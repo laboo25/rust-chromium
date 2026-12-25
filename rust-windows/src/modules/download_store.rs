@@ -8,8 +8,8 @@ use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::registry::{
-    atomic_write_json_file, BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry,
-    APP_VERSION,
+    atomic_write_json_file, normalize_site_host, site_host_matches, BrowserModule,
+    ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -374,6 +374,32 @@ impl DownloadStoreModule {
         }
         self.bump_epoch();
         let _ = self.persist();
+    }
+
+    /// Removes download history records matching the given exact hosts (keeps files on disk).
+    pub fn remove_by_hosts(&self, hosts: &[String]) -> usize {
+        let targets: HashSet<String> = hosts
+            .iter()
+            .filter_map(|h| normalize_site_host(h))
+            .collect();
+        if targets.is_empty() {
+            return 0;
+        }
+        let mut removed = 0usize;
+        if let Ok(mut list) = self.records.write() {
+            let before = list.len();
+            list.retain(|d| {
+                d.is_incognito
+                    || (!site_host_matches(&d.url, &targets)
+                        && !site_host_matches(&d.original_url, &targets))
+            });
+            removed = before.saturating_sub(list.len());
+        }
+        if removed > 0 {
+            self.bump_epoch();
+            let _ = self.persist();
+        }
+        removed
     }
 
     fn persist_throttled(&self, now: u64) {

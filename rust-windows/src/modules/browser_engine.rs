@@ -41,7 +41,10 @@ use crate::modules::extension_host::LiveExtensionScript;
 use crate::modules::password_store::{
     normalize_origin, origin_matches_for_autofill, AutofillMatch, PasswordStoreModule,
 };
-use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
+use crate::registry::{
+    expand_host_origins, normalize_site_host, site_host_matches, BrowserModule, ModuleDescriptor,
+    ModulePhase, ModuleRegistry, APP_VERSION,
+};
 
 #[derive(Debug, Clone)]
 pub struct ChromiumConfig {
@@ -6013,7 +6016,8 @@ struct KestrelClearDataTask {
     browser_ptrs: Vec<usize>,
     clear_cookies: bool,
     clear_cache_and_storage: bool,
-    target_origin: Option<String>,
+    /// Empty means clear all browsing data; non-empty restricts deletion strictly to these concrete HTTP(S) origins.
+    target_origins: Vec<String>,
 }
 
 impl KestrelClearDataTask {
@@ -6022,7 +6026,7 @@ impl KestrelClearDataTask {
         browser_ptrs: Vec<usize>,
         clear_cookies: bool,
         clear_cache_and_storage: bool,
-        target_origin: Option<String>,
+        target_origins: Vec<String>,
     ) -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefTask {
@@ -6039,7 +6043,7 @@ impl KestrelClearDataTask {
             browser_ptrs,
             clear_cookies,
             clear_cache_and_storage,
-            target_origin,
+            target_origins,
         }))
     }
 }
@@ -6119,17 +6123,25 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
         let cm = get_global_cookie_manager();
         if !cm.is_null() {
             if let Some(del_fn) = (*cm).delete_cookies {
-                // `delete_cookies` adopts the callback's initial reference via CefCToCpp::Wrap.
-                let cb = KestrelDeleteCookiesCallback::new_raw();
-                if let Some(origin) = this.target_origin.as_deref() {
-                    let owned_url = OwnedCefString::from_str(origin);
-                    del_fn(
-                        cm,
-                        &owned_url.raw,
-                        std::ptr::null(),
-                        cb as *mut CefDeleteCookiesCallback,
-                    );
+                if !this.target_origins.is_empty() {
+                    for origin in &this.target_origins {
+                        if origin.contains('*')
+                            || (!origin.starts_with("http://") && !origin.starts_with("https://"))
+                        {
+                            continue;
+                        }
+                        // Each `delete_cookies` call adopts the callback's initial reference via CefCToCpp::Wrap.
+                        let cb = KestrelDeleteCookiesCallback::new_raw();
+                        let owned_url = OwnedCefString::from_str(origin);
+                        del_fn(
+                            cm,
+                            &owned_url.raw,
+                            std::ptr::null(),
+                            cb as *mut CefDeleteCookiesCallback,
+                        );
+                    }
                 } else {
+                    let cb = KestrelDeleteCookiesCallback::new_raw();
                     del_fn(
                         cm,
                         std::ptr::null(),
@@ -6155,24 +6167,49 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
                     let host = get_host(browser);
                     if !host.is_null() {
                         if let Some(send_cdp) = (*host).send_dev_tools_message {
-                            if let Some(origin) = this.target_origin.as_deref() {
+                            let storage_types = if this.clear_cookies {
+                                "all"
+                            } else {
+                                "appcache,cache_storage,file_systems,indexeddb,local_storage,service_workers,shader_cache,websql"
+                            };
+                            if !this.target_origins.is_empty() {
                                 if this.clear_cache_and_storage {
-                                    let payload = serde_json::json!({
-                                        "id": 9104,
-                                        "method": "Storage.clearDataForOrigin",
-                                        "params": {
-                                            "origin": origin,
-                                            "storageTypes": "all"
+                                    for (idx, origin) in this.target_origins.iter().enumerate() {
+                                        if origin.contains('*')
+                                            || (!origin.starts_with("http://")
+                                                && !origin.starts_with("https://"))
+                                        {
+                                            continue;
                                         }
-                                    })
-                                    .to_string();
-                                    send_cdp(host, payload.as_ptr() as *const c_void, payload.len());
+                                        let payload = serde_json::json!({
+                                            "id": 9104_i64.saturating_add(idx as i64),
+                                            "method": "Storage.clearDataForOrigin",
+                                            "params": {
+                                                "origin": origin,
+                                                "storageTypes": storage_types
+                                            }
+                                        })
+                                        .to_string();
+                                        send_cdp(
+                                            host,
+                                            payload.as_ptr() as *const c_void,
+                                            payload.len(),
+                                        );
+                                    }
                                 }
                             } else {
                                 if this.clear_cache_and_storage {
                                     let cache_msg = br#"{"id":9101,"method":"Network.clearBrowserCache"}"#;
                                     send_cdp(host, cache_msg.as_ptr() as *const c_void, cache_msg.len());
-                                    let storage_msg = br#"{"id":9102,"method":"Storage.clearDataForOrigin","params":{"origin":"*","storageTypes":"all"}}"#;
+                                    let storage_msg = serde_json::json!({
+                                        "id": 9102,
+                                        "method": "Storage.clearDataForOrigin",
+                                        "params": {
+                                            "origin": "*",
+                                            "storageTypes": storage_types
+                                        }
+                                    })
+                                    .to_string();
                                     send_cdp(host, storage_msg.as_ptr() as *const c_void, storage_msg.len());
                                 }
                                 if this.clear_cookies {
@@ -9003,6 +9040,22 @@ impl BrowserEngineModule {
         }
     }
 
+    pub fn reset_hosts_permissions(&self, hosts: &[String]) {
+        let targets: HashSet<String> = hosts
+            .iter()
+            .filter_map(|h| normalize_site_host(h))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        if let Ok(mut s) = shared_state().lock() {
+            s.persistent_site_permissions
+                .retain(|origin, _| !site_host_matches(origin, &targets));
+            s.incognito_site_permissions
+                .retain(|origin, _| !site_host_matches(origin, &targets));
+        }
+    }
+
     pub fn pop_next_permission_prompt(&self) -> Option<SitePermissionPrompt> {
         shared_state()
             .lock()
@@ -9160,7 +9213,7 @@ impl BrowserEngineModule {
                 browser_ptrs,
                 clear_cookies,
                 clear_cache_and_storage,
-                None,
+                Vec::new(),
             );
             let raw_task = task as *mut CefTask;
             // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
@@ -9171,6 +9224,7 @@ impl BrowserEngineModule {
     pub fn clear_site_data(&self, tab_id: &str, origin: &str) {
         let clean_origin = canonical_origin_key(origin);
         if clean_origin.is_empty()
+            || clean_origin.contains('*')
             || (!clean_origin.starts_with("http://") && !clean_origin.starts_with("https://"))
         {
             return;
@@ -9205,12 +9259,79 @@ impl BrowserEngineModule {
                 browser_ptrs,
                 true,
                 true,
-                Some(clean_origin),
+                vec![clean_origin],
             );
             let raw_task = task as *mut CefTask;
             // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
             let _posted = post_cef_ui_task(raw_task);
         }
+    }
+
+    /// Batched granular site clearing for one or more exact hosts or HTTP(S) origins.
+    /// Strictly rejects wildcards, empty entries, and internal schemes; never falls back to clear-all.
+    pub fn clear_site_categories(
+        &self,
+        origins_or_hosts: &[String],
+        clear_cookies: bool,
+        clear_storage: bool,
+    ) -> usize {
+        if !clear_cookies && !clear_storage {
+            return 0;
+        }
+        let mut seen = HashSet::new();
+        let mut expanded_origins = Vec::new();
+        let mut hosts_to_clear = HashSet::new();
+        for item in origins_or_hosts {
+            if let Some(h) = normalize_site_host(item) {
+                hosts_to_clear.insert(h);
+            }
+            for origin in expand_host_origins(item) {
+                if seen.insert(origin.clone()) {
+                    expanded_origins.push(origin);
+                }
+            }
+        }
+        if expanded_origins.is_empty() {
+            return 0;
+        }
+        let cef_ready = self.is_cef_ready();
+        let browser_ptrs: Vec<usize> = if let Ok(mut shared) = shared_state().lock() {
+            if clear_cookies {
+                for h in &hosts_to_clear {
+                    shared.allowed_insecure_hosts.remove(h);
+                }
+            }
+            if !cef_ready {
+                return hosts_to_clear.len();
+            }
+            let mut retained = Vec::new();
+            for (tab_id, entry) in shared.tabs.iter() {
+                if !shared.incognito_tabs.contains(tab_id) && entry.browser_ptr != 0 {
+                    let b = entry.browser_ptr as *mut CefBrowser;
+                    unsafe {
+                        if let Some(add_ref) = (*b).base.add_ref {
+                            add_ref(&mut (*b).base);
+                        }
+                    }
+                    retained.push(entry.browser_ptr);
+                    break;
+                }
+            }
+            retained
+        } else {
+            return 0;
+        };
+        unsafe {
+            let task = KestrelClearDataTask::new_raw(
+                browser_ptrs,
+                clear_cookies,
+                clear_storage,
+                expanded_origins,
+            );
+            let raw_task = task as *mut CefTask;
+            let _posted = post_cef_ui_task(raw_task);
+        }
+        hosts_to_clear.len()
     }
 
     pub fn pop_next_external_prompt(&self) -> Option<ExternalProtocolPrompt> {
@@ -11030,8 +11151,8 @@ impl BrowserModule for BrowserEngineModule {
                     .collect()
             })
             .unwrap_or_default();
-        for ptr in popup_ptrs {
-            let browser = ptr as *mut CefBrowser;
+        for ptr in &popup_ptrs {
+            let browser = *ptr as *mut CefBrowser;
             if !browser.is_null() {
                 unsafe {
                     if let Some(get_host) = (*browser).get_host {
@@ -11055,8 +11176,8 @@ impl BrowserModule for BrowserEngineModule {
             .lock()
             .map(|s| s.tabs.keys().cloned().collect())
             .unwrap_or_default();
-        for tid in tab_ids {
-            self.close_tab_browser(&tid);
+        for tid in &tab_ids {
+            self.close_tab_browser(tid);
         }
         let (leftover_cert_cbs, leftover_js_cbs, leftover_perm_cbs) = shared_state()
             .lock()

@@ -1,7 +1,7 @@
 {
   "name": "kestrel-browser-simulator",
   "private": true,
-  "version": "0.1.0-alpha.90",
+  "version": "0.1.0-alpha.91",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",

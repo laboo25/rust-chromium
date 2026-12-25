@@ -8,7 +8,10 @@ use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-use crate::registry::{BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION};
+use crate::registry::{
+    normalize_site_host, site_host_matches, BrowserModule, ModuleDescriptor, ModulePhase,
+    ModuleRegistry, APP_VERSION,
+};
 
 const VAULT_FILE_VERSION: u32 = 1;
 const PBKDF2_ITERATIONS: u32 = 60_000;
@@ -2057,6 +2060,58 @@ impl PasswordStoreModule {
                 (true, Some(self.seal_payload_locked(&mut st)?))
             } else {
                 (false, None)
+            }
+        };
+        if let Some(env) = env_opt {
+            self.write_envelope(&env)?;
+            self.bump_epoch();
+        }
+        Ok(removed)
+    }
+
+    /// Returns metadata-only credential counts per exact normalized host without exposing any secrets.
+    /// Second tuple element indicates whether the vault is currently unlocked.
+    pub fn list_host_counts(&self) -> (HashMap<String, usize>, bool) {
+        self.check_auto_lock();
+        let Ok(st) = self.inner.read() else {
+            return (HashMap::new(), false);
+        };
+        let Some(payload) = st.payload.as_ref() else {
+            return (HashMap::new(), false);
+        };
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for entry in &payload.entries {
+            if let Some(host) = normalize_site_host(&entry.origin) {
+                *counts.entry(host).or_insert(0) += 1;
+            }
+        }
+        (counts, true)
+    }
+
+    /// Removes all saved credentials whose origin host exactly matches one of `hosts`.
+    /// Requires the vault to be unlocked; seals and persists atomically.
+    pub fn delete_by_hosts(&self, hosts: &[String]) -> Result<usize, String> {
+        let targets: std::collections::HashSet<String> = hosts
+            .iter()
+            .filter_map(|h| normalize_site_host(h))
+            .collect();
+        if targets.is_empty() {
+            return Ok(0);
+        }
+        let _guard = self.write_lock.lock().map_err(|_| "Vault write lock poisoned")?;
+        let (removed, env_opt) = {
+            let mut st = self.inner.write().map_err(|_| "Vault lock poisoned")?;
+            let payload = st.payload.as_mut().ok_or_else(|| "Vault is locked".to_string())?;
+            let before = payload.entries.len();
+            payload.entries.retain(|e| !site_host_matches(&e.origin, &targets));
+            let after = payload.entries.len();
+            let removed = before.saturating_sub(after);
+            if removed > 0 {
+                st.entry_count_cache = after;
+                st.last_activity_unix = now_unix();
+                (removed, Some(self.seal_payload_locked(&mut st)?))
+            } else {
+                (0, None)
             }
         };
         if let Some(env) = env_opt {

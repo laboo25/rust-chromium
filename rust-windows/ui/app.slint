@@ -16,6 +16,7 @@ import {
     UserProfileData,
     SpeedDialItemData,
     PasswordSiteItemData,
+    SiteDataItemData,
     SvgIconButton,
     VectorIcon,
     ToggleSwitch,
@@ -76,7 +77,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.90";
+    in-out property <string> app-version: "v0.1.0-alpha.91";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -208,6 +209,21 @@ export component AppWindow inherits Window {
     in-out property <string> downloads-search-query: "";
     in-out property <string> downloads-filter: "all";
     in-out property <string> downloads-status-banner: "";
+    in-out property <string> site-data-search-query: "";
+    in-out property <string> site-data-filter: "all";
+    in-out property <string> site-data-sort: "activity";
+    in-out property <string> site-data-status-banner: "";
+    in-out property <int> site-data-total-count: 0;
+    in-out property <int> site-data-selected-count: 0;
+    in-out property <bool> site-data-vault-unlocked: false;
+    in-out property <bool> site-data-opt-cookies: true;
+    in-out property <bool> site-data-opt-storage: true;
+    in-out property <bool> site-data-opt-history: true;
+    in-out property <bool> site-data-opt-permissions: true;
+    in-out property <bool> site-data-opt-downloads: false;
+    in-out property <bool> site-data-opt-passwords: false;
+    in-out property <bool> site-data-opt-bookmarks: false;
+    in-out property <[SiteDataItemData]> site-data-items: [];
     private property <string> customize-shortcut-title: "";
     private property <string> customize-shortcut-url: "";
 
@@ -441,6 +457,19 @@ export component AppWindow inherits Window {
     callback clear-history-range-requested(string);
     callback clear-filtered-history-requested();
     callback clear-browsing-data-custom-requested(string, bool, bool, bool, bool, bool);
+    callback site-data-search-edited(string);
+    callback site-data-filter-changed(string);
+    callback site-data-sort-changed(string);
+    callback site-data-toggle-select(string);
+    callback site-data-select-all-requested();
+    callback site-data-clear-selection-requested();
+    callback site-data-toggle-expand(string);
+    callback site-data-toggle-opt(string);
+    callback site-data-delete-site-requested(string);
+    callback site-data-delete-category-requested(string, string);
+    callback site-data-delete-selected-requested();
+    callback site-data-clear-custom-domain-requested(string);
+    callback open-site-data-manager-for-host(string);
     callback bookmarks-search-edited(string);
 
     callback password-fill-requested(string);
@@ -1882,7 +1911,7 @@ export component AppWindow inherits Window {
                         install-chromium-extension(target) => { root.install-chromium-extension-requested(target); }
                     }
 
-                    if root.active-page-url == Theme.url-settings || (root.active-page-url == Theme.url-history && !root.cef-runtime-ready) || root.active-page-url == Theme.url-bookmarks || root.active-page-url == Theme.url-downloads || root.active-page-url == Theme.url-customize : BrowserSystemPages {
+                    if root.active-page-url == Theme.url-settings || root.active-page-url == Theme.url-site-data || (root.active-page-url == Theme.url-history && !root.cef-runtime-ready) || root.active-page-url == Theme.url-bookmarks || root.active-page-url == Theme.url-downloads || root.active-page-url == Theme.url-customize : BrowserSystemPages {
                         width: 100%;
                         height: 100%;
                         active-page: root.active-page-url;
@@ -1963,6 +1992,33 @@ export component AppWindow inherits Window {
                         add-shortcut(title, url) => { root.add-newtab-shortcut-requested(title, url); }
                         remove-shortcut(id) => { root.remove-newtab-shortcut-requested(id); }
                         reset-shortcuts => { root.reset-newtab-shortcuts-requested(); }
+                        site-data-search-query <=> root.site-data-search-query;
+                        site-data-filter: root.site-data-filter;
+                        site-data-sort: root.site-data-sort;
+                        site-data-status-banner: root.site-data-status-banner;
+                        site-data-total-count: root.site-data-total-count;
+                        site-data-selected-count: root.site-data-selected-count;
+                        site-data-vault-unlocked: root.site-data-vault-unlocked;
+                        site-data-opt-cookies: root.site-data-opt-cookies;
+                        site-data-opt-storage: root.site-data-opt-storage;
+                        site-data-opt-history: root.site-data-opt-history;
+                        site-data-opt-permissions: root.site-data-opt-permissions;
+                        site-data-opt-downloads: root.site-data-opt-downloads;
+                        site-data-opt-passwords: root.site-data-opt-passwords;
+                        site-data-opt-bookmarks: root.site-data-opt-bookmarks;
+                        site-data-items: root.site-data-items;
+                        site-data-search-edited(q) => { root.site-data-search-edited(q); }
+                        site-data-filter-changed(f) => { root.site-data-filter-changed(f); }
+                        site-data-sort-changed(s) => { root.site-data-sort-changed(s); }
+                        site-data-toggle-select(h) => { root.site-data-toggle-select(h); }
+                        site-data-select-all => { root.site-data-select-all-requested(); }
+                        site-data-clear-selection => { root.site-data-clear-selection-requested(); }
+                        site-data-toggle-expand(h) => { root.site-data-toggle-expand(h); }
+                        site-data-toggle-opt(k) => { root.site-data-toggle-opt(k); }
+                        site-data-delete-site(h) => { root.site-data-delete-site-requested(h); }
+                        site-data-delete-category(h, cat) => { root.site-data-delete-category-requested(h, cat); }
+                        site-data-delete-selected => { root.site-data-delete-selected-requested(); }
+                        site-data-clear-custom-domain(d) => { root.site-data-clear-custom-domain-requested(d); }
                     }
 
                     if !root.is-internal-page || ((root.active-page-url == Theme.url-history || root.active-page-url == Theme.url-passwords) && root.cef-runtime-ready) : VerticalLayout {
@@ -3825,6 +3881,16 @@ export component AppWindow inherits Window {
                             title: "Reset permissions for this site";
                             clicked => {
                                 root.reset-current-site-permissions-requested();
+                            }
+                        }
+
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.shield-check-line;
+                            title: "Manage all site data...";
+                            clicked => {
+                                root.open-site-data-manager-for-host(root.site-info-host);
+                                root.toggle-panel("");
                             }
                         }
                     }
@@ -5974,6 +6040,15 @@ export component AppWindow inherits Window {
                                 enabled: !root.is-internal-page;
                                 clicked => {
                                     root.open-devtools-requested();
+                                    root.toggle-panel("");
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.shield-check-line;
+                                title: "Site Data & Cookies";
+                                clicked => {
+                                    root.navigate-requested(Theme.url-site-data);
                                     root.toggle-panel("");
                                 }
                             }

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
 use crate::registry::{
-    atomic_write_json_file, BrowserModule, ModuleDescriptor, ModulePhase, ModuleRegistry,
-    APP_VERSION,
+    atomic_write_json_file, normalize_site_host, site_host_matches, BrowserModule,
+    ModuleDescriptor, ModulePhase, ModuleRegistry, APP_VERSION,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,6 +183,56 @@ impl SettingsStoreModule {
 
     pub fn clear_external_protocols(&self) -> BrowserSettings {
         self.update(|s| s.external_protocol_allowlist.clear())
+    }
+
+    /// Removes site permissions and/or external protocol rules for the exact matching hosts.
+    /// Returns `(removed_permission_origins, removed_protocol_rules)`.
+    pub fn remove_site_rules_for_hosts(
+        &self,
+        hosts: &[String],
+        remove_perms: bool,
+        remove_protocols: bool,
+    ) -> (usize, usize) {
+        let targets: std::collections::HashSet<String> = hosts
+            .iter()
+            .filter_map(|h| normalize_site_host(h))
+            .collect();
+        if targets.is_empty() || (!remove_perms && !remove_protocols) {
+            return (0, 0);
+        }
+        let mut removed_perms = 0usize;
+        let mut removed_protos = 0usize;
+        let mut changed = false;
+        let snapshot = if let Ok(mut s) = self.settings.write() {
+            if remove_perms {
+                let before = s.site_permissions.len();
+                s.site_permissions
+                    .retain(|origin, _| !site_host_matches(origin, &targets));
+                removed_perms = before.saturating_sub(s.site_permissions.len());
+                changed |= removed_perms > 0;
+            }
+            if remove_protocols {
+                let before = s.external_protocol_allowlist.len();
+                s.external_protocol_allowlist.retain(|entry| {
+                    let origin = entry.split('|').next().unwrap_or(entry);
+                    !site_host_matches(origin, &targets)
+                });
+                removed_protos = before.saturating_sub(s.external_protocol_allowlist.len());
+                changed |= removed_protos > 0;
+            }
+            if changed {
+                Some(s.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(snap) = snapshot {
+            self.change_epoch.fetch_add(1, Ordering::Relaxed);
+            let _ = self.persist_value(&snap);
+        }
+        (removed_perms, removed_protos)
     }
 
     pub fn add_shortcut(&self, raw_title: &str, raw_url: &str) -> BrowserSettings {

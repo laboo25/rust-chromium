@@ -5,6 +5,7 @@ import {
     HistoryItemData,
     DownloadItemData,
     SpeedDialItemData,
+    SiteDataItemData,
     BadgeChip,
     BackgroundGalleryPicker,
     CompactActionButton,
@@ -25,10 +26,11 @@ import {
 } from "../components/reusable.slint";
 
 import { HistoryPage } from "./history_page.slint";
+import { SiteDataPage } from "./site_data_page.slint";
 
 export component BrowserSystemPages inherits Rectangle {
     in property <string> active-page: Theme.url-settings;
-    in property <string> app-version: "v0.1.0-alpha.90";
+    in property <string> app-version: "v0.1.0-alpha.91";
     in property <bool> show-home-button: true;
     in property <bool> developer-mode: false;
     in property <string> default-search-engine: "duckduckgo";
@@ -58,6 +60,21 @@ export component BrowserSystemPages inherits Rectangle {
     in property <[SpeedDialItemData]> speed-dials-row2: [];
     in property <[SpeedDialItemData]> speed-dials-row3: [];
     in property <int> speed-dials-count: 0;
+    in-out property <string> site-data-search-query: "";
+    in property <string> site-data-filter: "all";
+    in property <string> site-data-sort: "activity";
+    in property <string> site-data-status-banner: "";
+    in property <int> site-data-total-count: 0;
+    in property <int> site-data-selected-count: 0;
+    in property <bool> site-data-vault-unlocked: false;
+    in property <bool> site-data-opt-cookies: true;
+    in property <bool> site-data-opt-storage: true;
+    in property <bool> site-data-opt-history: true;
+    in property <bool> site-data-opt-permissions: true;
+    in property <bool> site-data-opt-downloads: false;
+    in property <bool> site-data-opt-passwords: false;
+    in property <bool> site-data-opt-bookmarks: false;
+    in property <[SiteDataItemData]> site-data-items: [];
 
     private property <string> new-bm-url: "";
     private property <string> new-bm-title: "";
@@ -112,6 +129,18 @@ export component BrowserSystemPages inherits Rectangle {
     callback add-shortcut(string, string);
     callback remove-shortcut(string);
     callback reset-shortcuts();
+    callback site-data-search-edited(string);
+    callback site-data-filter-changed(string);
+    callback site-data-sort-changed(string);
+    callback site-data-toggle-select(string);
+    callback site-data-select-all();
+    callback site-data-clear-selection();
+    callback site-data-toggle-expand(string);
+    callback site-data-toggle-opt(string);
+    callback site-data-delete-site(string);
+    callback site-data-delete-category(string, string);
+    callback site-data-delete-selected();
+    callback site-data-clear-custom-domain(string);
 
     background: Theme.bg-canvas;
 
@@ -144,9 +173,11 @@ export component BrowserSystemPages inherits Rectangle {
                                 ? RemixIcons.star-fill
                                 : (root.active-page == Theme.url-downloads
                                     ? RemixIcons.download-2-fill
-                                    : (root.active-page == Theme.url-customize
-                                        ? RemixIcons.palette-line
-                                        : RemixIcons.settings-3-line)));
+                                    : (root.active-page == Theme.url-site-data
+                                        ? RemixIcons.shield-check-line
+                                        : (root.active-page == Theme.url-customize
+                                            ? RemixIcons.palette-line
+                                            : RemixIcons.settings-3-line))));
                         icon-color: Theme.accent-primary;
                     }
 
@@ -163,6 +194,12 @@ export component BrowserSystemPages inherits Rectangle {
                     title: "Settings";
                     active: root.active-page == Theme.url-settings;
                     clicked => { root.navigate-page(Theme.url-settings); }
+                }
+
+                MenuRowButton {
+                    title: "Site Data";
+                    active: root.active-page == Theme.url-site-data;
+                    clicked => { root.navigate-page(Theme.url-site-data); }
                 }
 
                 MenuRowButton {
@@ -240,9 +277,11 @@ export component BrowserSystemPages inherits Rectangle {
                                 ? "Bookmarks & Favorites"
                                 : (root.active-page == Theme.url-downloads
                                     ? "Downloads"
-                                    : (root.active-page == Theme.url-customize
-                                        ? "Customize Home Page"
-                                        : "Browser Settings")));
+                                    : (root.active-page == Theme.url-site-data
+                                        ? "Site Data & Cookies"
+                                        : (root.active-page == Theme.url-customize
+                                            ? "Customize Home Page"
+                                            : "Browser Settings"))));
                         color: Theme.text-primary;
                         font-size: Theme.font-page-title;
                         font-weight: Theme.weight-bold;
@@ -255,6 +294,31 @@ export component BrowserSystemPages inherits Rectangle {
                             label: "Open Home Page";
                             primary: true;
                             clicked => { root.navigate-page(Theme.url-start); }
+                        }
+                    }
+
+                    if root.active-page == Theme.url-site-data : HorizontalLayout {
+                        spacing: Theme.space-md;
+
+                        VerticalLayout {
+                            alignment: center;
+                            SearchPillInput {
+                                width: 240px;
+                                show-icon: true;
+                                clearable: true;
+                                text <=> root.site-data-search-query;
+                                placeholder: "Search sites...";
+                                edited(q) => { root.site-data-search-edited(q); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            CompactActionButton {
+                                label: "Clear All Data...";
+                                danger: true;
+                                clicked => { root.open-clear-browsing-dialog(); }
+                            }
                         }
                     }
 
@@ -515,6 +579,28 @@ export component BrowserSystemPages inherits Rectangle {
 
                             HorizontalLayout {
                                 alignment: space-between;
+                                VerticalLayout {
+                                    spacing: Theme.space-2xs;
+                                    Text {
+                                        text: "Cookies & site data manager";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-md;
+                                    }
+                                    Text {
+                                        text: "Remove cookies, storage, history, permissions & downloads per site or in bulk";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-body;
+                                    }
+                                }
+                                CompactActionButton {
+                                    label: "Manage Site Data...";
+                                    primary: true;
+                                    clicked => { root.navigate-page(Theme.url-site-data); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
                                 Text {
                                     text: "Clear stored browsing history & session cache";
                                     color: Theme.text-secondary;
@@ -614,6 +700,39 @@ export component BrowserSystemPages inherits Rectangle {
                         clear-history-range(r) => { root.clear-history-range(r); }
                         clear-filtered-history => { root.clear-filtered-history(); }
                         open-clear-dialog => { root.open-clear-browsing-dialog(); }
+                    }
+
+                    // ============================================================
+                    // SITE DATA MANAGER PAGE
+                    // ============================================================
+                    if root.active-page == Theme.url-site-data : SiteDataPage {
+                        site-items: root.site-data-items;
+                        total-sites: root.site-data-total-count;
+                        selected-count: root.site-data-selected-count;
+                        filter: root.site-data-filter;
+                        sort: root.site-data-sort;
+                        status-banner: root.site-data-status-banner;
+                        vault-unlocked: root.site-data-vault-unlocked;
+                        opt-cookies: root.site-data-opt-cookies;
+                        opt-storage: root.site-data-opt-storage;
+                        opt-history: root.site-data-opt-history;
+                        opt-permissions: root.site-data-opt-permissions;
+                        opt-downloads: root.site-data-opt-downloads;
+                        opt-passwords: root.site-data-opt-passwords;
+                        opt-bookmarks: root.site-data-opt-bookmarks;
+                        filter-changed(f) => { root.site-data-filter-changed(f); }
+                        sort-changed(s) => { root.site-data-sort-changed(s); }
+                        toggle-select(h) => { root.site-data-toggle-select(h); }
+                        select-all-visible => { root.site-data-select-all(); }
+                        clear-selection => { root.site-data-clear-selection(); }
+                        toggle-expand(h) => { root.site-data-toggle-expand(h); }
+                        toggle-opt(k) => { root.site-data-toggle-opt(k); }
+                        delete-single-site(h) => { root.site-data-delete-site(h); }
+                        delete-single-category(h, cat) => { root.site-data-delete-category(h, cat); }
+                        delete-selected-sites => { root.site-data-delete-selected(); }
+                        clear-custom-domain(d) => { root.site-data-clear-custom-domain(d); }
+                        open-url(u) => { root.open-url(u); }
+                        navigate-passwords => { root.navigate-page(Theme.url-passwords); }
                     }
 
                     // ============================================================

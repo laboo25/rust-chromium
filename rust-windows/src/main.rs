@@ -4,7 +4,7 @@ mod modules;
 mod registry;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +38,7 @@ use modules::webui_server::{
     is_cef_webui_url, resolve_cef_url_for_extension, resolve_cef_url_for_internal, WebUiAction,
     WebUiServerModule,
 };
-use registry::{is_internal_url, BrowserModule, ModuleRegistry, APP_VERSION};
+use registry::{is_internal_url, normalize_site_host, BrowserModule, ModuleRegistry, APP_VERSION};
 
 slint::include_modules!();
 
@@ -46,6 +46,34 @@ slint::include_modules!();
 struct DirectDownloadControl {
     paused: Arc<AtomicBool>,
     canceled: Arc<AtomicBool>,
+}
+
+struct SiteDataState {
+    selected: HashSet<String>,
+    expanded: HashSet<String>,
+    opt_cookies: bool,
+    opt_storage: bool,
+    opt_history: bool,
+    opt_permissions: bool,
+    opt_downloads: bool,
+    opt_passwords: bool,
+    opt_bookmarks: bool,
+}
+
+impl SiteDataState {
+    fn new() -> Self {
+        Self {
+            selected: HashSet::new(),
+            expanded: HashSet::new(),
+            opt_cookies: true,
+            opt_storage: true,
+            opt_history: true,
+            opt_permissions: true,
+            opt_downloads: false,
+            opt_passwords: false,
+            opt_bookmarks: false,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -79,6 +107,7 @@ struct AppCtx {
     was_win_fs_before_dom: Rc<Cell<bool>>,
     ctx_page_target: Rc<RefCell<(String, String)>>,
     site_info_target: Rc<RefCell<(String, String, bool)>>,
+    site_data_state: Rc<RefCell<SiteDataState>>,
 }
 
 impl AppCtx {
@@ -176,6 +205,7 @@ impl AppCtx {
             &self.cached_ext_icons,
             force_url_sync,
         );
+        self.sync_site_data(ui);
     }
 
     fn persist_session(&self) {
@@ -229,6 +259,7 @@ impl AppCtx {
             &self.cached_ext_icons,
         );
         self.persist_session();
+        self.sync_site_data(ui);
         if ui.get_active_panel() == "site-info" {
             let cur_origin = BrowserEngineModule::origin_key_from_url(url);
             let shown_origin = ui.get_site_info_origin().to_string();
@@ -236,6 +267,390 @@ impl AppCtx {
                 ui.set_active_panel(SharedString::from(""));
                 ui.invoke_panel_changed(SharedString::from(""));
             }
+        }
+    }
+
+    fn sync_site_data(&self, ui: &AppWindow) {
+        if ui.get_active_page_url().as_str() != "kestrel://site-data" {
+            return;
+        }
+        #[derive(Default)]
+        struct SiteAgg {
+            history_count: usize,
+            visit_count: u32,
+            permission_count: usize,
+            protocol_count: usize,
+            download_count: usize,
+            password_count: usize,
+            bookmark_count: usize,
+            is_open: bool,
+            last_active_unix: u64,
+        }
+
+        let mut map: HashMap<String, SiteAgg> = HashMap::new();
+        for h in self.hs.list() {
+            if let Some(host) = normalize_site_host(&h.url) {
+                let agg = map.entry(host).or_default();
+                agg.history_count = agg.history_count.saturating_add(1);
+                agg.visit_count = agg.visit_count.saturating_add(h.visit_count);
+                if h.visited_at_unix > agg.last_active_unix {
+                    agg.last_active_unix = h.visited_at_unix;
+                }
+            }
+        }
+        let settings = self.ss.get();
+        for (origin, rules) in &settings.site_permissions {
+            if let Some(host) = normalize_site_host(origin) {
+                let agg = map.entry(host).or_default();
+                agg.permission_count = agg.permission_count.saturating_add(rules.len().max(1));
+            }
+        }
+        for entry in &settings.external_protocol_allowlist {
+            let origin = entry.split('|').next().unwrap_or(entry);
+            if let Some(host) = normalize_site_host(origin) {
+                let agg = map.entry(host).or_default();
+                agg.protocol_count = agg.protocol_count.saturating_add(1);
+            }
+        }
+        for d in self.ds.list() {
+            if d.is_incognito {
+                continue;
+            }
+            let h1 = normalize_site_host(&d.url);
+            let h2 = normalize_site_host(&d.original_url);
+            let mut matched = HashSet::new();
+            if let Some(h) = h1 {
+                matched.insert(h);
+            }
+            if let Some(h) = h2 {
+                matched.insert(h);
+            }
+            let ts = d.completed_at_unix.unwrap_or(d.started_at_unix);
+            for host in matched {
+                let agg = map.entry(host).or_default();
+                agg.download_count = agg.download_count.saturating_add(1);
+                if ts > agg.last_active_unix {
+                    agg.last_active_unix = ts;
+                }
+            }
+        }
+        let (pw_counts, vault_unlocked) = self.ps.list_host_counts();
+        for (host, count) in pw_counts {
+            let agg = map.entry(host).or_default();
+            agg.password_count = agg.password_count.saturating_add(count);
+        }
+        for b in self.bs.list() {
+            if let Some(host) = normalize_site_host(&b.url) {
+                let agg = map.entry(host).or_default();
+                agg.bookmark_count = agg.bookmark_count.saturating_add(1);
+                if b.created_at_unix > agg.last_active_unix {
+                    agg.last_active_unix = b.created_at_unix;
+                }
+            }
+        }
+        for t in self.tm.list_tabs() {
+            if t.is_incognito || is_internal_url(&t.url) || t.url.starts_with("about:") {
+                continue;
+            }
+            if let Some(host) = normalize_site_host(&t.url) {
+                let agg = map.entry(host).or_default();
+                agg.is_open = true;
+            }
+        }
+
+        let total_sites = map.len() as i32;
+        let query = ui.get_site_data_search_query().to_string().trim().to_ascii_lowercase();
+        let filter = ui.get_site_data_filter().to_string();
+        let sort = ui.get_site_data_sort().to_string();
+
+        let (selected_snapshot, expanded_snapshot, opts) = {
+            let mut st = self.site_data_state.borrow_mut();
+            st.selected.retain(|h| map.contains_key(h));
+            st.expanded.retain(|h| map.contains_key(h));
+            (
+                st.selected.clone(),
+                st.expanded.clone(),
+                (
+                    st.opt_cookies,
+                    st.opt_storage,
+                    st.opt_history,
+                    st.opt_permissions,
+                    st.opt_downloads,
+                    st.opt_passwords,
+                    st.opt_bookmarks,
+                ),
+            )
+        };
+
+        let mut filtered: Vec<(String, SiteAgg)> = map
+            .into_iter()
+            .filter(|(host, agg)| {
+                if !query.is_empty() && !host.contains(&query) {
+                    return false;
+                }
+                match filter.as_str() {
+                    "permissions" => agg.permission_count > 0 || agg.protocol_count > 0,
+                    "history" => agg.history_count > 0,
+                    "passwords" => agg.password_count > 0,
+                    "downloads" => agg.download_count > 0,
+                    "open" => agg.is_open,
+                    _ => true,
+                }
+            })
+            .collect();
+
+        match sort.as_str() {
+            "visits" => filtered.sort_by(|a, b| {
+                b.1.visit_count
+                    .cmp(&a.1.visit_count)
+                    .then_with(|| b.1.last_active_unix.cmp(&a.1.last_active_unix))
+                    .then_with(|| a.0.cmp(&b.0))
+            }),
+            "name" => filtered.sort_by(|a, b| a.0.cmp(&b.0)),
+            _ => filtered.sort_by(|a, b| {
+                b.1.last_active_unix
+                    .cmp(&a.1.last_active_unix)
+                    .then_with(|| b.1.is_open.cmp(&a.1.is_open))
+                    .then_with(|| b.1.visit_count.cmp(&a.1.visit_count))
+                    .then_with(|| a.0.cmp(&b.0))
+            }),
+        }
+
+        let items: Vec<SiteDataItemData> = filtered
+            .into_iter()
+            .map(|(host, agg)| {
+                let mut parts: Vec<String> = Vec::new();
+                if agg.visit_count > 0 {
+                    parts.push(format!(
+                        "{} {}",
+                        agg.visit_count,
+                        if agg.visit_count == 1 { "visit" } else { "visits" }
+                    ));
+                }
+                if agg.permission_count > 0 {
+                    parts.push(format!(
+                        "{} {}",
+                        agg.permission_count,
+                        if agg.permission_count == 1 { "permission" } else { "permissions" }
+                    ));
+                }
+                if agg.protocol_count > 0 {
+                    parts.push(format!(
+                        "{} app {}",
+                        agg.protocol_count,
+                        if agg.protocol_count == 1 { "rule" } else { "rules" }
+                    ));
+                }
+                if agg.download_count > 0 {
+                    parts.push(format!(
+                        "{} {}",
+                        agg.download_count,
+                        if agg.download_count == 1 { "download" } else { "downloads" }
+                    ));
+                }
+                if agg.password_count > 0 {
+                    parts.push(format!(
+                        "{} saved {}",
+                        agg.password_count,
+                        if agg.password_count == 1 { "login" } else { "logins" }
+                    ));
+                }
+                if agg.bookmark_count > 0 {
+                    parts.push(format!(
+                        "{} {}",
+                        agg.bookmark_count,
+                        if agg.bookmark_count == 1 { "bookmark" } else { "bookmarks" }
+                    ));
+                }
+                if agg.is_open {
+                    parts.push("Open".to_string());
+                }
+                let summary_line = if parts.is_empty() {
+                    "Site data".to_string()
+                } else {
+                    parts.join(" · ")
+                };
+                let monogram = host
+                    .strip_prefix("www.")
+                    .unwrap_or(&host)
+                    .chars()
+                    .find(|c| c.is_ascii_alphanumeric())
+                    .map(|c| c.to_ascii_uppercase().to_string())
+                    .unwrap_or_else(|| "S".to_string());
+                let last_active_label = if agg.last_active_unix > 0 {
+                    format_relative_time(agg.last_active_unix)
+                } else {
+                    String::new()
+                };
+                SiteDataItemData {
+                    selected: selected_snapshot.contains(&host),
+                    expanded: expanded_snapshot.contains(&host),
+                    host: SharedString::from(host),
+                    monogram: SharedString::from(monogram),
+                    summary_line: SharedString::from(summary_line),
+                    history_count: agg.history_count as i32,
+                    visit_count: agg.visit_count as i32,
+                    permission_count: agg.permission_count as i32,
+                    protocol_count: agg.protocol_count as i32,
+                    download_count: agg.download_count as i32,
+                    password_count: agg.password_count as i32,
+                    bookmark_count: agg.bookmark_count as i32,
+                    is_open: agg.is_open,
+                    last_active_label: SharedString::from(last_active_label),
+                }
+            })
+            .collect();
+
+        ui.set_site_data_items(ModelRc::new(VecModel::from(items)));
+        ui.set_site_data_total_count(total_sites);
+        ui.set_site_data_selected_count(selected_snapshot.len() as i32);
+        ui.set_site_data_vault_unlocked(vault_unlocked);
+        ui.set_site_data_opt_cookies(opts.0);
+        ui.set_site_data_opt_storage(opts.1);
+        ui.set_site_data_opt_history(opts.2);
+        ui.set_site_data_opt_permissions(opts.3);
+        ui.set_site_data_opt_downloads(opts.4);
+        ui.set_site_data_opt_passwords(opts.5);
+        ui.set_site_data_opt_bookmarks(opts.6);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn delete_site_data_for_hosts(
+        &self,
+        hosts: &[String],
+        clear_cookies: bool,
+        clear_storage: bool,
+        clear_history: bool,
+        clear_permissions: bool,
+        clear_protocols: bool,
+        clear_downloads: bool,
+        clear_passwords: bool,
+        clear_bookmarks: bool,
+    ) -> String {
+        let mut valid_hosts = Vec::new();
+        let mut seen = HashSet::new();
+        for raw in hosts {
+            if let Some(h) = normalize_site_host(raw) {
+                if seen.insert(h.clone()) {
+                    valid_hosts.push(h);
+                }
+            }
+        }
+        if valid_hosts.is_empty() {
+            return "Enter a valid domain name (no wildcards or internal URLs).".to_string();
+        }
+
+        let mut summary = Vec::new();
+        if clear_cookies || clear_storage {
+            // Preserve custom-port origins (e.g. http://localhost:3000) alongside bare hosts.
+            let target_set: HashSet<String> = valid_hosts.iter().cloned().collect();
+            let mut origin_targets: Vec<String> = valid_hosts.clone();
+            let mut push_if_match = |raw: &str| {
+                if let Some(h) = normalize_site_host(raw) {
+                    if target_set.contains(&h) {
+                        let o = BrowserEngineModule::origin_key_from_url(raw);
+                        if !o.is_empty() && !o.contains('*') && (o.starts_with("http://") || o.starts_with("https://")) {
+                            origin_targets.push(o);
+                        }
+                    }
+                }
+            };
+            for h in self.hs.list() {
+                push_if_match(&h.url);
+            }
+            let st_snap = self.ss.get();
+            for origin in st_snap.site_permissions.keys() {
+                push_if_match(origin);
+            }
+            for entry in &st_snap.external_protocol_allowlist {
+                push_if_match(entry.split('|').next().unwrap_or(entry));
+            }
+            for d in self.ds.list() {
+                if !d.is_incognito {
+                    push_if_match(&d.url);
+                    push_if_match(&d.original_url);
+                }
+            }
+            for b in self.bs.list() {
+                push_if_match(&b.url);
+            }
+            for t in self.tm.list_tabs() {
+                if !t.is_incognito && !is_internal_url(&t.url) {
+                    push_if_match(&t.url);
+                }
+            }
+            self.eng
+                .clear_site_categories(&origin_targets, clear_cookies, clear_storage);
+            if clear_cookies {
+                summary.push("cookies".to_string());
+            }
+            if clear_storage {
+                summary.push("storage".to_string());
+            }
+        }
+        if clear_history {
+            let n = self.hs.remove_by_hosts(&valid_hosts);
+            if n > 0 {
+                summary.push(format!("{} history", n));
+            }
+        }
+        if clear_permissions || clear_protocols {
+            if clear_permissions {
+                self.eng.reset_hosts_permissions(&valid_hosts);
+            }
+            let (rp, ra) =
+                self.ss
+                    .remove_site_rules_for_hosts(&valid_hosts, clear_permissions, clear_protocols);
+            let updated = self.ss.get();
+            if clear_permissions {
+                self.eng.set_site_permissions(updated.site_permissions);
+                if rp > 0 {
+                    summary.push(format!("{} permission rules", rp));
+                }
+            }
+            if clear_protocols {
+                self.eng
+                    .set_external_protocol_allowlist(updated.external_protocol_allowlist);
+                if ra > 0 {
+                    summary.push(format!("{} app rules", ra));
+                }
+            }
+        }
+        if clear_downloads {
+            let n = self.ds.remove_by_hosts(&valid_hosts);
+            if n > 0 {
+                summary.push(format!("{} download records", n));
+            }
+        }
+        let mut pw_note = String::new();
+        if clear_passwords {
+            match self.ps.delete_by_hosts(&valid_hosts) {
+                Ok(n) if n > 0 => summary.push(format!("{} logins", n)),
+                Ok(_) => {}
+                Err(e) => pw_note = format!(" (passwords skipped: {})", e),
+            }
+        }
+        if clear_bookmarks {
+            let n = self.bs.remove_by_hosts(&valid_hosts);
+            if n > 0 {
+                summary.push(format!("{} bookmarks", n));
+            }
+        }
+
+        let target_label = if valid_hosts.len() == 1 {
+            valid_hosts[0].clone()
+        } else {
+            format!("{} sites", valid_hosts.len())
+        };
+        if summary.is_empty() {
+            format!("No matching records removed for {}{}.", target_label, pw_note)
+        } else {
+            format!(
+                "Cleared {} for {}{}.",
+                summary.join(", "),
+                target_label,
+                pw_note
+            )
         }
     }
 }
@@ -1685,6 +2100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         was_win_fs_before_dom: Rc::new(Cell::new(false)),
         ctx_page_target: Rc::new(RefCell::new((String::new(), String::new()))),
         site_info_target: Rc::new(RefCell::new((String::new(), String::new(), false))),
+        site_data_state: Rc::new(RefCell::new(SiteDataState::new())),
     };
 
     ctx.sync(&app, true);
@@ -5836,6 +6252,221 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 origin_display_host(&origin)
             )));
             ui.set_site_info_needs_reload(true);
+        });
+    }
+
+    // ========================================================================
+    // Advanced Site Data Manager (`kestrel://site-data`)
+    // ========================================================================
+    {
+        let c = ctx.clone();
+        app.on_site_data_search_edited(move |q| {
+            let Some(ui) = c.ui() else { return; };
+            ui.set_site_data_search_query(q);
+            c.sync_site_data(&ui);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_site_data_filter_changed(move |f| {
+            let Some(ui) = c.ui() else { return; };
+            ui.set_site_data_filter(f);
+            c.sync_site_data(&ui);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_site_data_sort_changed(move |s| {
+            let Some(ui) = c.ui() else { return; };
+            ui.set_site_data_sort(s);
+            c.sync_site_data(&ui);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_site_data_toggle_select(move |host| {
+            let Some(ui) = c.ui() else { return; };
+            if let Some(norm) = normalize_site_host(host.as_str()) {
+                let mut st = c.site_data_state.borrow_mut();
+                if !st.selected.remove(&norm) {
+                    st.selected.insert(norm);
+                }
+            }
+            c.sync_site_data(&ui);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_site_data_select_all_requested(move || {
+            let Some(ui) = c.ui() else { return; };
+            let items = ui.get_site_data_items();
+            {
+                let mut st = c.site_data_state.borrow_mut();
+                for i in 0..items.row_count() {
+                    if let Some(row) = items.row_data(i) {
+                        st.selected.insert(row.host.to_string());
+                    }
+                }
+            }
+            c.sync_site_data(&ui);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_site_data_clear_selection_requested(move || {
+            let Some(ui) = c.ui() else { return; };
+            c.site_data_state.borrow_mut().selected.clear();
+            c.sync_site_data(&ui);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_site_data_toggle_expand(move |host| {
+            let Some(ui) = c.ui() else { return; };
+            if let Some(norm) = normalize_site_host(host.as_str()) {
+                let mut st = c.site_data_state.borrow_mut();
+                if !st.expanded.remove(&norm) {
+                    st.expanded.insert(norm);
+                }
+            }
+            c.sync_site_data(&ui);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_site_data_toggle_opt(move |key| {
+            let Some(ui) = c.ui() else { return; };
+            {
+                let mut st = c.site_data_state.borrow_mut();
+                match key.as_str() {
+                    "cookies" => st.opt_cookies = !st.opt_cookies,
+                    "storage" => st.opt_storage = !st.opt_storage,
+                    "history" => st.opt_history = !st.opt_history,
+                    "permissions" => st.opt_permissions = !st.opt_permissions,
+                    "downloads" => st.opt_downloads = !st.opt_downloads,
+                    "passwords" => st.opt_passwords = !st.opt_passwords,
+                    "bookmarks" => st.opt_bookmarks = !st.opt_bookmarks,
+                    _ => {}
+                }
+            }
+            c.sync_site_data(&ui);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_site_data_delete_site_requested(move |host| {
+            let Some(ui) = c.ui() else { return; };
+            let target = host.to_string();
+            // One-click remove clears cookies, storage, history, permissions & app rules; preserves passwords & bookmarks.
+            let msg = c.delete_site_data_for_hosts(
+                &[target.clone()],
+                true,
+                true,
+                true,
+                true,
+                true,
+                false,
+                false,
+                false,
+            );
+            if let Some(norm) = normalize_site_host(&target) {
+                let mut st = c.site_data_state.borrow_mut();
+                st.selected.remove(&norm);
+                st.expanded.remove(&norm);
+            }
+            ui.set_site_data_status_banner(SharedString::from(msg));
+            c.sync(&ui, false);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_site_data_delete_category_requested(move |host, category| {
+            let Some(ui) = c.ui() else { return; };
+            let target = vec![host.to_string()];
+            let msg = match category.as_str() {
+                "cookies" => c.delete_site_data_for_hosts(&target, true, false, false, false, false, false, false, false),
+                "storage" => c.delete_site_data_for_hosts(&target, false, true, false, false, false, false, false, false),
+                "history" => c.delete_site_data_for_hosts(&target, false, false, true, false, false, false, false, false),
+                "permissions" => c.delete_site_data_for_hosts(&target, false, false, false, true, false, false, false, false),
+                "protocols" => c.delete_site_data_for_hosts(&target, false, false, false, false, true, false, false, false),
+                "downloads" => c.delete_site_data_for_hosts(&target, false, false, false, false, false, true, false, false),
+                "passwords" => c.delete_site_data_for_hosts(&target, false, false, false, false, false, false, true, false),
+                "bookmarks" => c.delete_site_data_for_hosts(&target, false, false, false, false, false, false, false, true),
+                _ => return,
+            };
+            ui.set_site_data_status_banner(SharedString::from(msg));
+            c.sync(&ui, false);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_site_data_delete_selected_requested(move || {
+            let Some(ui) = c.ui() else { return; };
+            let (hosts, opts) = {
+                let st = c.site_data_state.borrow();
+                (
+                    st.selected.iter().cloned().collect::<Vec<_>>(),
+                    (
+                        st.opt_cookies,
+                        st.opt_storage,
+                        st.opt_history,
+                        st.opt_permissions,
+                        st.opt_downloads,
+                        st.opt_passwords,
+                        st.opt_bookmarks,
+                    ),
+                )
+            };
+            if hosts.is_empty() {
+                return;
+            }
+            let msg = c.delete_site_data_for_hosts(
+                &hosts, opts.0, opts.1, opts.2, opts.3, opts.3, opts.4, opts.5, opts.6,
+            );
+            c.site_data_state.borrow_mut().selected.clear();
+            ui.set_site_data_status_banner(SharedString::from(msg));
+            c.sync(&ui, false);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_site_data_clear_custom_domain_requested(move |raw_domain| {
+            let Some(ui) = c.ui() else { return; };
+            let Some(host) = normalize_site_host(raw_domain.as_str()) else {
+                ui.set_site_data_status_banner(SharedString::from(
+                    "Invalid domain. Enter a host like example.com without wildcards.",
+                ));
+                return;
+            };
+            let msg = c.delete_site_data_for_hosts(
+                &[host],
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+            );
+            ui.set_site_data_status_banner(SharedString::from(msg));
+            c.sync(&ui, false);
+        });
+    }
+    {
+        let c = ctx.clone();
+        app.on_open_site_data_manager_for_host(move |raw_host| {
+            let Some(ui) = c.ui() else { return; };
+            let norm = normalize_site_host(raw_host.as_str()).unwrap_or_default();
+            ui.set_site_data_search_query(SharedString::from(norm.as_str()));
+            ui.set_site_data_filter(SharedString::from("all"));
+            ui.set_site_data_status_banner(SharedString::from(""));
+            if !norm.is_empty() {
+                c.site_data_state.borrow_mut().expanded.insert(norm);
+            }
+            if let Some(active) = c.tm.active_tab() {
+                c.nav_and_sync(&ui, &active.id, "kestrel://site-data", false);
+            }
         });
     }
 

@@ -16,6 +16,130 @@ pub fn is_internal_url(url: &str) -> bool {
     url.starts_with(INTERNAL_SCHEME_PREFIX)
 }
 
+/// Strictly normalizes a URL, origin, or bare hostname to an exact lowercase host
+/// (stripping scheme, path, query, fragment, userinfo, trailing dot, and standard ports).
+/// Rejects empty strings, wildcards, whitespace, control characters, and non-HTTP(S) schemes.
+pub fn normalize_site_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('*')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\' || c == '"')
+    {
+        return None;
+    }
+
+    let without_scheme = if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let s = scheme.to_ascii_lowercase();
+        if s != "http" && s != "https" {
+            return None;
+        }
+        rest
+    } else {
+        let lowered = trimmed.to_ascii_lowercase();
+        if lowered.starts_with("about:")
+            || lowered.starts_with("data:")
+            || lowered.starts_with("blob:")
+            || lowered.starts_with("file:")
+            || lowered.starts_with("javascript:")
+            || lowered.starts_with("mailto:")
+            || lowered.starts_with("tel:")
+            || lowered.starts_with("chrome:")
+            || lowered.starts_with("edge:")
+            || lowered.starts_with("kestrel:")
+        {
+            return None;
+        }
+        trimmed
+    };
+
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if authority.is_empty() {
+        return None;
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host_raw = if host_port.starts_with('[') {
+        let end = host_port.find(']')?;
+        &host_port[..=end]
+    } else {
+        let (h, port_opt) = match host_port.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (host_port, None),
+        };
+        if let Some(p) = port_opt {
+            if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+        }
+        h
+    };
+
+    let host = host_raw.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 {
+        return None;
+    }
+    if host.starts_with('[') {
+        if host.len() < 3 || !host.ends_with(']') {
+            return None;
+        }
+        let inner = &host[1..host.len() - 1];
+        if !inner.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
+            return None;
+        }
+        return Some(host);
+    }
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+    {
+        return None;
+    }
+    if host.starts_with('.') || host.starts_with('-') || host.ends_with('-') {
+        return None;
+    }
+    Some(host)
+}
+
+pub fn site_host_matches(raw: &str, targets: &std::collections::HashSet<String>) -> bool {
+    if targets.is_empty() {
+        return false;
+    }
+    normalize_site_host(raw)
+        .map(|h| targets.contains(&h))
+        .unwrap_or(false)
+}
+
+/// Expands a validated host or HTTP(S) origin into concrete HTTP(S) origins for CEF cookie/storage clearing.
+/// Never produces wildcard origins.
+pub fn expand_host_origins(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('*')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\' || c == '"')
+    {
+        return Vec::new();
+    }
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let s = scheme.to_ascii_lowercase();
+        if s != "http" && s != "https" {
+            return Vec::new();
+        }
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_port = authority.rsplit('@').next().unwrap_or(authority).to_ascii_lowercase();
+        if normalize_site_host(&format!("{}://{}", s, host_port)).is_some() {
+            return vec![format!("{}://{}", s, host_port)];
+        }
+        return Vec::new();
+    }
+    if let Some(host) = normalize_site_host(trimmed) {
+        return vec![format!("https://{}", host), format!("http://{}", host)];
+    }
+    Vec::new()
+}
+
 /// Atomically writes compact JSON to `path` via a sibling `.tmp` file + rename.
 /// Avoids redundant `create_dir_all` calls when the parent directory already exists.
 pub fn atomic_write_json_file<T: serde::Serialize + ?Sized>(

@@ -2002,6 +2002,7 @@ pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String 
             "extensions" => internal_url("extensions"),
             "passwords" | "password-manager" => internal_url("passwords"),
             "settings" => internal_url("settings"),
+            "site-data" | "sitedata" | "cookies" | "settings/content/all" => internal_url("site-data"),
             "history" => internal_url("history"),
             "bookmarks" | "favorites" => internal_url("bookmarks"),
             "downloads" => internal_url("downloads"),
@@ -2019,6 +2020,9 @@ pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String 
             "extensions/store" => return internal_url("store"),
             "passwords" | "password-manager" => return internal_url("passwords"),
             "settings" => return internal_url("settings"),
+            "site-data" | "sitedata" | "cookies" | "settings/content/all" => {
+                return internal_url("site-data")
+            }
             "history" => return internal_url("history"),
             "favorites" | "bookmarks" => return internal_url("bookmarks"),
             "downloads" => return internal_url("downloads"),
@@ -2080,6 +2084,7 @@ pub fn derive_tab_title(url: &str) -> String {
             "extensions" => return "Extensions".to_string(),
             "store" => return "Extension Store".to_string(),
             "settings" => return "Settings".to_string(),
+            "site-data" => return "Site Data & Cookies".to_string(),
             "history" => return "History".to_string(),
             "bookmarks" => return "Bookmarks".to_string(),
             "downloads" => return "Downloads".to_string(),
