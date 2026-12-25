@@ -1203,6 +1203,10 @@ export component AppWindow inherits Window {
                 }
 
                 HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
                     padding-left: 8px;
                     padding-right: 8px;
                     padding-top: 4px;
@@ -1280,6 +1284,10 @@ export component AppWindow inherits Window {
                         animate background, border-color, drop-shadow-blur { duration: Theme.anim-fast; }
 
                         HorizontalLayout {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
                             padding-left: 10px;
                             padding-right: 4px;
                             padding-top: 1px;
@@ -1451,7 +1459,7 @@ export component AppWindow inherits Window {
                             }
 
                             // Copy URL button when viewing a web page (auto-hides when bar gets compact)
-                            if !address-bar.has-focus && !root.is-internal-page && url-bar-shell.width >= 320px : VerticalLayout {
+                            if !address-bar.has-focus && !root.is-internal-page && root.width >= 760px : VerticalLayout {
                                 alignment: center;
                                 SvgIconButton {
                                     width: 24px;
@@ -1560,7 +1568,11 @@ export component AppWindow inherits Window {
                             ? (root.pinned-extensions.length * 26px + (root.pinned-extensions.length - 1) * 2px)
                             : 0px;
                         private property <length> max-ext-strip-w: max(0px, root.width - self.nav-fixed-overhead - self.url-bar-standard-min - 12px);
+                        private property <length> pinned-strip-visible-w: (root.pinned-extensions.length > 0 && self.max-ext-strip-w > 0px)
+                            ? min(self.pinned-strip-natural-w, self.max-ext-strip-w)
+                            : 0px;
                         horizontal-stretch: 0;
+                        width: self.pinned-strip-visible-w > 0px ? (149px + self.pinned-strip-visible-w) : 144px;
                         height: 30px;
                         border-radius: Theme.radius-island;
                         background: Theme.bg-canvas;
@@ -1568,36 +1580,48 @@ export component AppWindow inherits Window {
                         border-color: Theme.border-hairline;
 
                         HorizontalLayout {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
                             padding-left: 3px;
                             padding-right: 3px;
                             padding-top: 2px;
                             padding-bottom: 2px;
                             spacing: 2px;
 
-                            if root.pinned-extensions.length > 0 && options-panel.max-ext-strip-w > 0px : Flickable {
-                                width: min(options-panel.pinned-strip-natural-w, options-panel.max-ext-strip-w);
+                            if options-panel.pinned-strip-visible-w > 0px : Rectangle {
+                                width: options-panel.pinned-strip-visible-w;
                                 height: 26px;
-                                viewport-width: options-panel.pinned-strip-natural-w;
-                                viewport-height: 26px;
-                                interactive: options-panel.pinned-strip-natural-w > options-panel.max-ext-strip-w;
+                                background: transparent;
                                 clip: true;
 
-                                HorizontalLayout {
+                                Flickable {
                                     x: 0px;
                                     y: 0px;
-                                    width: options-panel.pinned-strip-natural-w;
+                                    width: parent.width;
                                     height: 26px;
-                                    spacing: 2px;
+                                    content-width: options-panel.pinned-strip-natural-w;
+                                    content-height: 26px;
+                                    interactive: options-panel.pinned-strip-natural-w > options-panel.max-ext-strip-w;
 
-                                    for pext in root.pinned-extensions : ToolbarExtensionButton {
-                                        ext: pext;
-                                        active: root.active-panel == "ext-popup" && root.active-ext-popup-id == pext.id;
-                                        clicked => { root.open-extension-popup-requested(pext.id); }
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: options-panel.pinned-strip-natural-w;
+                                        height: 26px;
+                                        spacing: 2px;
+
+                                        for pext in root.pinned-extensions : ToolbarExtensionButton {
+                                            ext: pext;
+                                            active: root.active-panel == "ext-popup" && root.active-ext-popup-id == pext.id;
+                                            clicked => { root.open-extension-popup-requested(pext.id); }
+                                        }
                                     }
                                 }
                             }
 
-                            if root.pinned-extensions.length > 0 && options-panel.max-ext-strip-w > 0px : VerticalLayout {
+                            if options-panel.pinned-strip-visible-w > 0px : VerticalLayout {
                                 alignment: center;
                                 Rectangle {
                                     width: 1px;
