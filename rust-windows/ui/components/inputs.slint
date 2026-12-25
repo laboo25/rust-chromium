@@ -526,11 +526,13 @@ export component MenuRowButton inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
 
-    height: subtitle == "" ? (compact ? 28px : 32px) : 44px;
-    border-radius: Theme.radius-sm;
+    height: subtitle == ""
+        ? (compact ? Theme.menu-item-height-compact : Theme.menu-item-height)
+        : Theme.menu-item-height-sub;
+    border-radius: Theme.radius-menu-item;
     background: active
         ? Theme.accent-subtle
-        : (touch.has-hover && enabled ? Theme.bg-surface-hover : transparent);
+        : (touch.has-hover && enabled ? Theme.bg-hover-subtle : transparent);
     opacity: enabled ? 1.0 : 0.42;
     animate background { duration: Theme.anim-fast; }
 
@@ -543,17 +545,17 @@ export component MenuRowButton inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 10px;
-        spacing: 8px;
+        padding-left: Theme.menu-item-padding-x;
+        padding-right: Theme.menu-item-padding-x;
+        spacing: Theme.menu-item-gap;
 
         if icon-commands != "" || reserve-icon-space : Rectangle {
-            width: 16px;
+            width: Theme.menu-icon-size + 2px;
             background: transparent;
 
             if icon-commands != "" : Path {
-                width: 14px;
-                height: 14px;
+                width: Theme.menu-icon-size;
+                height: Theme.menu-icon-size;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 viewbox-x: 0;
@@ -613,16 +615,15 @@ export component MenuRowButton inherits Rectangle {
 }
 
 export component MenuDivider inherits Rectangle {
-    height: 7px;
+    height: 9px;
     background: transparent;
 
     Rectangle {
-        x: 8px;
-        y: 3px;
-        width: max(0px, parent.width - 16px);
+        x: Theme.menu-item-padding-x;
+        y: 4px;
+        width: max(0px, parent.width - Theme.menu-item-padding-x * 2);
         height: Theme.border-thin;
-        background: Theme.border-hairline;
-        opacity: 0.65;
+        background: Theme.divider-popover;
     }
 }
 

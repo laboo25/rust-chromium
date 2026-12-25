@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en" class="{{HTML_CLASS}}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Site Data &amp; Cookies — {{BRAND_DISPLAY_NAME}}</title>
+  <link rel="stylesheet" href="/styles/theme.css" />
+  <style>
+    .sd-domain-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .sd-domain-bar .input { flex: 1; min-width: 210px; }
+    .sd-cats { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .sd-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+    }
+    .sd-chip input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+    .sd-chip.is-optin { border-style: dashed; }
+    .sd-bulk {
+      background: var(--accent-soft);
+      border: 1px solid var(--accent);
+      border-radius: var(--radius-md);
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .sd-site-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      transition: border-color 140ms ease;
+    }
+    .sd-site-card:hover { border-color: var(--accent); }
+    .sd-site-head {
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .sd-check { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+    .sd-avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-btn);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 700;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .sd-main { min-width: 0; flex: 1; cursor: pointer; }
+    .sd-host { font-size: var(--fs-subhead); font-weight: 700; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .sd-summary { font-size: var(--fs-xs); color: var(--muted); margin-top: 2px; }
+    .sd-expand {
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+      padding: 12px 14px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px;
+    }
+    .sd-cat-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .sd-cat-title { font-size: var(--fs-xs); font-weight: 700; }
+    .sd-cat-sub { font-size: var(--fs-2xs); color: var(--muted); margin-top: 1px; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail">
+      <div class="rail-brand">{{BRAND_NAME}} Pages</div>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://settings">Settings</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://customize">Customize Home</button>
+      <button class="rail-btn active">Site Data &amp; Cookies <span id="rail-count" class="tag">0</span></button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://passwords">Passwords</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://history">History</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://bookmarks">Bookmarks</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://downloads">Downloads</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://extensions">Extensions</button>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="title-group">
+          <h1>Site Data &amp; Cookies</h1>
+          <p id="summary-text">Loading stored sites and permissions...</p>
+        </div>
+        <div class="top-actions">
+          <div class="search-wrap">
+            <input id="search-input" type="search" placeholder="Search domain..." />
+          </div>
+          <button id="refresh-btn" class="btn">Refresh</button>
+          <button id="open-clear-all-btn" class="btn btn-danger">Clear All Data...</button>
+        </div>
+      </header>
+
+      <div class="content">
+        <div id="banner" class="banner is-hidden">
+          <span id="banner-text"></span>
+          <button id="banner-dismiss" class="btn btn-sm">Dismiss</button>
+        </div>
+
+        <section class="card stack-md">
+          <div class="toolbar-row">
+            <div class="pills" id="filter-pills">
+              <button class="pill active" data-filter="all">All Sites</button>
+              <button class="pill" data-filter="permissions">Permissions</button>
+              <button class="pill" data-filter="history">History</button>
+              <button class="pill" data-filter="passwords">Saved Logins</button>
+              <button class="pill" data-filter="downloads">Downloads</button>
+              <button class="pill" data-filter="open">Open Tabs</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <label for="sort-select" class="muted-note">Sort:</label>
+              <select id="sort-select" class="select" style="height:30px;font-size:12px;">
+                <option value="recent">Most Recent</option>
+                <option value="visits">Most Visits</option>
+                <option value="name">Name (A–Z)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="divider-top stack-sm">
+            <div class="row-between">
+              <span class="muted-note">Categories removed by one-click / bulk delete</span>
+              <span id="vault-badge" class="tag is-hidden">Vault locked — logins skipped</span>
+            </div>
+            <div class="sd-cats">
+              <label class="sd-chip"><input type="checkbox" id="opt-cookies" checked /> Cookies</label>
+              <label class="sd-chip"><input type="checkbox" id="opt-storage" checked /> Site Storage &amp; Cache</label>
+              <label class="sd-chip"><input type="checkbox" id="opt-history" checked /> History</label>
+              <label class="sd-chip"><input type="checkbox" id="opt-permissions" checked /> Permissions &amp; App Rules</label>
+              <label class="sd-chip"><input type="checkbox" id="opt-downloads" checked /> Download Records</label>
+              <label class="sd-chip is-optin"><input type="checkbox" id="opt-passwords" /> Saved Logins (opt-in)</label>
+              <label class="sd-chip is-optin"><input type="checkbox" id="opt-bookmarks" /> Bookmarks (opt-in)</label>
+            </div>
+          </div>
+
+          <div class="divider-top stack-sm">
+            <span class="muted-note">Quick clear by exact domain (e.g. cookies or storage not listed below)</span>
+            <div class="sd-domain-bar">
+              <input id="custom-domain-input" class="input input-mono" type="text" placeholder="example.com" />
+              <button id="custom-domain-btn" class="btn btn-danger">Clear Domain Data</button>
+            </div>
+          </div>
+        </section>
+
+        <div id="bulk-bar" class="sd-bulk is-hidden">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <strong id="bulk-count">0 sites selected</strong>
+            <button id="select-all-btn" class="btn btn-sm">Select All Filtered</button>
+            <button id="clear-sel-btn" class="btn btn-sm">Clear Selection</button>
+          </div>
+          <button id="delete-selected-btn" class="btn btn-danger btn-sm">Delete Selected Sites</button>
+        </div>
+
+        <section id="site-list" class="list"></section>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const CSRF_TOKEN = "{{WEBUI_CSRF_TOKEN}}";
+    const BRAND_SCHEME = "{{BRAND_SCHEME}}";
+
+    const state = {
+      items: [],
+      vaultUnlocked: false,
+      filter: "all",
+      sort: "recent",
+      query: "",
+      selected: new Set(),
+      expanded: new Set(),
+      busy: false,
+    };
+
+    function apiFetch(url, opts = {}) {
+      const headers = Object.assign({ "X-Kestrel-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
+      if (opts.body && !headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+      }
+      return fetch(url, Object.assign({}, opts, { headers }));
+    }
+
+    function navPage(url) {
+      fetch("/api/open", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, newTab: false }),
+      });
+    }
+
+    function showBanner(msg, isError = false) {
+      const el = document.getElementById("banner");
+      const txt = document.getElementById("banner-text");
+      txt.textContent = msg;
+      el.classList.toggle("banner-error", isError);
+      el.classList.remove("is-hidden");
+    }
+
+    function hideBanner() {
+      document.getElementById("banner").classList.add("is-hidden");
+    }
+
+    function selectedCategories() {
+      const perms = document.getElementById("opt-permissions").checked;
+      return {
+        clearCookies: document.getElementById("opt-cookies").checked,
+        clearStorage: document.getElementById("opt-storage").checked,
+        clearHistory: document.getElementById("opt-history").checked,
+        clearPermissions: perms,
+        clearProtocols: perms,
+        clearDownloads: document.getElementById("opt-downloads").checked,
+        clearPasswords: document.getElementById("opt-passwords").checked,
+        clearBookmarks: document.getElementById("opt-bookmarks").checked,
+      };
+    }
+
+    function getFilteredItems() {
+      const q = state.query.trim().toLowerCase();
+      const list = state.items.filter((it) => {
+        if (q && !it.host.toLowerCase().includes(q)) return false;
+        switch (state.filter) {
+          case "permissions": return it.permissionCount > 0 || it.protocolCount > 0;
+          case "history": return it.historyCount > 0;
+          case "passwords": return it.passwordCount > 0;
+          case "downloads": return it.downloadCount > 0;
+          case "open": return it.isOpen;
+          default: return true;
+        }
+      });
+      list.sort((a, b) => {
+        if (state.sort === "visits") {
+          return (b.visitCount - a.visitCount) || (b.lastActiveUnix - a.lastActiveUnix) || a.host.localeCompare(b.host);
+        }
+        if (state.sort === "name") {
+          return a.host.localeCompare(b.host);
+        }
+        return (b.lastActiveUnix - a.lastActiveUnix) || (Number(b.isOpen) - Number(a.isOpen)) || (b.visitCount - a.visitCount) || a.host.localeCompare(b.host);
+      });
+      return list;
+    }
+
+    function buildSummaryLine(it) {
+      const parts = [];
+      if (it.visitCount > 0) parts.push(it.visitCount + (it.visitCount === 1 ? " visit" : " visits"));
+      if (it.permissionCount > 0) parts.push(it.permissionCount + (it.permissionCount === 1 ? " permission" : " permissions"));
+      if (it.protocolCount > 0) parts.push(it.protocolCount + (it.protocolCount === 1 ? " app rule" : " app rules"));
+      if (it.downloadCount > 0) parts.push(it.downloadCount + (it.downloadCount === 1 ? " download" : " downloads"));
+      if (it.passwordCount > 0) parts.push(it.passwordCount + (it.passwordCount === 1 ? " login" : " logins"));
+      if (it.bookmarkCount > 0) parts.push(it.bookmarkCount + (it.bookmarkCount === 1 ? " bookmark" : " bookmarks"));
+      if (it.isOpen) parts.push("Open now");
+      if (it.lastActiveLabel) parts.push(it.lastActiveLabel);
+      return parts.length ? parts.join(" · ") : "Stored site data";
+    }
+
+    function makeCatBox(host, title, sub, payload, disabled = false) {
+      const box = document.createElement("div");
+      box.className = "sd-cat-box";
+      const meta = document.createElement("div");
+      const t = document.createElement("div");
+      t.className = "sd-cat-title";
+      t.textContent = title;
+      const s = document.createElement("div");
+      s.className = "sd-cat-sub";
+      s.textContent = sub;
+      meta.append(t, s);
+
+      const btn = document.createElement("button");
+      btn.className = "btn btn-sm btn-danger";
+      btn.textContent = "Remove";
+      btn.disabled = disabled || state.busy;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        runClear([host], payload);
+      });
+      box.append(meta, btn);
+      return box;
+    }
+
+    function render() {
+      const filtered = getFilteredItems();
+      const validHosts = new Set(state.items.map((x) => x.host));
+      for (const h of Array.from(state.selected)) {
+        if (!validHosts.has(h)) state.selected.delete(h);
+      }
+      for (const h of Array.from(state.expanded)) {
+        if (!validHosts.has(h)) state.expanded.delete(h);
+      }
+
+      document.getElementById("rail-count").textContent = String(state.items.length);
+      document.getElementById("summary-text").textContent =
+        state.items.length + (state.items.length === 1 ? " site tracked locally" : " sites tracked locally") +
+        (filtered.length !== state.items.length ? " (" + filtered.length + " shown)" : "");
+      document.getElementById("vault-badge").classList.toggle("is-hidden", state.vaultUnlocked);
+
+      const bulkBar = document.getElementById("bulk-bar");
+      bulkBar.classList.toggle("is-hidden", state.selected.size === 0);
+      document.getElementById("bulk-count").textContent =
+        state.selected.size + (state.selected.size === 1 ? " site selected" : " sites selected");
+      document.getElementById("delete-selected-btn").disabled = state.busy;
+
+      const listEl = document.getElementById("site-list");
+      listEl.textContent = "";
+
+      if (filtered.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "card empty";
+        empty.textContent = state.query.trim()
+          ? "No sites match your search. You can still clear an exact domain above."
+          : "No stored site records found for this filter.";
+        listEl.appendChild(empty);
+        return;
+      }
+
+      for (const it of filtered) {
+        const card = document.createElement("div");
+        card.className = "sd-site-card";
+
+        const head = document.createElement("div");
+        head.className = "sd-site-head";
+
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.className = "sd-check";
+        cb.checked = state.selected.has(it.host);
+        cb.addEventListener("change", () => {
+          if (cb.checked) state.selected.add(it.host);
+          else state.selected.delete(it.host);
+          render();
+        });
+
+        const av = document.createElement("div");
+        av.className = "sd-avatar";
+        av.textContent = it.monogram || "S";
+
+        const main = document.createElement("div");
+        main.className = "sd-main";
+        const hostRow = document.createElement("div");
+        hostRow.className = "sd-host";
+        const hostSpan = document.createElement("span");
+        hostSpan.textContent = it.host;
+        hostRow.appendChild(hostSpan);
+        if (it.isOpen) {
+          const openTag = document.createElement("span");
+          openTag.className = "tag badge-ok";
+          openTag.textContent = "Open";
+          hostRow.appendChild(openTag);
+        }
+        const sum = document.createElement("div");
+        sum.className = "sd-summary";
+        sum.textContent = buildSummaryLine(it);
+        main.append(hostRow, sum);
+        main.addEventListener("click", () => {
+          if (state.expanded.has(it.host)) state.expanded.delete(it.host);
+          else state.expanded.add(it.host);
+          render();
+        });
+
+        const actions = document.createElement("div");
+        actions.className = "row-actions";
+        const expBtn = document.createElement("button");
+        expBtn.className = "btn btn-sm";
+        expBtn.textContent = state.expanded.has(it.host) ? "Hide Details" : "Details";
+        expBtn.addEventListener("click", () => {
+          if (state.expanded.has(it.host)) state.expanded.delete(it.host);
+          else state.expanded.add(it.host);
+          render();
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.className = "btn btn-sm btn-danger";
+        delBtn.textContent = "Remove Site";
+        delBtn.disabled = state.busy;
+        delBtn.addEventListener("click", () => {
+          runClear([it.host], selectedCategories());
+        });
+        actions.append(expBtn, delBtn);
+
+        head.append(cb, av, main, actions);
+        card.appendChild(head);
+
+        if (state.expanded.has(it.host)) {
+          const exp = document.createElement("div");
+          exp.className = "sd-expand";
+          exp.append(
+            makeCatBox(it.host, "Cookies & Sessions", "Sign out & remove cookies", { clearCookies: true }),
+            makeCatBox(it.host, "Site Storage & Cache", "localStorage, IndexedDB, Cache", { clearStorage: true }),
+            makeCatBox(it.host, "History", it.historyCount + (it.historyCount === 1 ? " entry" : " entries"), { clearHistory: true }, it.historyCount === 0),
+            makeCatBox(it.host, "Site Permissions", it.permissionCount + (it.permissionCount === 1 ? " rule" : " rules"), { clearPermissions: true }, it.permissionCount === 0),
+            makeCatBox(it.host, "External App Rules", it.protocolCount + (it.protocolCount === 1 ? " rule" : " rules"), { clearProtocols: true }, it.protocolCount === 0),
+            makeCatBox(it.host, "Download Records", it.downloadCount + (it.downloadCount === 1 ? " record" : " records"), { clearDownloads: true }, it.downloadCount === 0),
+            makeCatBox(it.host, "Saved Logins", state.vaultUnlocked ? (it.passwordCount + " saved") : "Unlock vault first", { clearPasswords: true }, !state.vaultUnlocked || it.passwordCount === 0),
+            makeCatBox(it.host, "Bookmarks", it.bookmarkCount + (it.bookmarkCount === 1 ? " bookmark" : " bookmarks"), { clearBookmarks: true }, it.bookmarkCount === 0)
+          );
+          card.appendChild(exp);
+        }
+
+        listEl.appendChild(card);
+      }
+    }
+
+    async function loadSiteData() {
+      try {
+        const res = await apiFetch("/api/site-data");
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner(data.error || "Failed to load site data.", true);
+          return;
+        }
+        document.documentElement.classList.toggle("dark", !!data.darkMode);
+        state.vaultUnlocked = !!data.vaultUnlocked;
+        state.items = Array.isArray(data.items) ? data.items : [];
+        render();
+      } catch (err) {
+        showBanner("Unable to reach local browser service.", true);
+      }
+    }
+
+    async function runClear(hosts, categories) {
+      if (state.busy || !hosts.length) return;
+      state.busy = true;
+      render();
+      try {
+        const res = await apiFetch("/api/site-data/clear", {
+          method: "POST",
+          body: JSON.stringify(Object.assign({ hosts }, categories)),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner(data.error || "Could not clear site data.", true);
+        } else {
+          showBanner(data.message || "Cleared selected site data.");
+          for (const h of hosts) state.selected.delete(h);
+          await loadSiteData();
+        }
+      } catch (err) {
+        showBanner("Failed to clear site data.", true);
+      } finally {
+        state.busy = false;
+        render();
+      }
+    }
+
+    document.querySelectorAll("[data-nav]").forEach((btn) => {
+      btn.addEventListener("click", () => navPage(btn.getAttribute("data-nav")));
+    });
+    document.getElementById("banner-dismiss").addEventListener("click", hideBanner);
+    document.getElementById("refresh-btn").addEventListener("click", loadSiteData);
+    document.getElementById("open-clear-all-btn").addEventListener("click", () => {
+      apiFetch("/api/settings/open-clear-data", { method: "POST" });
+    });
+    document.getElementById("search-input").addEventListener("input", (e) => {
+      state.query = e.target.value;
+      render();
+    });
+    document.getElementById("sort-select").addEventListener("change", (e) => {
+      state.sort = e.target.value;
+      render();
+    });
+    document.getElementById("filter-pills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-filter]");
+      if (!btn) return;
+      state.filter = btn.getAttribute("data-filter");
+      document.querySelectorAll("#filter-pills .pill").forEach((p) => {
+        p.classList.toggle("active", p === btn);
+      });
+      render();
+    });
+    document.getElementById("select-all-btn").addEventListener("click", () => {
+      for (const it of getFilteredItems()) state.selected.add(it.host);
+      render();
+    });
+    document.getElementById("clear-sel-btn").addEventListener("click", () => {
+      state.selected.clear();
+      render();
+    });
+    document.getElementById("delete-selected-btn").addEventListener("click", () => {
+      runClear(Array.from(state.selected), selectedCategories());
+    });
+    document.getElementById("custom-domain-btn").addEventListener("click", () => {
+      const input = document.getElementById("custom-domain-input");
+      const raw = input.value.trim();
+      if (!raw) {
+        showBanner("Enter a domain name such as example.com.", true);
+        return;
+      }
+      runClear([raw], selectedCategories()).then(() => { input.value = ""; });
+    });
+    document.getElementById("custom-domain-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") document.getElementById("custom-domain-btn").click();
+    });
+
+    loadSiteData();
+  </script>
+</body>
+</html>

@@ -32,11 +32,16 @@ use modules::password_store::{
     generate_password, generate_totp_now, origin_matches_for_autofill, AutofillMatch,
     GeneratorOptions, PasswordStoreModule, PendingLoginCapture, UpsertPasswordInput,
 };
-use modules::settings_store::{effective_download_dir, pick_download_folder, SettingsStoreModule};
+use modules::popup_shadow::{PopupShadowWindow, ShadowPreset};
+use modules::settings_store::{
+    builtin_wallpaper_bytes, decode_and_resize_wallpaper_bytes, effective_download_dir,
+    is_builtin_wallpaper_preset, pick_download_folder, remove_old_wallpaper_files,
+    save_resized_wallpaper, SettingsStoreModule, WALLPAPER_MAX_FILE_BYTES,
+};
 use modules::tab_manager::{derive_tab_title, TabManagerModule};
 use modules::webui_server::{
-    is_cef_webui_url, resolve_cef_url_for_extension, resolve_cef_url_for_internal, WebUiAction,
-    WebUiServerModule,
+    is_cef_webui_url, resolve_cef_url_for_extension, resolve_cef_url_for_internal,
+    send_webui_reply, WebUiAction, WebUiServerModule,
 };
 use registry::{is_internal_url, normalize_site_host, BrowserModule, ModuleRegistry, APP_VERSION};
 
@@ -835,7 +840,7 @@ fn compute_viewport_layout_rects(ui: &AppWindow) -> ((i32, i32, i32, i32), (i32,
     compute_viewport_layout_rects_for_size(ui, size.width as i32, size.height as i32)
 }
 
-fn compute_popup_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
+fn compute_popup_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32, i32)> {
     if ui.get_active_panel().is_empty() {
         return None;
     }
@@ -849,7 +854,8 @@ fn compute_popup_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
     let py = (ui.get_popup_rect_y() * scale).round() as i32;
     let pw = (rw * scale).round() as i32;
     let ph = (rh * scale).round() as i32;
-    Some((px, py, pw, ph))
+    let pr = (ui.get_popup_rect_r().max(0.0) * scale).round() as i32;
+    Some((px, py, pw, ph, pr))
 }
 
 #[cfg(target_os = "windows")]
@@ -909,7 +915,7 @@ const VK_ESC_KEY: u16 = windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCA
 #[cfg(not(target_os = "windows"))]
 const VK_ESC_KEY: u16 = 0x1B;
 
-fn compute_status_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
+fn compute_status_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32, i32)> {
     if !ui.get_has_visible_status() {
         return None;
     }
@@ -923,10 +929,11 @@ fn compute_status_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
     let sy = (ui.get_status_rect_y() * scale).round() as i32;
     let sw = (rw * scale).round() as i32;
     let sh = (rh * scale).round() as i32;
-    Some((sx, sy, sw, sh))
+    let sr = (ui.get_status_rect_r().max(0.0) * scale).round() as i32;
+    Some((sx, sy, sw, sh, sr))
 }
 
-fn compute_tooltip_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
+fn compute_tooltip_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32, i32)> {
     if !ui.get_has_visible_tooltip() {
         return None;
     }
@@ -940,7 +947,52 @@ fn compute_tooltip_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32)> {
     let ty = (ui.get_tooltip_rect_y() * scale).round() as i32;
     let tw = (rw * scale).round() as i32;
     let th = (rh * scale).round() as i32;
-    Some((tx, ty, tw, th))
+    let tr = (ui.get_tooltip_rect_r().max(0.0) * scale).round() as i32;
+    Some((tx, ty, tw, th, tr))
+}
+
+fn sync_popup_shadows(
+    ui: &AppWindow,
+    popup_shadow: &mut PopupShadowWindow,
+    status_shadow: &mut PopupShadowWindow,
+    tooltip_shadow: &mut PopupShadowWindow,
+) {
+    let over_cef = ui.get_active_tab_uses_cef() || ui.get_split_tabs_enabled();
+    let Some(hwnd) = resolve_win32_hwnd(ui.window()) else {
+        popup_shadow.hide();
+        status_shadow.hide();
+        tooltip_shadow.hide();
+        return;
+    };
+    if !over_cef {
+        popup_shadow.hide();
+        status_shadow.hide();
+        tooltip_shadow.hide();
+        return;
+    }
+    let dark_mode = ui.global::<Theme>().get_dark_mode();
+    let scale = ui.window().scale_factor().max(1.0);
+    popup_shadow.sync(
+        hwnd,
+        ui.get_has_visible_popup(),
+        compute_popup_cutout(ui),
+        dark_mode,
+        scale,
+    );
+    status_shadow.sync(
+        hwnd,
+        ui.get_has_visible_status(),
+        compute_status_cutout(ui),
+        dark_mode,
+        scale,
+    );
+    tooltip_shadow.sync(
+        hwnd,
+        ui.get_has_visible_tooltip(),
+        compute_tooltip_cutout(ui),
+        dark_mode,
+        scale,
+    );
 }
 
 fn compute_ext_popup_rect(ui: &AppWindow) -> (bool, (i32, i32, i32, i32)) {
@@ -1616,92 +1668,6 @@ fn extract_display_domain(url: &str) -> String {
     }
 }
 
-const WALLPAPER_MAX_WIDTH: u32 = 1600;
-const WALLPAPER_MAX_HEIGHT: u32 = 900;
-const WALLPAPER_JPEG_QUALITY: u8 = 82;
-const WALLPAPER_MAX_FILE_BYTES: u64 = 40 * 1024 * 1024;
-const WALLPAPER_MAX_DIMENSION: u32 = 16384;
-const WALLPAPER_MAX_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
-
-fn builtin_wallpaper_bytes(preset: &str) -> Option<&'static [u8]> {
-    match preset {
-        "wall_alpine" => Some(include_bytes!("../assets/wallpapers/alpine.jpg")),
-        "wall_dunes" => Some(include_bytes!("../assets/wallpapers/dunes.jpg")),
-        "wall_coast" => Some(include_bytes!("../assets/wallpapers/coast.jpg")),
-        "wall_pine" => Some(include_bytes!("../assets/wallpapers/pine.jpg")),
-        "wall_fjord" => Some(include_bytes!("../assets/wallpapers/fjord.jpg")),
-        "wall_glass" => Some(include_bytes!("../assets/wallpapers/glass.jpg")),
-        _ => None,
-    }
-}
-
-fn is_builtin_wallpaper_preset(preset: &str) -> bool {
-    builtin_wallpaper_bytes(preset).is_some()
-}
-
-fn decode_and_resize_wallpaper_bytes(bytes: &[u8]) -> Option<image::DynamicImage> {
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(WALLPAPER_MAX_DIMENSION);
-    limits.max_image_height = Some(WALLPAPER_MAX_DIMENSION);
-    limits.max_alloc = Some(WALLPAPER_MAX_ALLOC_BYTES);
-
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    reader.limits(limits);
-    let img = reader.decode().ok()?;
-    if img.width() == 0 || img.height() == 0 {
-        return None;
-    }
-    if img.width() > WALLPAPER_MAX_WIDTH || img.height() > WALLPAPER_MAX_HEIGHT {
-        Some(img.resize(
-            WALLPAPER_MAX_WIDTH,
-            WALLPAPER_MAX_HEIGHT,
-            image::imageops::FilterType::Triangle,
-        ))
-    } else {
-        Some(img)
-    }
-}
-
-fn remove_old_wallpaper_files(app_data_dir: &std::path::Path) {
-    for ext in ["png", "jpg", "jpeg", "webp", "bmp", "gif"] {
-        let candidate = app_data_dir.join(format!("newtab-wallpaper.{}", ext));
-        if candidate.exists() {
-            let _ = std::fs::remove_file(candidate);
-        }
-    }
-}
-
-fn save_resized_wallpaper(
-    src_path: &std::path::Path,
-    app_data_dir: &std::path::Path,
-) -> Result<std::path::PathBuf, String> {
-    let meta = std::fs::metadata(src_path).map_err(|e| e.to_string())?;
-    if meta.len() > WALLPAPER_MAX_FILE_BYTES {
-        return Err("Image file exceeds 40 MB limit".to_string());
-    }
-    let bytes = std::fs::read(src_path).map_err(|e| e.to_string())?;
-    let resized = decode_and_resize_wallpaper_bytes(&bytes)
-        .ok_or_else(|| "Unable to decode selected image".to_string())?;
-    let rgb = resized.to_rgb8();
-    let mut encoded = Vec::new();
-    let mut encoder =
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, WALLPAPER_JPEG_QUALITY);
-    encoder
-        .encode(
-            rgb.as_raw(),
-            rgb.width(),
-            rgb.height(),
-            image::ExtendedColorType::Rgb8,
-        )
-        .map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
-    remove_old_wallpaper_files(app_data_dir);
-    let dest_path = app_data_dir.join("newtab-wallpaper.jpg");
-    std::fs::write(&dest_path, encoded).map_err(|e| e.to_string())?;
-    Ok(dest_path)
-}
 
 fn dynamic_image_to_slint(img: image::DynamicImage) -> Option<slint::Image> {
     let rgba = img.into_rgba8();
@@ -1965,11 +1931,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let webui_server_arc = Arc::new(WebUiServerModule::start(
         history_store_arc.clone(),
         password_store_arc.clone(),
+        bookmark_store_arc.clone(),
         tab_manager_arc.clone(),
         download_store_arc.clone(),
         settings_store_arc.clone(),
         extension_host_arc.clone(),
         ext_storage_dir,
+        app_data_dir.clone(),
     )?);
     engine.set_password_store(password_store_arc.clone());
     let engine_arc = Arc::new(engine);
@@ -6532,9 +6500,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         let last_size = Rc::new(RefCell::new((0u32, 0u32)));
-        let last_popup = Rc::new(RefCell::new((String::new(), 0i32, 0i32, 0i32, 0i32)));
-        let last_status_cutout = Rc::new(RefCell::new((0i32, 0i32, 0i32, 0i32)));
-        let last_tooltip_cutout = Rc::new(RefCell::new((0i32, 0i32, 0i32, 0i32)));
+        let last_popup = Rc::new(RefCell::new((String::new(), 0i32, 0i32, 0i32, 0i32, 0i32)));
+        let last_status_cutout = Rc::new(RefCell::new((0i32, 0i32, 0i32, 0i32, 0i32)));
+        let last_tooltip_cutout = Rc::new(RefCell::new((0i32, 0i32, 0i32, 0i32, 0i32)));
         let last_ext_popup = Rc::new(RefCell::new((false, 0i32, 0i32, 0i32, 0i32)));
         let last_child_focused = Cell::new(false);
         let last_lbtn_down = Cell::new(false);
@@ -6545,6 +6513,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let last_page_menu_url = Rc::new(RefCell::new(String::new()));
         let last_dl_epoch = Cell::new(c.ds.change_epoch());
         let zoom_poll_tick = Cell::new(0u8);
+        let popup_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Popup)));
+        let status_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Tooltip)));
+        let tooltip_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Tooltip)));
+        let last_any_shadow = Cell::new(false);
 
         sync_timer.start(
             slint::TimerMode::Repeated,
@@ -6589,7 +6561,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     if !should_dismiss && opened_grace_ok && (lbtn_pressed || mbtn_pressed) {
-                        if let (Some(hwnd), Some((px, py, pw, ph))) = (
+                        if let (Some(hwnd), Some((px, py, pw, ph, _))) = (
                             resolve_win32_hwnd(ui.window()),
                             compute_popup_cutout(&ui),
                         ) {
@@ -7151,6 +7123,136 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 ui_dirty = true;
                             }
                         }
+                        WebUiAction::ClearSiteData {
+                            hosts,
+                            clear_cookies,
+                            clear_storage,
+                            clear_history,
+                            clear_permissions,
+                            clear_protocols,
+                            clear_downloads,
+                            clear_passwords,
+                            clear_bookmarks,
+                            reply,
+                        } => {
+                            let msg = c.delete_site_data_for_hosts(
+                                &hosts,
+                                clear_cookies,
+                                clear_storage,
+                                clear_history,
+                                clear_permissions,
+                                clear_protocols,
+                                clear_downloads,
+                                clear_passwords,
+                                clear_bookmarks,
+                            );
+                            ui.set_site_data_status_banner(SharedString::from(msg.as_str()));
+                            send_webui_reply(&reply, msg);
+                            ui_dirty = true;
+                        }
+                        WebUiAction::SettingsUpdated {
+                            dark_mode_changed,
+                            privacy_changed,
+                            engine_changed,
+                            download_changed,
+                        } => {
+                            let s = c.ss.get();
+                            if dark_mode_changed {
+                                ui.global::<Theme>().set_dark_mode(s.dark_mode);
+                                c.eng.set_dark_mode(s.dark_mode);
+                            }
+                            if privacy_changed {
+                                c.eng.set_privacy_preferences(
+                                    &s.tracking_prevention,
+                                    s.do_not_track,
+                                    s.block_third_party_cookies,
+                                );
+                            }
+                            if engine_changed {
+                                c.tm.set_default_search_engine(&s.default_search_engine);
+                            }
+                            if download_changed {
+                                c.refresh_download_prefs();
+                            }
+                            ui_dirty = true;
+                        }
+                        WebUiAction::ResetSitePermissions => {
+                            c.ss.clear_site_permissions();
+                            c.eng.set_site_permissions(HashMap::new());
+                            ui.set_settings_status_banner(SharedString::from(
+                                "Reset all saved site permissions for camera, mic, location, notifications & clipboard.",
+                            ));
+                            ui_dirty = true;
+                        }
+                        WebUiAction::ResetExternalProtocols => {
+                            c.ss.clear_external_protocols();
+                            c.eng.set_external_protocol_allowlist(Vec::new());
+                            ui.set_settings_status_banner(SharedString::from(
+                                "Reset all remembered external application permissions.",
+                            ));
+                            ui_dirty = true;
+                        }
+                        WebUiAction::OpenClearBrowsingData => {
+                            if ui.get_active_panel() == "ext-popup" {
+                                c.eng.close_tab_browser("__ext_popup__");
+                            }
+                            ui.set_active_panel(SharedString::from("clear-history"));
+                            ui.invoke_panel_changed(SharedString::from("clear-history"));
+                            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                            ui_dirty = true;
+                        }
+                        WebUiAction::ClearBrowsingDataAll => {
+                            c.hs.clear_all();
+                            c.eng.clear_browsing_data(true, true);
+                            ui_dirty = true;
+                        }
+                        WebUiAction::PickDownloadDir { reply } => {
+                            let hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
+                            let picked = if let Some(folder) = pick_download_folder(hwnd) {
+                                let folder_str = folder.to_string_lossy().to_string();
+                                c.ss.update(|s| s.download_dir = folder_str.clone());
+                                c.refresh_download_prefs();
+                                ui_dirty = true;
+                                Some(folder_str)
+                            } else {
+                                None
+                            };
+                            send_webui_reply(&reply, picked);
+                        }
+                        WebUiAction::OpenDownloadsFolder => {
+                            let dir = effective_download_dir(&c.ss.get());
+                            open_folder_in_explorer(&dir);
+                        }
+                        WebUiAction::PickWallpaperImage { reply } => {
+                            let hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
+                            let res = if let Some(src_path) =
+                                modules::settings_store::pick_wallpaper_image_file(hwnd)
+                            {
+                                match save_resized_wallpaper(&src_path, &c.app_data_dir) {
+                                    Ok(dest_path) => {
+                                        *c.cached_bg_image.borrow_mut() = (String::new(), None);
+                                        let dest_str = dest_path.to_string_lossy().to_string();
+                                        c.ss.update(|s| {
+                                            s.newtab_bg_image_path = dest_str.clone();
+                                            s.newtab_bg_preset = "image".to_string();
+                                        });
+                                        ui_dirty = true;
+                                        Ok(dest_str)
+                                    }
+                                    Err(err) => {
+                                        trace_log(&format!("wallpaper_resize_failed err={}", err));
+                                        Err(err)
+                                    }
+                                }
+                            } else {
+                                Ok(String::new())
+                            };
+                            send_webui_reply(&reply, res);
+                        }
+                        WebUiAction::WallpaperChanged => {
+                            *c.cached_bg_image.borrow_mut() = (String::new(), None);
+                            ui_dirty = true;
+                        }
                     }
                 }
 
@@ -7397,7 +7499,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     };
                     let ef = ev.edit_state_flags;
-                    let has_ef = ef != 0;
+                    // In CEF, `CM_EDITFLAG_NONE (0)` genuinely means NO edit actions are available
+                    // (empty input, no selection, empty clipboard, no undo history). Respect every bit.
+                    let can_edit_richly = (ef & (1 << 8)) != 0;
+                    let clip_has_text = !read_clipboard_text().is_empty();
+                    let can_paste = (ef & (1 << 4)) != 0 && (can_edit_richly || clip_has_text);
 
                     ui.set_ctx_page_x(px);
                     ui.set_ctx_page_y(py);
@@ -7408,12 +7514,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_ctx_selection_text(SharedString::from(ev.selection_text));
                     ui.set_ctx_selection_preview(SharedString::from(selection_preview_owned));
                     ui.set_ctx_page_editable(ev.is_editable);
-                    ui.set_ctx_can_undo(!has_ef || (ef & (1 << 0)) != 0);
-                    ui.set_ctx_can_redo(!has_ef || (ef & (1 << 1)) != 0);
-                    ui.set_ctx_can_cut(!has_ef || (ef & (1 << 2)) != 0);
-                    ui.set_ctx_can_copy(!has_ef || (ef & (1 << 3)) != 0);
-                    ui.set_ctx_can_paste(!has_ef || (ef & (1 << 4)) != 0);
-                    ui.set_ctx_can_select_all(!has_ef || (ef & (1 << 6)) != 0);
+                    ui.set_ctx_can_undo((ef & (1 << 0)) != 0);
+                    ui.set_ctx_can_redo((ef & (1 << 1)) != 0);
+                    ui.set_ctx_can_cut((ef & (1 << 2)) != 0);
+                    ui.set_ctx_can_copy((ef & (1 << 3)) != 0);
+                    ui.set_ctx_can_paste(can_paste);
+                    ui.set_ctx_can_select_all((ef & (1 << 6)) != 0);
                     ui.set_ctx_page_is_image(ev.is_image);
                     ui.set_ctx_page_is_split(is_split_ctx);
                     ui.set_ctx_page_is_internal(ctx_internal);
@@ -7438,6 +7544,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.invoke_panel_changed(SharedString::from("page-menu"));
                 }
 
+                // Apply asynchronously extracted anchor text for "Copy link text"
+                let probed_link_texts = c.eng.drain_ctx_link_texts();
+                if !probed_link_texts.is_empty() && ui.get_active_panel() == "page-menu" {
+                    let cur_tid = c.ctx_page_target.borrow().0.clone();
+                    let cur_link = ui.get_ctx_link_url().to_string();
+                    for (tid, url, text) in probed_link_texts {
+                        if tid == cur_tid && url == cur_link && !text.trim().is_empty() {
+                            ui.set_ctx_link_text(SharedString::from(text));
+                        }
+                    }
+                }
+
                 if let Some(actual_max) = ui.window().with_winit_window(|w| w.is_maximized()) {
                     if ui.get_is_maximized() != actual_max {
                         ui.set_is_maximized(actual_max);
@@ -7457,10 +7575,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let panel_ss = ui.get_active_panel();
                 let panel_str = panel_ss.as_str();
-                let (px, py, pw, ph) = if panel_str.is_empty() {
-                    (0, 0, 0, 0)
+                let (px, py, pw, ph, pr) = if panel_str.is_empty() {
+                    (0, 0, 0, 0, 0)
                 } else {
-                    compute_popup_cutout(&ui).unwrap_or((0, 0, 0, 0))
+                    compute_popup_cutout(&ui).unwrap_or((0, 0, 0, 0, 0))
                 };
                 let popup_changed = {
                     let mut prev = last_popup.borrow_mut();
@@ -7469,6 +7587,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         || prev.2 != py
                         || prev.3 != pw
                         || prev.4 != ph
+                        || prev.5 != pr
                     {
                         if prev.0.as_str() != panel_str {
                             prev.0.clear();
@@ -7478,6 +7597,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         prev.2 = py;
                         prev.3 = pw;
                         prev.4 = ph;
+                        prev.5 = pr;
                         true
                     } else {
                         false
@@ -7562,9 +7682,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 let cur_status_tuple = if ui.get_link_hover_url().is_empty() {
-                    (0, 0, 0, 0)
+                    (0, 0, 0, 0, 0)
                 } else {
-                    compute_status_cutout(&ui).unwrap_or((0, 0, 0, 0))
+                    compute_status_cutout(&ui).unwrap_or((0, 0, 0, 0, 0))
                 };
                 let status_cutout_changed = {
                     let mut prev = last_status_cutout.borrow_mut();
@@ -7577,9 +7697,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
 
                 let cur_tooltip_tuple = if ui.get_html_tooltip_text().is_empty() {
-                    (0, 0, 0, 0)
+                    (0, 0, 0, 0, 0)
                 } else {
-                    compute_tooltip_cutout(&ui).unwrap_or((0, 0, 0, 0))
+                    compute_tooltip_cutout(&ui).unwrap_or((0, 0, 0, 0, 0))
                 };
                 let tooltip_cutout_changed = {
                     let mut prev = last_tooltip_cutout.borrow_mut();
@@ -7603,6 +7723,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     || c.eng.has_pending_browsers()
                 {
                     sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                }
+
+                let any_overlay_visible = (ui.get_active_tab_uses_cef()
+                    || ui.get_split_tabs_enabled())
+                    && (ui.get_has_visible_popup()
+                        || ui.get_has_visible_status()
+                        || ui.get_has_visible_tooltip());
+                if any_overlay_visible || last_any_shadow.get() {
+                    sync_popup_shadows(
+                        &ui,
+                        &mut popup_shadow.borrow_mut(),
+                        &mut status_shadow.borrow_mut(),
+                        &mut tooltip_shadow.borrow_mut(),
+                    );
+                    last_any_shadow.set(any_overlay_visible);
                 }
             },
         );

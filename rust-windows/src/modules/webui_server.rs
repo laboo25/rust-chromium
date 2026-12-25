@@ -1,14 +1,15 @@
 use serde::{Deserialize, Serialize};
 use std::any::Any;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::modules::bookmark_store::BookmarkStoreModule;
 use crate::modules::download_store::DownloadStoreModule;
 use crate::modules::extension_host::{
     build_extension_polyfill_js, replace_msg_tokens, BackgroundSpec, ExtensionHostModule,
@@ -19,16 +20,40 @@ use crate::modules::password_store::{
     generate_password, generate_totp_now, GeneratorOptions, PasswordStoreModule,
     UpsertPasswordInput, VaultSettings,
 };
-use crate::modules::settings_store::SettingsStoreModule;
-use crate::modules::tab_manager::{derive_tab_title, TabManagerModule};
+use crate::modules::settings_store::{
+    builtin_wallpaper_bytes, builtin_wallpaper_thumb_bytes, effective_download_dir,
+    is_builtin_wallpaper_preset, is_valid_bg_preset, remove_old_wallpaper_files,
+    save_resized_wallpaper_bytes, SettingsStoreModule,
+};
+use crate::modules::tab_manager::{
+    derive_tab_title, normalize_omnibox_input_with_engine, TabManagerModule,
+};
 use crate::registry::{
-    internal_url, APP_DISPLAY_NAME, APP_NAME, APP_VERSION, BrowserModule, INTERNAL_SCHEME,
-    ModuleDescriptor, ModulePhase, ModuleRegistry,
+    internal_url, is_internal_url, normalize_site_host, APP_DISPLAY_NAME, APP_NAME, APP_VERSION,
+    BrowserModule, INTERNAL_SCHEME, ModuleDescriptor, ModulePhase, ModuleRegistry,
 };
 
 const HISTORY_HTML_TEMPLATE: &str = include_str!("../../assets/webui/history.html");
 const PASSWORDS_HTML_TEMPLATE: &str = include_str!("../../assets/webui/passwords.html");
+const SITE_DATA_HTML_TEMPLATE: &str = include_str!("../../assets/webui/site-data.html");
+const SETTINGS_HTML_TEMPLATE: &str = include_str!("../../assets/webui/settings.html");
+const START_HTML_TEMPLATE: &str = include_str!("../../assets/webui/start.html");
 const GLOBAL_WEBUI_CSS: &str = include_str!("../../assets/webui/theme.css");
+
+pub type WebUiReply<T> = Arc<(Mutex<Option<T>>, Condvar)>;
+
+pub fn send_webui_reply<T>(slot: &WebUiReply<T>, value: T) {
+    if let Ok(mut guard) = slot.0.lock() {
+        *guard = Some(value);
+        slot.1.notify_one();
+    }
+}
+
+fn wait_webui_reply<T>(slot: &WebUiReply<T>, timeout: Duration) -> Option<T> {
+    let guard = slot.0.lock().ok()?;
+    let (mut guard, _) = slot.1.wait_timeout_while(guard, timeout, |v| v.is_none()).ok()?;
+    guard.take()
+}
 
 #[derive(Debug, Clone)]
 pub enum WebUiAction {
@@ -36,6 +61,36 @@ pub enum WebUiAction {
     UiDirty { persist_session: bool },
     ResizeExtPopup { ext_id: String, width: f32, height: f32 },
     CloseExtPopup,
+    ClearSiteData {
+        hosts: Vec<String>,
+        clear_cookies: bool,
+        clear_storage: bool,
+        clear_history: bool,
+        clear_permissions: bool,
+        clear_protocols: bool,
+        clear_downloads: bool,
+        clear_passwords: bool,
+        clear_bookmarks: bool,
+        reply: WebUiReply<String>,
+    },
+    SettingsUpdated {
+        dark_mode_changed: bool,
+        privacy_changed: bool,
+        engine_changed: bool,
+        download_changed: bool,
+    },
+    ResetSitePermissions,
+    ResetExternalProtocols,
+    OpenClearBrowsingData,
+    ClearBrowsingDataAll,
+    PickDownloadDir {
+        reply: WebUiReply<Option<String>>,
+    },
+    OpenDownloadsFolder,
+    PickWallpaperImage {
+        reply: WebUiReply<Result<String, String>>,
+    },
+    WallpaperChanged,
 }
 
 #[derive(Serialize)]
@@ -251,14 +306,28 @@ impl ExtMessageHub {
 static WEBUI_BASE_URL: OnceLock<String> = OnceLock::new();
 
 pub fn is_cef_webui_url(url: &str) -> bool {
-    url == internal_url("history") || url == internal_url("passwords")
+    url == internal_url("history")
+        || url == internal_url("passwords")
+        || url == internal_url("site-data")
+        || url == internal_url("settings")
+        || url == internal_url("start")
+        || url == internal_url("customize")
 }
 
 pub fn resolve_cef_url_for_internal(url: &str) -> Option<String> {
+    let base = WEBUI_BASE_URL.get()?;
     if url == internal_url("history") {
-        WEBUI_BASE_URL.get().map(|base| format!("{}/history", base))
+        Some(format!("{}/history", base))
     } else if url == internal_url("passwords") {
-        WEBUI_BASE_URL.get().map(|base| format!("{}/passwords", base))
+        Some(format!("{}/passwords", base))
+    } else if url == internal_url("site-data") {
+        Some(format!("{}/site-data", base))
+    } else if url == internal_url("settings") {
+        Some(format!("{}/settings", base))
+    } else if url == internal_url("start") {
+        Some(format!("{}/start", base))
+    } else if url == internal_url("customize") {
+        Some(format!("{}/start?customize=1", base))
     } else {
         None
     }
@@ -317,11 +386,13 @@ pub struct WebUiServerModule {
     actions: Arc<Mutex<Vec<WebUiAction>>>,
     hs: Arc<HistoryStoreModule>,
     ps: Arc<PasswordStoreModule>,
+    bs: Arc<BookmarkStoreModule>,
     tm: Arc<TabManagerModule>,
     ds: Arc<DownloadStoreModule>,
     ss: Arc<SettingsStoreModule>,
     eh: Arc<ExtensionHostModule>,
     ext_storage_dir: PathBuf,
+    app_data_dir: PathBuf,
 }
 
 impl WebUiServerModule {
@@ -329,11 +400,13 @@ impl WebUiServerModule {
     pub fn start(
         hs: Arc<HistoryStoreModule>,
         ps: Arc<PasswordStoreModule>,
+        bs: Arc<BookmarkStoreModule>,
         tm: Arc<TabManagerModule>,
         ds: Arc<DownloadStoreModule>,
         ss: Arc<SettingsStoreModule>,
         eh: Arc<ExtensionHostModule>,
         ext_storage_dir: PathBuf,
+        app_data_dir: PathBuf,
     ) -> Result<Self, String> {
         let listener =
             TcpListener::bind("127.0.0.1:0").map_err(|e| format!("WebUI bind failed: {}", e))?;
@@ -348,6 +421,8 @@ impl WebUiServerModule {
         let actions = Arc::new(Mutex::new(Vec::new()));
         let storage_lock = Arc::new(Mutex::new(()));
         let ext_bus = Arc::new(Mutex::new(ExtMessageHub::new()));
+        let csrf_token = Arc::new(uuid::Uuid::new_v4().as_simple().to_string());
+        let wallpaper_epoch = Arc::new(AtomicU64::new(1));
 
         const WEBUI_WORKER_THREADS: usize = 6;
         let queue: Arc<(Mutex<VecDeque<TcpStream>>, Condvar)> =
@@ -359,13 +434,17 @@ impl WebUiServerModule {
             let act_w = actions.clone();
             let hs_w = hs.clone();
             let ps_w = ps.clone();
+            let bs_w = bs.clone();
             let tm_w = tm.clone();
             let ds_w = ds.clone();
             let ss_w = ss.clone();
             let eh_w = eh.clone();
             let st_dir_w = ext_storage_dir.clone();
+            let app_dir_w = app_data_dir.clone();
             let st_lock_w = storage_lock.clone();
             let bus_w = ext_bus.clone();
+            let csrf_w = csrf_token.clone();
+            let wp_epoch_w = wallpaper_epoch.clone();
             std::thread::Builder::new()
                 .name(format!("kestrel-webui-{}", idx))
                 .spawn(move || loop {
@@ -387,8 +466,21 @@ impl WebUiServerModule {
                     };
                     if let Some(stream) = stream {
                         handle_connection(
-                            stream, &act_w, &hs_w, &ps_w, &tm_w, &ds_w, &ss_w, &eh_w, &st_dir_w,
-                            &st_lock_w, &bus_w,
+                            stream,
+                            &act_w,
+                            &hs_w,
+                            &ps_w,
+                            &bs_w,
+                            &tm_w,
+                            &ds_w,
+                            &ss_w,
+                            &eh_w,
+                            &st_dir_w,
+                            &app_dir_w,
+                            &st_lock_w,
+                            &bus_w,
+                            &csrf_w,
+                            &wp_epoch_w,
                         );
                     }
                 })
@@ -422,11 +514,13 @@ impl WebUiServerModule {
             actions,
             hs,
             ps,
+            bs,
             tm,
             ds,
             ss,
             eh,
             ext_storage_dir,
+            app_data_dir,
         })
     }
 
@@ -447,6 +541,7 @@ impl BrowserModule for WebUiServerModule {
             dependencies: &[
                 "browser.history_store",
                 "browser.password_store",
+                "browser.bookmark_store",
                 "browser.tab_manager",
                 "browser.download_store",
                 "browser.settings_store",
@@ -463,7 +558,16 @@ impl BrowserModule for WebUiServerModule {
     fn on_shutdown(&self) -> Result<(), String> {
         self.shutdown.store(true, Ordering::Relaxed);
         let _ = TcpStream::connect(&self.listener_addr);
-        let _ = (&self.hs, &self.tm, &self.ds, &self.ss, &self.eh, &self.ext_storage_dir);
+        let _ = (
+            &self.hs,
+            &self.bs,
+            &self.tm,
+            &self.ds,
+            &self.ss,
+            &self.eh,
+            &self.ext_storage_dir,
+            &self.app_data_dir,
+        );
         Ok(())
     }
 
@@ -478,13 +582,17 @@ fn handle_connection(
     actions: &Mutex<Vec<WebUiAction>>,
     hs: &HistoryStoreModule,
     ps: &PasswordStoreModule,
+    bs: &BookmarkStoreModule,
     tm: &TabManagerModule,
     ds: &DownloadStoreModule,
     ss: &SettingsStoreModule,
     eh: &ExtensionHostModule,
     ext_storage_dir: &Path,
+    app_data_dir: &Path,
     storage_lock: &Mutex<()>,
     ext_bus: &Mutex<ExtMessageHub>,
+    csrf_token: &str,
+    wallpaper_epoch: &AtomicU64,
 ) {
     let mut buf = [0u8; 8192];
     let n = match stream.read(&mut buf) {
@@ -697,6 +805,94 @@ fn handle_connection(
                 .replace("{{PM_CSRF_TOKEN}}", ps.csrf_token());
             write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
         }
+        ("GET", "/site-data") => {
+            let rendered = render_webui_template(SITE_DATA_HTML_TEMPLATE, csrf_token, ss.get().dark_mode);
+            write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
+        }
+        ("GET", "/settings") => {
+            let rendered = render_webui_template(SETTINGS_HTML_TEMPLATE, csrf_token, ss.get().dark_mode);
+            write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
+        }
+        ("GET", "/start") => {
+            let rendered = render_webui_template(START_HTML_TEMPLATE, csrf_token, ss.get().dark_mode);
+            write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
+        }
+        ("GET", "/wallpapers/custom") => {
+            let path = app_data_dir.join("newtab-wallpaper.jpg");
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&bytes);
+                    let _ = stream.flush();
+                }
+                Err(_) => {
+                    write_response(&mut stream, "404 Not Found", "text/plain", b"No custom wallpaper");
+                }
+            }
+        }
+        _ if method == "GET" && path.starts_with("/wallpapers/thumbs/") => {
+            let preset = path.trim_start_matches("/wallpapers/thumbs/");
+            if let Some(bytes) = builtin_wallpaper_thumb_bytes(preset) {
+                write_cached_image(&mut stream, "image/jpeg", bytes);
+            } else {
+                write_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");
+            }
+        }
+        _ if method == "GET" && path.starts_with("/wallpapers/") => {
+            let preset = path.trim_start_matches("/wallpapers/");
+            if let Some(bytes) = builtin_wallpaper_bytes(preset) {
+                write_cached_image(&mut stream, "image/jpeg", bytes);
+            } else {
+                write_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");
+            }
+        }
+        _ if path.starts_with("/api/site-data") => {
+            handle_site_data_api(
+                &mut stream,
+                method,
+                path,
+                &header_str,
+                body,
+                csrf_token,
+                hs,
+                ps,
+                bs,
+                tm,
+                ds,
+                ss,
+                actions,
+            );
+        }
+        _ if path.starts_with("/api/settings") => {
+            handle_settings_api(
+                &mut stream,
+                method,
+                path,
+                &header_str,
+                body,
+                csrf_token,
+                ss,
+                actions,
+            );
+        }
+        _ if path.starts_with("/api/newtab") => {
+            handle_newtab_api(
+                &mut stream,
+                method,
+                path,
+                &header_str,
+                body,
+                csrf_token,
+                ss,
+                app_data_dir,
+                wallpaper_epoch,
+                actions,
+            );
+        }
         _ if path.starts_with("/api/passwords") => {
             handle_passwords_api(&mut stream, method, path, query_str, &header_str, body, ps, ss, actions);
         }
@@ -800,10 +996,11 @@ fn handle_connection(
         }
         ("POST", "/api/open") => {
             if let Ok(req) = serde_json::from_slice::<OpenUrlReq>(body) {
-                if !req.url.trim().is_empty() {
+                let target = req.url.trim();
+                if !target.is_empty() && is_safe_open_url(target) {
                     if let Ok(mut q) = actions.lock() {
                         q.push(WebUiAction::OpenUrl {
-                            url: req.url,
+                            url: target.to_string(),
                             new_tab: req.new_tab,
                         });
                     }
@@ -1316,6 +1513,744 @@ fn header_value<'a>(header_str: &'a str, name: &str) -> Option<&'a str> {
         }
     }
     None
+}
+
+fn render_webui_template(template: &str, csrf_token: &str, dark_mode: bool) -> String {
+    let html_class = if dark_mode { "dark" } else { "" };
+    template
+        .replace("{{BRAND_NAME}}", APP_NAME)
+        .replace("{{BRAND_DISPLAY_NAME}}", APP_DISPLAY_NAME)
+        .replace("{{BRAND_SCHEME}}", INTERNAL_SCHEME)
+        .replace("{{APP_VERSION}}", APP_VERSION)
+        .replace("{{WEBUI_CSRF_TOKEN}}", csrf_token)
+        .replace("{{HTML_CLASS}}", html_class)
+}
+
+fn write_cached_image(stream: &mut TcpStream, content_type: &str, body: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: public, max-age=86400\r\nConnection: close\r\n\r\n",
+        content_type,
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn is_safe_open_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("javascript:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("blob:")
+    {
+        return false;
+    }
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("kestrel://")
+        || lower == "about:blank"
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() || ab.is_empty() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn verify_webui_request(stream: &mut TcpStream, header_str: &str, expected_token: &str) -> bool {
+    let expected_base = WEBUI_BASE_URL.get().map(|s| s.as_str()).unwrap_or("");
+    let expected_host = expected_base.strip_prefix("http://").unwrap_or("127.0.0.1");
+    let host_ok = header_value(header_str, "Host")
+        .map(|h| h.eq_ignore_ascii_case(expected_host))
+        .unwrap_or(false);
+    let origin_ok = match header_value(header_str, "Origin") {
+        Some(o) => o.eq_ignore_ascii_case(expected_base),
+        None => true,
+    };
+    let fetch_site_ok = match header_value(header_str, "Sec-Fetch-Site") {
+        Some(v) => !v.eq_ignore_ascii_case("cross-site"),
+        None => true,
+    };
+    if !host_ok || !origin_ok || !fetch_site_ok {
+        write_json_err(stream, "403 Forbidden", "Cross-origin access denied");
+        return false;
+    }
+    let token = header_value(header_str, "X-Kestrel-WebUI-Token").unwrap_or("");
+    if !constant_time_eq(token, expected_token) {
+        write_json_err(stream, "403 Forbidden", "Invalid session token");
+        return false;
+    }
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SiteDataClearReq {
+    hosts: Vec<String>,
+    #[serde(default)]
+    clear_cookies: bool,
+    #[serde(default)]
+    clear_storage: bool,
+    #[serde(default)]
+    clear_history: bool,
+    #[serde(default)]
+    clear_permissions: bool,
+    #[serde(default)]
+    clear_protocols: bool,
+    #[serde(default)]
+    clear_downloads: bool,
+    #[serde(default)]
+    clear_passwords: bool,
+    #[serde(default)]
+    clear_bookmarks: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_site_data_api(
+    stream: &mut TcpStream,
+    method: &str,
+    path: &str,
+    header_str: &str,
+    body: &[u8],
+    csrf_token: &str,
+    hs: &HistoryStoreModule,
+    ps: &PasswordStoreModule,
+    bs: &BookmarkStoreModule,
+    tm: &TabManagerModule,
+    ds: &DownloadStoreModule,
+    ss: &SettingsStoreModule,
+    actions: &Mutex<Vec<WebUiAction>>,
+) {
+    if !verify_webui_request(stream, header_str, csrf_token) {
+        return;
+    }
+    match (method, path) {
+        ("GET", "/api/site-data") => {
+            #[derive(Default)]
+            struct Agg {
+                history_count: usize,
+                visit_count: u32,
+                permission_count: usize,
+                protocol_count: usize,
+                download_count: usize,
+                password_count: usize,
+                bookmark_count: usize,
+                is_open: bool,
+                last_active_unix: u64,
+            }
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let mut map: HashMap<String, Agg> = HashMap::new();
+            for h in hs.list() {
+                if let Some(host) = normalize_site_host(&h.url) {
+                    let a = map.entry(host).or_default();
+                    a.history_count = a.history_count.saturating_add(1);
+                    a.visit_count = a.visit_count.saturating_add(h.visit_count);
+                    a.last_active_unix = a.last_active_unix.max(h.visited_at_unix);
+                }
+            }
+            let settings = ss.get();
+            for (origin, rules) in &settings.site_permissions {
+                if let Some(host) = normalize_site_host(origin) {
+                    let a = map.entry(host).or_default();
+                    a.permission_count = a.permission_count.saturating_add(rules.len().max(1));
+                }
+            }
+            for entry in &settings.external_protocol_allowlist {
+                let origin = entry.split('|').next().unwrap_or(entry);
+                if let Some(host) = normalize_site_host(origin) {
+                    let a = map.entry(host).or_default();
+                    a.protocol_count = a.protocol_count.saturating_add(1);
+                }
+            }
+            for d in ds.list() {
+                if d.is_incognito {
+                    continue;
+                }
+                let mut matched = HashSet::new();
+                if let Some(h) = normalize_site_host(&d.url) {
+                    matched.insert(h);
+                }
+                if let Some(h) = normalize_site_host(&d.original_url) {
+                    matched.insert(h);
+                }
+                let ts = d.completed_at_unix.unwrap_or(d.started_at_unix);
+                for host in matched {
+                    let a = map.entry(host).or_default();
+                    a.download_count = a.download_count.saturating_add(1);
+                    a.last_active_unix = a.last_active_unix.max(ts);
+                }
+            }
+            // Metadata counts only — never expose credentials or vault secrets.
+            let (pw_counts, vault_unlocked) = ps.list_host_counts();
+            for (host, count) in pw_counts {
+                let a = map.entry(host).or_default();
+                a.password_count = a.password_count.saturating_add(count);
+            }
+            for b in bs.list() {
+                if let Some(host) = normalize_site_host(&b.url) {
+                    let a = map.entry(host).or_default();
+                    a.bookmark_count = a.bookmark_count.saturating_add(1);
+                    a.last_active_unix = a.last_active_unix.max(b.created_at_unix);
+                }
+            }
+            for t in tm.list_tabs() {
+                if t.is_incognito || is_internal_url(&t.url) || t.url.starts_with("about:") {
+                    continue;
+                }
+                if let Some(host) = normalize_site_host(&t.url) {
+                    let a = map.entry(host).or_default();
+                    a.is_open = true;
+                }
+            }
+            let items: Vec<serde_json::Value> = map
+                .into_iter()
+                .map(|(host, a)| {
+                    let monogram = host
+                        .strip_prefix("www.")
+                        .unwrap_or(&host)
+                        .chars()
+                        .find(|c| c.is_ascii_alphanumeric())
+                        .map(|c| c.to_ascii_uppercase().to_string())
+                        .unwrap_or_else(|| "S".to_string());
+                    let last_active_label = if a.last_active_unix > 0 {
+                        format_rel(a.last_active_unix, now)
+                    } else {
+                        String::new()
+                    };
+                    serde_json::json!({
+                        "host": host,
+                        "monogram": monogram,
+                        "historyCount": a.history_count,
+                        "visitCount": a.visit_count,
+                        "permissionCount": a.permission_count,
+                        "protocolCount": a.protocol_count,
+                        "downloadCount": a.download_count,
+                        "passwordCount": a.password_count,
+                        "bookmarkCount": a.bookmark_count,
+                        "isOpen": a.is_open,
+                        "lastActiveUnix": a.last_active_unix,
+                        "lastActiveLabel": last_active_label,
+                    })
+                })
+                .collect();
+            let json = serde_json::to_vec(&serde_json::json!({
+                "darkMode": settings.dark_mode,
+                "vaultUnlocked": vault_unlocked,
+                "totalSites": items.len(),
+                "items": items,
+            }))
+            .unwrap_or_else(|_| b"{}".to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/site-data/clear") => {
+            let Ok(req) = serde_json::from_slice::<SiteDataClearReq>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid clear payload");
+                return;
+            };
+            let mut valid_hosts = Vec::new();
+            let mut seen = HashSet::new();
+            for raw in &req.hosts {
+                if let Some(h) = normalize_site_host(raw) {
+                    if seen.insert(h.clone()) {
+                        valid_hosts.push(h);
+                    }
+                }
+            }
+            if valid_hosts.is_empty() {
+                write_json_err(
+                    stream,
+                    "400 Bad Request",
+                    "Enter a valid domain name (no wildcards or internal URLs).",
+                );
+                return;
+            }
+            if !(req.clear_cookies
+                || req.clear_storage
+                || req.clear_history
+                || req.clear_permissions
+                || req.clear_protocols
+                || req.clear_downloads
+                || req.clear_passwords
+                || req.clear_bookmarks)
+            {
+                write_json_err(stream, "400 Bad Request", "Select at least one data category to remove.");
+                return;
+            }
+            let reply: WebUiReply<String> = Arc::new((Mutex::new(None), Condvar::new()));
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::ClearSiteData {
+                    hosts: valid_hosts,
+                    clear_cookies: req.clear_cookies,
+                    clear_storage: req.clear_storage,
+                    clear_history: req.clear_history,
+                    clear_permissions: req.clear_permissions,
+                    clear_protocols: req.clear_protocols,
+                    clear_downloads: req.clear_downloads,
+                    clear_passwords: req.clear_passwords,
+                    clear_bookmarks: req.clear_bookmarks,
+                    reply: reply.clone(),
+                });
+            }
+            let message = wait_webui_reply(&reply, Duration::from_secs(3))
+                .unwrap_or_else(|| "Site data clear request queued.".to_string());
+            let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "message": message }))
+                .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        _ => write_json_err(stream, "404 Not Found", "Unknown site-data endpoint"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_settings_api(
+    stream: &mut TcpStream,
+    method: &str,
+    path: &str,
+    header_str: &str,
+    body: &[u8],
+    csrf_token: &str,
+    ss: &SettingsStoreModule,
+    actions: &Mutex<Vec<WebUiAction>>,
+) {
+    if !verify_webui_request(stream, header_str, csrf_token) {
+        return;
+    }
+    let build_payload = |s: &crate::modules::settings_store::BrowserSettings| {
+        serde_json::json!({
+            "appVersion": APP_VERSION,
+            "darkMode": s.dark_mode,
+            "developerMode": s.developer_mode,
+            "defaultSearchEngine": s.default_search_engine,
+            "showHomeButton": s.show_home_button,
+            "trackingPrevention": s.tracking_prevention,
+            "doNotTrack": s.do_not_track,
+            "blockThirdPartyCookies": s.block_third_party_cookies,
+            "hardwareAcceleration": s.hardware_acceleration,
+            "startupUrl": s.startup_url,
+            "restoreTabsOnStartup": s.restore_tabs_on_startup,
+            "downloadDir": effective_download_dir(s).to_string_lossy().to_string(),
+            "customDownloadDir": s.download_dir,
+            "askWhereToSave": s.ask_where_to_save,
+            "sitePermissionsCount": s.site_permissions.len(),
+            "externalProtocolsCount": s.external_protocol_allowlist.len(),
+        })
+    };
+
+    match (method, path) {
+        ("GET", "/api/settings") => {
+            let s = ss.get();
+            let json = serde_json::to_vec(&build_payload(&s)).unwrap_or_else(|_| b"{}".to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/settings/update") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid settings payload");
+                return;
+            };
+            let mut dark_mode_changed = false;
+            let mut privacy_changed = false;
+            let mut engine_changed = false;
+            let mut download_changed = false;
+            let updated = ss.update(|s| {
+                if let Some(b) = v.get("darkMode").and_then(|x| x.as_bool()) {
+                    if s.dark_mode != b {
+                        s.dark_mode = b;
+                        dark_mode_changed = true;
+                    }
+                }
+                if let Some(b) = v.get("developerMode").and_then(|x| x.as_bool()) {
+                    s.developer_mode = b;
+                }
+                if let Some(b) = v.get("showHomeButton").and_then(|x| x.as_bool()) {
+                    s.show_home_button = b;
+                }
+                if let Some(eng) = v.get("defaultSearchEngine").and_then(|x| x.as_str()) {
+                    if matches!(eng, "duckduckgo" | "google" | "bing" | "brave" | "ecosia" | "startpage" | "kagi") {
+                        if s.default_search_engine != eng {
+                            s.default_search_engine = eng.to_string();
+                            engine_changed = true;
+                        }
+                    }
+                }
+                if let Some(tp) = v.get("trackingPrevention").and_then(|x| x.as_str()) {
+                    if matches!(tp, "basic" | "balanced" | "strict") && s.tracking_prevention != tp {
+                        s.tracking_prevention = tp.to_string();
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(b) = v.get("doNotTrack").and_then(|x| x.as_bool()) {
+                    if s.do_not_track != b {
+                        s.do_not_track = b;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(b) = v.get("blockThirdPartyCookies").and_then(|x| x.as_bool()) {
+                    if s.block_third_party_cookies != b {
+                        s.block_third_party_cookies = b;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(b) = v.get("restoreTabsOnStartup").and_then(|x| x.as_bool()) {
+                    s.restore_tabs_on_startup = b;
+                }
+                if let Some(raw_url) = v.get("startupUrl").and_then(|x| x.as_str()) {
+                    let trimmed = raw_url.trim();
+                    let next = if trimmed.is_empty() {
+                        internal_url("start")
+                    } else if is_safe_open_url(trimmed) {
+                        trimmed.to_string()
+                    } else {
+                        s.startup_url.clone()
+                    };
+                    s.startup_url = next;
+                }
+                if let Some(b) = v.get("askWhereToSave").and_then(|x| x.as_bool()) {
+                    if s.ask_where_to_save != b {
+                        s.ask_where_to_save = b;
+                        download_changed = true;
+                    }
+                }
+            });
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::SettingsUpdated {
+                    dark_mode_changed,
+                    privacy_changed,
+                    engine_changed,
+                    download_changed,
+                });
+            }
+            let json = serde_json::to_vec(&serde_json::json!({
+                "ok": true,
+                "settings": build_payload(&updated),
+            }))
+            .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/settings/reset-permissions") => {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::ResetSitePermissions);
+            }
+            write_private_response(
+                stream,
+                "200 OK",
+                "application/json",
+                br#"{"ok":true,"message":"Reset all saved site permissions."}"#,
+            );
+        }
+        ("POST", "/api/settings/reset-protocols") => {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::ResetExternalProtocols);
+            }
+            write_private_response(
+                stream,
+                "200 OK",
+                "application/json",
+                br#"{"ok":true,"message":"Reset all remembered external app permissions."}"#,
+            );
+        }
+        ("POST", "/api/settings/pick-download-dir") => {
+            let reply: WebUiReply<Option<String>> = Arc::new((Mutex::new(None), Condvar::new()));
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::PickDownloadDir {
+                    reply: reply.clone(),
+                });
+            }
+            let picked = wait_webui_reply(&reply, Duration::from_secs(60)).flatten();
+            let s = ss.get();
+            let json = serde_json::to_vec(&serde_json::json!({
+                "ok": true,
+                "picked": picked,
+                "downloadDir": effective_download_dir(&s).to_string_lossy().to_string(),
+            }))
+            .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/settings/reset-download-dir") => {
+            let updated = ss.update(|s| s.download_dir.clear());
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::SettingsUpdated {
+                    dark_mode_changed: false,
+                    privacy_changed: false,
+                    engine_changed: false,
+                    download_changed: true,
+                });
+            }
+            let json = serde_json::to_vec(&serde_json::json!({
+                "ok": true,
+                "downloadDir": effective_download_dir(&updated).to_string_lossy().to_string(),
+            }))
+            .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/settings/open-downloads-folder") => {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::OpenDownloadsFolder);
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/settings/open-clear-data") => {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::OpenClearBrowsingData);
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/settings/clear-all-data") => {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::ClearBrowsingDataAll);
+            }
+            write_private_response(
+                stream,
+                "200 OK",
+                "application/json",
+                br#"{"ok":true,"message":"Cleared browsing history, cookies, and cached site storage."}"#,
+            );
+        }
+        _ => write_json_err(stream, "404 Not Found", "Unknown settings endpoint"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_newtab_api(
+    stream: &mut TcpStream,
+    method: &str,
+    path: &str,
+    header_str: &str,
+    body: &[u8],
+    csrf_token: &str,
+    ss: &SettingsStoreModule,
+    app_data_dir: &Path,
+    wallpaper_epoch: &AtomicU64,
+    actions: &Mutex<Vec<WebUiAction>>,
+) {
+    if !verify_webui_request(stream, header_str, csrf_token) {
+        return;
+    }
+    let build_state = |s: &crate::modules::settings_store::BrowserSettings| {
+        let custom_exists = app_data_dir.join("newtab-wallpaper.jpg").exists();
+        let has_custom = custom_exists || (!s.newtab_bg_image_path.trim().is_empty() && Path::new(&s.newtab_bg_image_path).exists());
+        let effective_preset = if (s.newtab_bg_preset == "image" && !has_custom)
+            || (!is_valid_bg_preset(&s.newtab_bg_preset))
+        {
+            "default".to_string()
+        } else {
+            s.newtab_bg_preset.clone()
+        };
+        let wp_v = wallpaper_epoch.load(Ordering::Relaxed);
+        let bg_image_url = if is_builtin_wallpaper_preset(&effective_preset) {
+            format!("/wallpapers/{}", effective_preset)
+        } else if effective_preset == "image" && has_custom {
+            format!("/wallpapers/custom?v={}", wp_v)
+        } else {
+            String::new()
+        };
+        let shortcuts: Vec<serde_json::Value> = s
+            .newtab_shortcuts
+            .iter()
+            .map(|sc| {
+                let monogram = sc
+                    .title
+                    .chars()
+                    .find(|c| c.is_alphanumeric())
+                    .map(|c| c.to_ascii_uppercase().to_string())
+                    .unwrap_or_else(|| "S".to_string());
+                serde_json::json!({
+                    "id": sc.id,
+                    "title": sc.title,
+                    "url": sc.url,
+                    "monogram": monogram,
+                    "color": format!("rgb({},{},{})", sc.accent_rgb.0, sc.accent_rgb.1, sc.accent_rgb.2),
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "darkMode": s.dark_mode,
+            "defaultSearchEngine": s.default_search_engine,
+            "bgPreset": effective_preset,
+            "hasCustomImage": has_custom,
+            "bgImageUrl": bg_image_url,
+            "wallpaperEpoch": wp_v,
+            "shortcuts": shortcuts,
+        })
+    };
+
+    match (method, path) {
+        ("GET", "/api/newtab") => {
+            let s = ss.get();
+            let json = serde_json::to_vec(&build_state(&s)).unwrap_or_else(|_| b"{}".to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/newtab/search") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid search payload");
+                return;
+            };
+            let query = v.get("query").and_then(|x| x.as_str()).unwrap_or("").trim();
+            if query.is_empty() {
+                write_private_response(stream, "200 OK", "application/json", br#"{"ok":false}"#);
+                return;
+            }
+            let engine = ss.get().default_search_engine;
+            let target = normalize_omnibox_input_with_engine(query, &engine);
+            if is_safe_open_url(&target) {
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::OpenUrl {
+                        url: target,
+                        new_tab: false,
+                    });
+                }
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/newtab/background") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid background payload");
+                return;
+            };
+            let clear_custom = v.get("clearCustom").and_then(|x| x.as_bool()).unwrap_or(false);
+            let preset = v.get("preset").and_then(|x| x.as_str()).unwrap_or("default");
+            if clear_custom {
+                remove_old_wallpaper_files(app_data_dir);
+                wallpaper_epoch.fetch_add(1, Ordering::Relaxed);
+                let updated = ss.update(|s| {
+                    s.newtab_bg_preset = "default".to_string();
+                    s.newtab_bg_image_path.clear();
+                });
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::WallpaperChanged);
+                }
+                let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "state": build_state(&updated) }))
+                    .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+                write_private_response(stream, "200 OK", "application/json", &json);
+                return;
+            }
+            if !is_valid_bg_preset(preset) {
+                write_json_err(stream, "400 Bad Request", "Unsupported background preset");
+                return;
+            }
+            let updated = ss.update(|s| {
+                s.newtab_bg_preset = preset.to_string();
+            });
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::WallpaperChanged);
+            }
+            let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "state": build_state(&updated) }))
+                .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/newtab/upload") => {
+            if body.is_empty() {
+                write_json_err(stream, "400 Bad Request", "Empty image upload");
+                return;
+            }
+            match save_resized_wallpaper_bytes(body, app_data_dir) {
+                Ok(dest_path) => {
+                    wallpaper_epoch.fetch_add(1, Ordering::Relaxed);
+                    let dest_str = dest_path.to_string_lossy().to_string();
+                    let updated = ss.update(|s| {
+                        s.newtab_bg_image_path = dest_str;
+                        s.newtab_bg_preset = "image".to_string();
+                    });
+                    if let Ok(mut q) = actions.lock() {
+                        q.push(WebUiAction::WallpaperChanged);
+                    }
+                    let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "state": build_state(&updated) }))
+                        .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/newtab/pick-wallpaper") => {
+            let reply: WebUiReply<Result<String, String>> =
+                Arc::new((Mutex::new(None), Condvar::new()));
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::PickWallpaperImage {
+                    reply: reply.clone(),
+                });
+            }
+            let res = wait_webui_reply(&reply, Duration::from_secs(60));
+            if let Some(Ok(_)) = res {
+                wallpaper_epoch.fetch_add(1, Ordering::Relaxed);
+            }
+            let s = ss.get();
+            let err_msg = match res {
+                Some(Err(e)) => Some(e),
+                _ => None,
+            };
+            let json = serde_json::to_vec(&serde_json::json!({
+                "ok": err_msg.is_none(),
+                "error": err_msg,
+                "state": build_state(&s),
+            }))
+            .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/newtab/shortcuts/add") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid shortcut payload");
+                return;
+            };
+            let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("");
+            let url = v.get("url").and_then(|x| x.as_str()).unwrap_or("");
+            let lower = url.trim().to_ascii_lowercase();
+            if lower.is_empty()
+                || lower.starts_with("javascript:")
+                || lower.starts_with("vbscript:")
+                || lower.starts_with("data:")
+            {
+                write_json_err(stream, "400 Bad Request", "Enter a valid website URL.");
+                return;
+            }
+            let updated = ss.add_shortcut(title, url);
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::UiDirty {
+                    persist_session: false,
+                });
+            }
+            let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "state": build_state(&updated) }))
+                .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/newtab/shortcuts/remove") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid shortcut payload");
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let updated = ss.remove_shortcut(id);
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::UiDirty {
+                    persist_session: false,
+                });
+            }
+            let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "state": build_state(&updated) }))
+                .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/newtab/shortcuts/reset") => {
+            let updated = ss.reset_shortcuts();
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::UiDirty {
+                    persist_session: false,
+                });
+            }
+            let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "state": build_state(&updated) }))
+                .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        _ => write_json_err(stream, "404 Not Found", "Unknown newtab endpoint"),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

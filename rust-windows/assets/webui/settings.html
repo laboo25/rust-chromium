@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en" class="{{HTML_CLASS}}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Settings — {{BRAND_DISPLAY_NAME}}</title>
+  <link rel="stylesheet" href="/styles/theme.css" />
+  <style>
+    .st-path {
+      font-family: var(--font-mono);
+      font-size: var(--fs-xs);
+      color: var(--muted);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 6px 10px;
+      word-break: break-all;
+      margin-top: 6px;
+    }
+    .st-inline-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .st-inline-form .input { min-width: 240px; flex: 1; }
+    .st-version { font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: 700; color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail">
+      <div class="rail-brand">{{BRAND_NAME}} Pages</div>
+      <button class="rail-btn active">Settings</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://customize">Customize Home</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://site-data">Site Data &amp; Cookies</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://passwords">Passwords</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://history">History</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://bookmarks">Bookmarks</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://downloads">Downloads</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://extensions">Extensions</button>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="title-group">
+          <h1>Settings</h1>
+          <p>Customize appearance, privacy, search, downloads, and startup behavior.</p>
+        </div>
+        <div class="top-actions">
+          <button class="btn" data-nav="{{BRAND_SCHEME}}://start">Open New Tab</button>
+        </div>
+      </header>
+
+      <div class="content">
+        <div id="banner" class="banner is-hidden">
+          <span id="banner-text"></span>
+          <button id="banner-dismiss" class="btn btn-sm">Dismiss</button>
+        </div>
+
+        <!-- Appearance -->
+        <section class="setting-card">
+          <div class="setting-head">
+            <h2>Appearance</h2>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Dark Mode</div>
+              <div class="setting-row-desc">Switch the browser toolbar, menus, and internal pages to a low-glare dark palette.</div>
+            </div>
+            <label class="switch">
+              <input id="chk-dark-mode" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Show Home Button</div>
+              <div class="setting-row-desc">Display a quick Home button beside the navigation controls.</div>
+            </div>
+            <label class="switch">
+              <input id="chk-home-btn" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">New Tab Appearance</div>
+              <div class="setting-row-desc">Choose wallpapers, gradients, or shortcuts on the New Tab page.</div>
+            </div>
+            <button class="btn btn-sm" data-nav="{{BRAND_SCHEME}}://customize">Customize Home</button>
+          </div>
+        </section>
+
+        <!-- Search & Startup -->
+        <section class="setting-card">
+          <div class="setting-head">
+            <h2>Search &amp; Startup</h2>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Default Search Engine</div>
+              <div class="setting-row-desc">Used when typing search queries in the address bar or New Tab page.</div>
+            </div>
+            <select id="sel-engine" class="select">
+              <option value="duckduckgo">DuckDuckGo</option>
+              <option value="google">Google</option>
+              <option value="bing">Bing</option>
+              <option value="brave">Brave Search</option>
+              <option value="ecosia">Ecosia</option>
+              <option value="startpage">Startpage</option>
+              <option value="kagi">Kagi</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Restore Tabs on Startup</div>
+              <div class="setting-row-desc">Automatically reopen your previous tabs and Tab Islands when launching {{BRAND_NAME}}.</div>
+            </div>
+            <label class="switch">
+              <input id="chk-restore-tabs" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:8px;">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Home &amp; Startup URL</div>
+              <div class="setting-row-desc">Page opened by the Home button and when session restore is turned off.</div>
+            </div>
+            <div class="st-inline-form">
+              <input id="inp-startup-url" class="input input-mono" type="text" placeholder="{{BRAND_SCHEME}}://start" />
+              <button id="save-startup-btn" class="btn btn-primary">Save</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Privacy & Security -->
+        <section class="setting-card">
+          <div class="setting-head">
+            <h2>Privacy &amp; Security</h2>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Tracking Prevention</div>
+              <div class="setting-row-desc">Controls live blocking of known cross-site trackers and telemetry requests.</div>
+            </div>
+            <select id="sel-tracking" class="select">
+              <option value="basic">Basic</option>
+              <option value="balanced">Balanced (Recommended)</option>
+              <option value="strict">Strict</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Send "Do Not Track" Header</div>
+              <div class="setting-row-desc">Includes a DNT preference signal with outgoing HTTP requests.</div>
+            </div>
+            <label class="switch">
+              <input id="chk-dnt" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Block Third-Party Cookies</div>
+              <div class="setting-row-desc">Restricts cross-site tracking cookies inside embedded frames and scripts.</div>
+            </div>
+            <label class="switch">
+              <input id="chk-block-3p" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Site Data &amp; Cookies</div>
+              <div class="setting-row-desc">Inspect and remove cookies, storage, permissions, or history per domain or in bulk.</div>
+            </div>
+            <div class="setting-row-actions">
+              <button class="btn btn-sm" data-nav="{{BRAND_SCHEME}}://site-data">Manage Site Data</button>
+              <button id="btn-clear-dialog" class="btn btn-sm btn-danger">Clear Browsing Data...</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Saved Site Permissions</div>
+              <div class="setting-row-desc" id="desc-perms">Camera, microphone, location, notifications, and clipboard rules.</div>
+            </div>
+            <button id="btn-reset-perms" class="btn btn-sm">Reset All Permissions</button>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">External App Launch Rules</div>
+              <div class="setting-row-desc" id="desc-protos">Remembered permissions for opening external desktop apps from links.</div>
+            </div>
+            <button id="btn-reset-protos" class="btn btn-sm">Reset App Rules</button>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Password Vault</div>
+              <div class="setting-row-desc">Manage encrypted logins, 2FA codes, and auto-fill settings.</div>
+            </div>
+            <button class="btn btn-sm" data-nav="{{BRAND_SCHEME}}://passwords">Open Passwords</button>
+          </div>
+        </section>
+
+        <!-- Downloads -->
+        <section class="setting-card">
+          <div class="setting-head">
+            <h2>Downloads</h2>
+          </div>
+          <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:8px;">
+            <div class="row-between" style="flex-wrap:wrap;">
+              <div class="setting-row-meta">
+                <div class="setting-row-title">Default Download Folder</div>
+                <div id="download-path" class="st-path">Loading...</div>
+              </div>
+              <div class="setting-row-actions">
+                <button id="btn-pick-dl" class="btn btn-sm">Change Folder</button>
+                <button id="btn-open-dl" class="btn btn-sm">Open Folder</button>
+                <button id="btn-reset-dl" class="btn btn-sm">Reset Default</button>
+              </div>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Ask Where to Save Each File</div>
+              <div class="setting-row-desc">Shows a file picker dialog before starting every download.</div>
+            </div>
+            <label class="switch">
+              <input id="chk-ask-save" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        </section>
+
+        <!-- Advanced & About -->
+        <section class="setting-card">
+          <div class="setting-head">
+            <h2>Advanced &amp; About</h2>
+            <span id="app-version" class="st-version">v{{APP_VERSION}}</span>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Developer Mode (Extensions)</div>
+              <div class="setting-row-desc">Enables loading unpacked extensions and extra diagnostic controls on the Extensions page.</div>
+            </div>
+            <label class="switch">
+              <input id="chk-dev-mode" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Hybrid Architecture</div>
+              <div class="setting-row-desc">Lightweight native Slint window chrome paired with fast HTML/CSS/JS internal pages inside Chromium (CEF).</div>
+            </div>
+            <span class="tag badge-accent">Free &amp; Open Source</span>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const CSRF_TOKEN = "{{WEBUI_CSRF_TOKEN}}";
+
+    function apiFetch(url, opts = {}) {
+      const headers = Object.assign({ "X-Kestrel-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
+      if (opts.body && !headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+      }
+      return fetch(url, Object.assign({}, opts, { headers }));
+    }
+
+    function navPage(url) {
+      fetch("/api/open", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, newTab: false }),
+      });
+    }
+
+    function showBanner(msg, isError = false) {
+      const el = document.getElementById("banner");
+      document.getElementById("banner-text").textContent = msg;
+      el.classList.toggle("banner-error", isError);
+      el.classList.remove("is-hidden");
+    }
+
+    function applySettings(s) {
+      document.documentElement.classList.toggle("dark", !!s.darkMode);
+      document.getElementById("chk-dark-mode").checked = !!s.darkMode;
+      document.getElementById("chk-home-btn").checked = !!s.showHomeButton;
+      document.getElementById("sel-engine").value = s.defaultSearchEngine || "duckduckgo";
+      document.getElementById("chk-restore-tabs").checked = !!s.restoreTabsOnStartup;
+      document.getElementById("inp-startup-url").value = s.startupUrl || "";
+      document.getElementById("sel-tracking").value = s.trackingPrevention || "balanced";
+      document.getElementById("chk-dnt").checked = !!s.doNotTrack;
+      document.getElementById("chk-block-3p").checked = !!s.blockThirdPartyCookies;
+      document.getElementById("chk-ask-save").checked = !!s.askWhereToSave;
+      document.getElementById("chk-dev-mode").checked = !!s.developerMode;
+      document.getElementById("download-path").textContent = s.downloadDir || "Default Downloads folder";
+      document.getElementById("app-version").textContent = "v" + (s.appVersion || "{{APP_VERSION}}");
+      document.getElementById("desc-perms").textContent =
+        "Camera, microphone, location, notifications, and clipboard rules (" + (s.sitePermissionsCount || 0) + " saved sites).";
+      document.getElementById("desc-protos").textContent =
+        "Remembered permissions for opening external desktop apps (" + (s.externalProtocolsCount || 0) + " saved rules).";
+    }
+
+    async function loadSettings() {
+      try {
+        const res = await apiFetch("/api/settings");
+        const data = await res.json();
+        if (res.ok) applySettings(data);
+        else showBanner(data.error || "Failed to load settings.", true);
+      } catch (err) {
+        showBanner("Unable to reach local browser service.", true);
+      }
+    }
+
+    async function updateSetting(patch, notice) {
+      try {
+        const res = await apiFetch("/api/settings/update", {
+          method: "POST",
+          body: JSON.stringify(patch),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner(data.error || "Could not save setting.", true);
+          return;
+        }
+        if (data.settings) applySettings(data.settings);
+        if (notice) showBanner(notice);
+      } catch (err) {
+        showBanner("Failed to save setting.", true);
+      }
+    }
+
+    document.querySelectorAll("[data-nav]").forEach((btn) => {
+      btn.addEventListener("click", () => navPage(btn.getAttribute("data-nav")));
+    });
+    document.getElementById("banner-dismiss").addEventListener("click", () => {
+      document.getElementById("banner").classList.add("is-hidden");
+    });
+    document.getElementById("chk-dark-mode").addEventListener("change", (e) => {
+      updateSetting({ darkMode: e.target.checked }, e.target.checked ? "Dark mode enabled." : "Light mode enabled.");
+    });
+    document.getElementById("chk-home-btn").addEventListener("change", (e) => {
+      updateSetting({ showHomeButton: e.target.checked });
+    });
+    document.getElementById("sel-engine").addEventListener("change", (e) => {
+      updateSetting({ defaultSearchEngine: e.target.value }, "Default search engine updated.");
+    });
+    document.getElementById("chk-restore-tabs").addEventListener("change", (e) => {
+      updateSetting({ restoreTabsOnStartup: e.target.checked });
+    });
+    document.getElementById("save-startup-btn").addEventListener("click", () => {
+      const url = document.getElementById("inp-startup-url").value.trim();
+      updateSetting({ startupUrl: url }, "Startup & Home URL saved.");
+    });
+    document.getElementById("sel-tracking").addEventListener("change", (e) => {
+      updateSetting({ trackingPrevention: e.target.value }, "Tracking prevention updated.");
+    });
+    document.getElementById("chk-dnt").addEventListener("change", (e) => {
+      updateSetting({ doNotTrack: e.target.checked });
+    });
+    document.getElementById("chk-block-3p").addEventListener("change", (e) => {
+      updateSetting({ blockThirdPartyCookies: e.target.checked });
+    });
+    document.getElementById("chk-ask-save").addEventListener("change", (e) => {
+      updateSetting({ askWhereToSave: e.target.checked });
+    });
+    document.getElementById("chk-dev-mode").addEventListener("change", (e) => {
+      updateSetting({ developerMode: e.target.checked }, e.target.checked ? "Developer mode enabled." : "Developer mode disabled.");
+    });
+    document.getElementById("btn-reset-perms").addEventListener("click", async () => {
+      const res = await apiFetch("/api/settings/reset-permissions", { method: "POST" });
+      const data = await res.json();
+      if (res.ok) { showBanner(data.message || "Site permissions reset."); loadSettings(); }
+    });
+    document.getElementById("btn-reset-protos").addEventListener("click", async () => {
+      const res = await apiFetch("/api/settings/reset-protocols", { method: "POST" });
+      const data = await res.json();
+      if (res.ok) { showBanner(data.message || "External app rules reset."); loadSettings(); }
+    });
+    document.getElementById("btn-clear-dialog").addEventListener("click", () => {
+      apiFetch("/api/settings/open-clear-data", { method: "POST" });
+    });
+    document.getElementById("btn-pick-dl").addEventListener("click", async () => {
+      const res = await apiFetch("/api/settings/pick-download-dir", { method: "POST" });
+      const data = await res.json();
+      if (res.ok) {
+        if (data.downloadDir) document.getElementById("download-path").textContent = data.downloadDir;
+        if (data.picked) showBanner("Download folder updated.");
+      }
+    });
+    document.getElementById("btn-open-dl").addEventListener("click", () => {
+      apiFetch("/api/settings/open-downloads-folder", { method: "POST" });
+    });
+    document.getElementById("btn-reset-dl").addEventListener("click", async () => {
+      const res = await apiFetch("/api/settings/reset-download-dir", { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.downloadDir) {
+        document.getElementById("download-path").textContent = data.downloadDir;
+        showBanner("Download folder reset to system default.");
+      }
+    });
+
+    loadSettings();
+  </script>
+</body>
+</html>

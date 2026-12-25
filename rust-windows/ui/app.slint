@@ -31,6 +31,7 @@ import {
     FloatingTabGhost,
     DrawerHeader,
     PopupCard,
+    FloatingTooltipSurface,
     StatusBanner,
     SurfaceCard,
     SectionCard,
@@ -77,7 +78,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.91";
+    in-out property <string> app-version: "v0.1.0-alpha.94";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -347,23 +348,26 @@ export component AppWindow inherits Window {
     out property <float> popup-rect-y: root.has-visible-popup ? popup-card.y / 1px : 0.0;
     out property <float> popup-rect-w: root.has-visible-popup ? popup-card.width / 1px : 0.0;
     out property <float> popup-rect-h: root.has-visible-popup ? popup-card.height / 1px : 0.0;
+    out property <float> popup-rect-r: Theme.radius-popup / 1px;
     out property <bool> has-ext-popup-view: root.active-panel == "ext-popup" && root.active-ext-popup-has-html;
     private property <length> ext-popup-card-height: min(max(165px, root.height - 92px), min(max(165px, root.active-ext-popup-height + 45px), 645px));
     out property <float> ext-popup-view-x: root.has-ext-popup-view ? (popup-card.x / 1px + 1.0) : 0.0;
     out property <float> ext-popup-view-y: root.has-ext-popup-view ? (popup-card.y / 1px + 44.0) : 0.0;
     out property <float> ext-popup-view-w: root.has-ext-popup-view ? (popup-card.width / 1px - 2.0) : 0.0;
     out property <float> ext-popup-view-h: root.has-ext-popup-view ? (popup-card.height / 1px - 45.0) : 0.0;
-    out property <bool> has-visible-status: root.link-hover-url != "" && (!root.is-internal-page || root.split-tabs-enabled);
+    out property <bool> has-visible-status: root.link-hover-url != "" && (root.active-tab-uses-cef || root.split-tabs-enabled);
     out property <float> status-rect-x: root.has-visible-status ? link-preview-bar.x / 1px : 0.0;
     out property <float> status-rect-y: root.has-visible-status ? link-preview-bar.y / 1px : 0.0;
     out property <float> status-rect-w: root.has-visible-status ? link-preview-bar.width / 1px : 0.0;
     out property <float> status-rect-h: root.has-visible-status ? link-preview-bar.height / 1px : 0.0;
-    out property <bool> has-visible-tooltip: root.html-tooltip-text != "" && !root.has-visible-popup && (!root.is-internal-page || root.split-tabs-enabled);
-    out property <bool> active-tab-uses-cef: !root.is-internal-page || ((root.active-page-url == Theme.url-history || root.active-page-url == Theme.url-passwords) && root.cef-runtime-ready);
+    out property <float> status-rect-r: Theme.radius-tooltip / 1px;
+    out property <bool> has-visible-tooltip: root.html-tooltip-text != "" && !root.has-visible-popup && (root.active-tab-uses-cef || root.split-tabs-enabled);
+    out property <bool> active-tab-uses-cef: !root.is-internal-page || ((root.active-page-url == Theme.url-history || root.active-page-url == Theme.url-passwords || root.active-page-url == Theme.url-site-data || root.active-page-url == Theme.url-settings || root.active-page-url == Theme.url-start || root.active-page-url == Theme.url-customize) && root.cef-runtime-ready);
     out property <float> tooltip-rect-x: root.has-visible-tooltip ? html-tooltip-bubble.x / 1px : 0.0;
     out property <float> tooltip-rect-y: root.has-visible-tooltip ? html-tooltip-bubble.y / 1px : 0.0;
     out property <float> tooltip-rect-w: root.has-visible-tooltip ? html-tooltip-bubble.width / 1px : 0.0;
     out property <float> tooltip-rect-h: root.has-visible-tooltip ? html-tooltip-bubble.height / 1px : 0.0;
+    out property <float> tooltip-rect-r: Theme.radius-tooltip / 1px;
 
     callback navigate-requested(string);
     callback open-url-new-tab-requested(string);
@@ -1260,8 +1264,10 @@ export component AppWindow inherits Window {
                     }
 
                     // URL Bar (Protocol Security Badge + Native TextInput Omnibox + Clear + Copy + Go + Bookmark Star)
-                    Rectangle {
+                    // Flexible width shrinks smoothly as pinned extensions grow, while enforcing a standard readable min-width.
+                    url-bar-shell := Rectangle {
                         horizontal-stretch: 1;
+                        min-width: 240px;
                         height: 30px;
                         border-radius: Theme.radius-island;
                         background: address-bar.has-focus ? Theme.bg-surface : Theme.bg-input;
@@ -1444,8 +1450,8 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            // Copy URL button when viewing a web page
-                            if !address-bar.has-focus && !root.is-internal-page : VerticalLayout {
+                            // Copy URL button when viewing a web page (auto-hides when bar gets compact)
+                            if !address-bar.has-focus && !root.is-internal-page && url-bar-shell.width >= 320px : VerticalLayout {
                                 alignment: center;
                                 SvgIconButton {
                                     width: 24px;
@@ -1545,7 +1551,16 @@ export component AppWindow inherits Window {
                     }
 
                     // Options Panel (Pinned Extension Icons + Extensions Puzzle + Downloads + Split Tabs)
-                    Rectangle {
+                    // Grows smoothly as extensions are pinned while reserving at least 240px for the URL bar;
+                    // extra pinned icons stay cleanly scrollable instead of squeezing or overflowing the toolbar.
+                    options-panel := Rectangle {
+                        private property <length> nav-fixed-overhead: (root.show-home-button ? 118px : 88px) + 146px + 62px + 44px;
+                        private property <length> url-bar-standard-min: 240px;
+                        private property <length> pinned-strip-natural-w: root.pinned-extensions.length > 0
+                            ? (root.pinned-extensions.length * 26px + (root.pinned-extensions.length - 1) * 2px)
+                            : 0px;
+                        private property <length> max-ext-strip-w: max(0px, root.width - self.nav-fixed-overhead - self.url-bar-standard-min - 12px);
+                        horizontal-stretch: 0;
                         height: 30px;
                         border-radius: Theme.radius-island;
                         background: Theme.bg-canvas;
@@ -1559,13 +1574,30 @@ export component AppWindow inherits Window {
                             padding-bottom: 2px;
                             spacing: 2px;
 
-                            for pext in root.pinned-extensions : ToolbarExtensionButton {
-                                ext: pext;
-                                active: root.active-panel == "ext-popup" && root.active-ext-popup-id == pext.id;
-                                clicked => { root.open-extension-popup-requested(pext.id); }
+                            if root.pinned-extensions.length > 0 && options-panel.max-ext-strip-w > 0px : Flickable {
+                                width: min(options-panel.pinned-strip-natural-w, options-panel.max-ext-strip-w);
+                                height: 26px;
+                                viewport-width: options-panel.pinned-strip-natural-w;
+                                viewport-height: 26px;
+                                interactive: options-panel.pinned-strip-natural-w > options-panel.max-ext-strip-w;
+                                clip: true;
+
+                                HorizontalLayout {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: options-panel.pinned-strip-natural-w;
+                                    height: 26px;
+                                    spacing: 2px;
+
+                                    for pext in root.pinned-extensions : ToolbarExtensionButton {
+                                        ext: pext;
+                                        active: root.active-panel == "ext-popup" && root.active-ext-popup-id == pext.id;
+                                        clicked => { root.open-extension-popup-requested(pext.id); }
+                                    }
+                                }
                             }
 
-                            if root.pinned-extensions.length > 0 : VerticalLayout {
+                            if root.pinned-extensions.length > 0 && options-panel.max-ext-strip-w > 0px : VerticalLayout {
                                 alignment: center;
                                 Rectangle {
                                     width: 1px;
@@ -1850,7 +1882,7 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     background: Theme.bg-canvas;
 
-                    if root.active-page-url == Theme.url-start : StartPage {
+                    if root.active-page-url == Theme.url-start && !root.cef-runtime-ready : StartPage {
                         width: 100%;
                         height: 100%;
                         selected-engine: root.default-search-engine;
@@ -1911,7 +1943,7 @@ export component AppWindow inherits Window {
                         install-chromium-extension(target) => { root.install-chromium-extension-requested(target); }
                     }
 
-                    if root.active-page-url == Theme.url-settings || root.active-page-url == Theme.url-site-data || (root.active-page-url == Theme.url-history && !root.cef-runtime-ready) || root.active-page-url == Theme.url-bookmarks || root.active-page-url == Theme.url-downloads || root.active-page-url == Theme.url-customize : BrowserSystemPages {
+                    if ((root.active-page-url == Theme.url-settings || root.active-page-url == Theme.url-site-data || root.active-page-url == Theme.url-history || root.active-page-url == Theme.url-customize) && !root.cef-runtime-ready) || root.active-page-url == Theme.url-bookmarks || root.active-page-url == Theme.url-downloads : BrowserSystemPages {
                         width: 100%;
                         height: 100%;
                         active-page: root.active-page-url;
@@ -2021,7 +2053,7 @@ export component AppWindow inherits Window {
                         site-data-clear-custom-domain(d) => { root.site-data-clear-custom-domain-requested(d); }
                     }
 
-                    if !root.is-internal-page || ((root.active-page-url == Theme.url-history || root.active-page-url == Theme.url-passwords) && root.cef-runtime-ready) : VerticalLayout {
+                    if root.active-tab-uses-cef : VerticalLayout {
                         alignment: center;
                         padding: 24px;
                         spacing: 12px;
@@ -2284,8 +2316,9 @@ export component AppWindow inherits Window {
         }
 
         // Bottom-left Link Hover Preview bar (Step 6)
-        link-preview-bar := Rectangle {
+        link-preview-bar := FloatingTooltipSurface {
             visible: root.has-visible-status;
+            floating-over-webview: root.active-tab-uses-cef || root.split-tabs-enabled;
             x: root.link-hover-in-split && root.split-tabs-enabled
                 ? ((root.width - root.window-border-size * 2) / 2 + root.window-border-size + 10px)
                 : (root.window-border-size + 8px);
@@ -2297,18 +2330,10 @@ export component AppWindow inherits Window {
                     max(120px, link-preview-label.preferred-width + 20px)
                   )
                 : 0px;
-            border-radius: Theme.radius-sm;
-            background: Theme.bg-popover;
-            border-width: 1px;
-            border-color: Theme.border-hairline;
-            drop-shadow-color: Theme.shadow-popup;
-            drop-shadow-blur: 10px;
-            drop-shadow-offset-y: 2px;
-            clip: true;
 
             HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
+                padding-left: Theme.menu-item-padding-x;
+                padding-right: Theme.menu-item-padding-x;
 
                 link-preview-label := Text {
                     text: root.link-hover-url;
@@ -2321,8 +2346,9 @@ export component AppWindow inherits Window {
         }
 
         // Theme-matched HTML element tooltip bubble from CefDisplayHandler::on_tooltip (Step 6)
-        html-tooltip-bubble := Rectangle {
+        html-tooltip-bubble := FloatingTooltipSurface {
             visible: root.has-visible-tooltip;
+            floating-over-webview: root.active-tab-uses-cef || root.split-tabs-enabled;
             width: root.has-visible-tooltip
                 ? min(360px, max(48px, html-tooltip-label.preferred-width + 18px))
                 : 0px;
@@ -2342,20 +2368,12 @@ export component AppWindow inherits Window {
                     root.html-tooltip-y * 1px - self.height - 10px
                   )
                 : (root.html-tooltip-y * 1px + 20px);
-            border-radius: Theme.radius-sm;
-            background: Theme.bg-popover;
-            border-width: 1px;
-            border-color: Theme.border-hairline;
-            drop-shadow-color: Theme.shadow-popup;
-            drop-shadow-blur: 10px;
-            drop-shadow-offset-y: 2px;
-            clip: true;
 
             HorizontalLayout {
                 padding-left: 9px;
                 padding-right: 9px;
-                padding-top: 6px;
-                padding-bottom: 6px;
+                padding-top: Theme.popup-padding-menu;
+                padding-bottom: Theme.popup-padding-menu;
 
                 html-tooltip-label := Text {
                     text: root.html-tooltip-text;
@@ -2412,6 +2430,7 @@ export component AppWindow inherits Window {
         // Relative floating popup anchored beneath Omnibox / Context Menus / Tab Manager / Extensions / Downloads / Users / 3-Dot
         popup-card := PopupCard {
             visible: root.has-visible-popup;
+            floating-over-webview: root.active-tab-uses-cef || root.split-tabs-enabled;
             width: root.active-panel == "page-menu" ? 268px :
                    root.active-panel == "tab-menu" ? 256px :
                    root.active-panel == "url-menu" ? 244px :
@@ -2477,10 +2496,10 @@ export component AppWindow inherits Window {
 
             popup-body := VerticalLayout {
                 padding: root.active-panel == "ext-popup" ? 0px :
-                         ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? 6px :
-                          root.active-panel == "tab-manager" ? 10px : 12px);
+                         ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? Theme.popup-padding-menu :
+                          root.active-panel == "tab-manager" ? Theme.popup-padding-compact : Theme.popup-padding-panel);
                 spacing: root.active-panel == "ext-popup" ? 0px :
-                         ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? 2px : 8px);
+                         ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? Theme.popup-item-spacing : Theme.popup-section-spacing);
                 alignment: start;
 
                 // OMNIBOX SUGGESTIONS
@@ -3616,7 +3635,7 @@ export component AppWindow inherits Window {
 
                     MenuRowButton {
                         compact: true;
-                        reserve-icon-space: true;
+                        icon-commands: RemixIcons.scissors-line;
                         title: "Cut";
                         shortcut: "Ctrl+X";
                         enabled: root.url-input != "";
@@ -4018,10 +4037,11 @@ export component AppWindow inherits Window {
                                 root.toggle-panel("");
                             }
                         }
-                        if root.ctx-link-text != "" : MenuRowButton {
+                        MenuRowButton {
                             compact: true;
-                            reserve-icon-space: true;
+                            icon-commands: RemixIcons.file-text-line;
                             title: "Copy link text";
+                            enabled: root.ctx-link-text != "";
                             clicked => {
                                 root.page-menu-action-requested("copy_link_text");
                                 root.toggle-panel("");
@@ -4097,7 +4117,7 @@ export component AppWindow inherits Window {
                         }
                         MenuRowButton {
                             compact: true;
-                            reserve-icon-space: true;
+                            icon-commands: RemixIcons.arrow-go-forward-line;
                             title: "Redo";
                             shortcut: "Ctrl+Y";
                             enabled: root.ctx-can-redo;
@@ -4109,7 +4129,7 @@ export component AppWindow inherits Window {
                         MenuDivider {}
                         MenuRowButton {
                             compact: true;
-                            reserve-icon-space: true;
+                            icon-commands: RemixIcons.scissors-line;
                             title: "Cut";
                             shortcut: "Ctrl+X";
                             enabled: root.ctx-can-cut;

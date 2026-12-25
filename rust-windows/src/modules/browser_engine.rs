@@ -393,6 +393,7 @@ struct CefRuntimeShared {
     parent_focus_bounce_until: Option<std::time::Instant>,
     pending_cef_got_focus: bool,
     pending_context_menus: Vec<PageContextMenuEvent>,
+    pending_ctx_link_texts: Vec<(String, String, String)>,
     last_context_menu: Option<(String, i32, i32)>,
     find_results: HashMap<String, (i32, i32)>,
     active_find_tabs: HashSet<String>,
@@ -434,6 +435,17 @@ fn pm_bridge_prefix() -> &'static str {
         .get_or_init(|| {
             let id = uuid::Uuid::new_v4().as_simple().to_string();
             format!("__KESTREL_PM_{}__:", id)
+        })
+        .as_str()
+}
+
+static CTX_LINK_BRIDGE_PREFIX: OnceLock<String> = OnceLock::new();
+
+fn ctx_link_bridge_prefix() -> &'static str {
+    CTX_LINK_BRIDGE_PREFIX
+        .get_or_init(|| {
+            let id = uuid::Uuid::new_v4().as_simple().to_string();
+            format!("__KESTREL_CTX_LINK_{}__:", id)
         })
         .as_str()
 }
@@ -2176,7 +2188,7 @@ struct KestrelHwndCutoutTask {
     child_y: i32,
     child_w: i32,
     child_h: i32,
-    cutouts: [Option<(i32, i32, i32, i32)>; 3],
+    cutouts: [Option<(i32, i32, i32, i32, i32)>; 3],
     generation: u64,
     update_region: bool,
     bring_to_top: bool,
@@ -2195,7 +2207,7 @@ impl KestrelHwndCutoutTask {
         child_y: i32,
         child_w: i32,
         child_h: i32,
-        cutouts: [Option<(i32, i32, i32, i32)>; 3],
+        cutouts: [Option<(i32, i32, i32, i32, i32)>; 3],
         generation: u64,
         update_region: bool,
         bring_to_top: bool,
@@ -4007,6 +4019,38 @@ unsafe extern "system" fn dh_on_console_message(
         return 0;
     }
     let msg = cef_string_to_rust(message);
+    let link_prefix = ctx_link_bridge_prefix();
+    if let Some(json_str) = msg.strip_prefix(link_prefix) {
+        if json_str.len() <= 8192 {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
+                let text = val
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let link_url = val
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !text.is_empty() && text.len() <= 2048 && !link_url.is_empty() {
+                    let bptr = browser as usize;
+                    let bid = cef_browser_id(browser);
+                    if let Ok(mut shared) = shared_state().lock() {
+                        if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
+                            shared.pending_ctx_link_texts.push((tab_id, link_url, text));
+                            if shared.pending_ctx_link_texts.len() > 8 {
+                                shared.pending_ctx_link_texts.remove(0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return 1;
+    }
     let prefix = pm_bridge_prefix();
     let Some(json_str) = msg.strip_prefix(prefix) else {
         return 0;
@@ -4449,7 +4493,7 @@ unsafe extern "system" fn cmh_on_before_context_menu(
 unsafe extern "system" fn cmh_run_context_menu(
     _self: *mut CefContextMenuHandler,
     browser: *mut CefBrowser,
-    _frame: *mut CefFrame,
+    frame: *mut CefFrame,
     params: *mut CefContextMenuParams,
     _model: *mut CefMenuModel,
     callback: *mut CefRunContextMenuCallback,
@@ -4529,19 +4573,43 @@ unsafe extern "system" fn cmh_run_context_menu(
     let media_type = (*params).get_media_type.map(|f| f(params)).unwrap_or(0);
     let is_image = has_img || media_type == 1;
 
+    // CEF's `get_title_text` is often empty on normal `<a href>` links (it only exposes
+    // `title="..."` attributes). Probe the actual clicked anchor text via our nonce-protected
+    // console bridge so "Copy link text" works on every webpage link like Chrome/Edge.
+    if !link_url.is_empty() && title_text.is_empty() && selection_text.is_empty() && !frame.is_null() {
+        if let Some(exec_js) = (*frame).execute_java_script {
+            if let (Ok(prefix_json), Ok(url_json)) = (
+                serde_json::to_string(ctx_link_bridge_prefix()),
+                serde_json::to_string(&link_url),
+            ) {
+                let js = format!(
+                    "(function(){{try{{var target={url};var el=document.elementFromPoint({x},{y});var a=el&&el.closest?el.closest('a[href]'):null;if(!a){{var list=document.querySelectorAll('a[href]');for(var i=0;i<list.length;i++){{if(list[i].href===target){{a=list[i];break;}}}}}}var txt=a?((a.innerText||a.textContent||a.getAttribute('aria-label')||a.getAttribute('title')||'').replace(/\\s+/g,' ').trim()):'';if(txt){{console.info({prefix}+JSON.stringify({{url:target,text:txt.slice(0,2048)}}));}}}}catch(e){{}}}})();",
+                    url = url_json,
+                    x = x,
+                    y = y,
+                    prefix = prefix_json
+                );
+                let code_s = OwnedCefString::from_str(&js);
+                let src_s = OwnedCefString::from_str("kestrel://ctx-link-probe");
+                exec_js(frame, &code_s.raw, &src_s.raw, 0);
+            }
+        }
+    }
+
     let bptr = browser as usize;
     let bid = cef_browser_id(browser);
     if let Ok(mut shared) = shared_state().lock() {
         if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
             trace_log(&format!(
-                "ctx_menu tab={} x={} y={} link={} img={} sel={} edit={}",
+                "ctx_menu tab={} x={} y={} link={} img={} sel={} edit={} ef={:#x}",
                 tab_id,
                 x,
                 y,
                 !link_url.is_empty(),
                 is_image,
                 !selection_text.is_empty(),
-                is_editable
+                is_editable,
+                edit_state_flags
             ));
             shared.last_context_menu = Some((tab_id.clone(), x, y));
             shared.pending_context_menus.push(PageContextMenuEvent {
@@ -7944,12 +8012,12 @@ fn apply_hwnd_cutouts(
     child_y: i32,
     child_w: i32,
     child_h: i32,
-    cutouts: &[Option<(i32, i32, i32, i32)>],
+    cutouts: &[Option<(i32, i32, i32, i32, i32)>],
     force_repaint: bool,
 ) {
     use windows_sys::Win32::Graphics::Gdi::{
-        CombineRgn, CreateRectRgn, DeleteObject, RedrawWindow, SetWindowRgn, HGDIOBJ,
-        RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RGN_DIFF,
+        CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RedrawWindow, SetWindowRgn,
+        HGDIOBJ, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RGN_DIFF,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     if !is_valid_win32_window(child_hwnd) {
@@ -7970,7 +8038,7 @@ fn apply_hwnd_cutouts(
         }
         let mut any_cutout = false;
         for hole in cutouts.iter().flatten() {
-            let (px, py, pw, ph) = *hole;
+            let (px, py, pw, ph, radius) = *hole;
             if pw <= 0
                 || ph <= 0
                 || px + pw <= child_x
@@ -7980,14 +8048,27 @@ fn apply_hwnd_cutouts(
             {
                 continue;
             }
-            let left = (px - child_x - 2).clamp(0, cw);
-            let top = (py - child_y - 2).clamp(0, ch);
-            let right = (px + pw - child_x + 2).clamp(0, cw);
-            let bottom = (py + ph - child_y + 2).clamp(0, ch);
-            if right <= left || bottom <= top {
+            // Use EXACT card bounds (no +/-2px padding) and CreateRoundRectRgn matching the
+            // card's Slint border-radius so the flat gray Slint window background never leaks
+            // outside the rounded popup corners over the webpage. Do NOT clamp to [0, cw/ch]
+            // before CreateRoundRectRgn: CombineRgn(RGN_DIFF) clips naturally while keeping
+            // straight edges where a popup straddles the toolbar/viewport seam.
+            let raw_left = px - child_x;
+            let raw_top = py - child_y;
+            let raw_right = px + pw - child_x;
+            let raw_bottom = py + ph - child_y;
+            if raw_right <= raw_left || raw_bottom <= raw_top {
                 continue;
             }
-            let hole_rgn = CreateRectRgn(left, top, right, bottom);
+            let hole_rgn = if radius > 0 {
+                // Curve the 4 corners 1px tighter than the Slint border-radius so the 1-bit
+                // un-anti-aliased SetWindowRgn mask never leaks flat window background outside
+                // rounded popups; PopupShadowWindow paints the crisp anti-aliased seam ring.
+                let diam = radius.saturating_add(1).saturating_mul(2).min(pw).min(ph);
+                CreateRoundRectRgn(raw_left, raw_top, raw_right, raw_bottom, diam, diam)
+            } else {
+                CreateRectRgn(raw_left, raw_top, raw_right, raw_bottom)
+            };
             let next_rgn = CreateRectRgn(0, 0, 0, 0);
             if !hole_rgn.is_null() && !next_rgn.is_null() {
                 let rc = CombineRgn(next_rgn, cur_rgn, hole_rgn, RGN_DIFF);
@@ -8042,7 +8123,7 @@ fn apply_hwnd_cutouts(
     _child_y: i32,
     _child_w: i32,
     _child_h: i32,
-    _cutouts: &[Option<(i32, i32, i32, i32)>],
+    _cutouts: &[Option<(i32, i32, i32, i32, i32)>],
     _force_repaint: bool,
 ) {
 }
@@ -8057,7 +8138,7 @@ fn post_hwnd_cutouts_async(
     child_y: i32,
     child_w: i32,
     child_h: i32,
-    cutouts: &[Option<(i32, i32, i32, i32)>],
+    cutouts: &[Option<(i32, i32, i32, i32, i32)>],
     update_region: bool,
     bring_to_top: bool,
     visibility_action: i8,
@@ -8118,7 +8199,7 @@ fn position_child_hwnd(
     y: i32,
     width: i32,
     height: i32,
-    cutouts: &[Option<(i32, i32, i32, i32)>],
+    cutouts: &[Option<(i32, i32, i32, i32, i32)>],
     update_cutout: bool,
     bring_to_top: bool,
     visibility_action: i8,
@@ -8160,7 +8241,7 @@ fn position_child_hwnd(
     _y: i32,
     _width: i32,
     _height: i32,
-    _cutouts: &[Option<(i32, i32, i32, i32)>],
+    _cutouts: &[Option<(i32, i32, i32, i32, i32)>],
     _update_cutout: bool,
     _bring_to_top: bool,
     _visibility_action: i8,
@@ -8193,7 +8274,7 @@ struct HwndLayoutState {
     y: i32,
     w: i32,
     h: i32,
-    cutouts: [Option<(i32, i32, i32, i32)>; 3],
+    cutouts: [Option<(i32, i32, i32, i32, i32)>; 3],
 }
 
 pub struct ViewportLayout {
@@ -8203,9 +8284,9 @@ pub struct ViewportLayout {
     pub main_rect: (i32, i32, i32, i32),
     pub split_visible: bool,
     pub split_rect: (i32, i32, i32, i32),
-    pub popup_cutout: Option<(i32, i32, i32, i32)>,
-    pub status_cutout: Option<(i32, i32, i32, i32)>,
-    pub tooltip_cutout: Option<(i32, i32, i32, i32)>,
+    pub popup_cutout: Option<(i32, i32, i32, i32, i32)>,
+    pub status_cutout: Option<(i32, i32, i32, i32, i32)>,
+    pub tooltip_cutout: Option<(i32, i32, i32, i32, i32)>,
     pub ext_popup_visible: bool,
     pub ext_popup_rect: (i32, i32, i32, i32),
 }
@@ -8844,6 +8925,13 @@ impl BrowserEngineModule {
         shared_state()
             .lock()
             .map(|mut s| s.pending_context_menus.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn drain_ctx_link_texts(&self) -> Vec<(String, String, String)> {
+        shared_state()
+            .lock()
+            .map(|mut s| s.pending_ctx_link_texts.drain(..).collect())
             .unwrap_or_default()
     }
 

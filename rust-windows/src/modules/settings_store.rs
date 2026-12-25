@@ -421,6 +421,136 @@ pub fn pick_download_folder(_owner_hwnd: isize) -> Option<PathBuf> {
     None
 }
 
+pub const WALLPAPER_MAX_WIDTH: u32 = 1600;
+pub const WALLPAPER_MAX_HEIGHT: u32 = 900;
+pub const WALLPAPER_JPEG_QUALITY: u8 = 82;
+pub const WALLPAPER_MAX_FILE_BYTES: u64 = 40 * 1024 * 1024;
+pub const WALLPAPER_MAX_DIMENSION: u32 = 16384;
+pub const WALLPAPER_MAX_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
+
+pub fn builtin_wallpaper_bytes(preset: &str) -> Option<&'static [u8]> {
+    match preset {
+        "wall_alpine" => Some(include_bytes!("../../assets/wallpapers/alpine.jpg")),
+        "wall_dunes" => Some(include_bytes!("../../assets/wallpapers/dunes.jpg")),
+        "wall_coast" => Some(include_bytes!("../../assets/wallpapers/coast.jpg")),
+        "wall_pine" => Some(include_bytes!("../../assets/wallpapers/pine.jpg")),
+        "wall_fjord" => Some(include_bytes!("../../assets/wallpapers/fjord.jpg")),
+        "wall_glass" => Some(include_bytes!("../../assets/wallpapers/glass.jpg")),
+        _ => None,
+    }
+}
+
+pub fn builtin_wallpaper_thumb_bytes(preset: &str) -> Option<&'static [u8]> {
+    match preset {
+        "wall_alpine" => Some(include_bytes!("../../assets/wallpapers/thumbs/alpine.jpg")),
+        "wall_dunes" => Some(include_bytes!("../../assets/wallpapers/thumbs/dunes.jpg")),
+        "wall_coast" => Some(include_bytes!("../../assets/wallpapers/thumbs/coast.jpg")),
+        "wall_pine" => Some(include_bytes!("../../assets/wallpapers/thumbs/pine.jpg")),
+        "wall_fjord" => Some(include_bytes!("../../assets/wallpapers/thumbs/fjord.jpg")),
+        "wall_glass" => Some(include_bytes!("../../assets/wallpapers/thumbs/glass.jpg")),
+        _ => None,
+    }
+}
+
+pub fn is_builtin_wallpaper_preset(preset: &str) -> bool {
+    builtin_wallpaper_bytes(preset).is_some()
+}
+
+pub fn is_valid_bg_preset(preset: &str) -> bool {
+    matches!(
+        preset,
+        "default"
+            | "aurora"
+            | "sunset"
+            | "forest"
+            | "ocean"
+            | "ember"
+            | "midnight"
+            | "paper"
+            | "image"
+            | "wall_alpine"
+            | "wall_dunes"
+            | "wall_coast"
+            | "wall_pine"
+            | "wall_fjord"
+            | "wall_glass"
+    )
+}
+
+pub fn decode_and_resize_wallpaper_bytes(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(WALLPAPER_MAX_DIMENSION);
+    limits.max_image_height = Some(WALLPAPER_MAX_DIMENSION);
+    limits.max_alloc = Some(WALLPAPER_MAX_ALLOC_BYTES);
+
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    if img.width() == 0 || img.height() == 0 {
+        return None;
+    }
+    if img.width() > WALLPAPER_MAX_WIDTH || img.height() > WALLPAPER_MAX_HEIGHT {
+        Some(img.resize(
+            WALLPAPER_MAX_WIDTH,
+            WALLPAPER_MAX_HEIGHT,
+            image::imageops::FilterType::Triangle,
+        ))
+    } else {
+        Some(img)
+    }
+}
+
+pub fn remove_old_wallpaper_files(app_data_dir: &std::path::Path) {
+    for ext in ["png", "jpg", "jpeg", "webp", "bmp", "gif"] {
+        let candidate = app_data_dir.join(format!("newtab-wallpaper.{}", ext));
+        if candidate.exists() {
+            let _ = fs::remove_file(candidate);
+        }
+    }
+}
+
+pub fn save_resized_wallpaper_bytes(
+    bytes: &[u8],
+    app_data_dir: &std::path::Path,
+) -> Result<PathBuf, String> {
+    if (bytes.len() as u64) > WALLPAPER_MAX_FILE_BYTES {
+        return Err("Image file exceeds 40 MB limit".to_string());
+    }
+    let resized = decode_and_resize_wallpaper_bytes(bytes)
+        .ok_or_else(|| "Unable to decode selected image".to_string())?;
+    let rgb = resized.to_rgb8();
+    let mut encoded = Vec::new();
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, WALLPAPER_JPEG_QUALITY);
+    encoder
+        .encode(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| e.to_string())?;
+    fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
+    remove_old_wallpaper_files(app_data_dir);
+    let dest_path = app_data_dir.join("newtab-wallpaper.jpg");
+    fs::write(&dest_path, encoded).map_err(|e| e.to_string())?;
+    Ok(dest_path)
+}
+
+pub fn save_resized_wallpaper(
+    src_path: &std::path::Path,
+    app_data_dir: &std::path::Path,
+) -> Result<PathBuf, String> {
+    let meta = fs::metadata(src_path).map_err(|e| e.to_string())?;
+    if meta.len() > WALLPAPER_MAX_FILE_BYTES {
+        return Err("Image file exceeds 40 MB limit".to_string());
+    }
+    let bytes = fs::read(src_path).map_err(|e| e.to_string())?;
+    save_resized_wallpaper_bytes(&bytes, app_data_dir)
+}
+
 impl BrowserModule for SettingsStoreModule {
     fn descriptor(&self) -> ModuleDescriptor {
         ModuleDescriptor {

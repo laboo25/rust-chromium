@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="en" class="{{HTML_CLASS}}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>New Tab — {{BRAND_DISPLAY_NAME}}</title>
+  <link rel="stylesheet" href="/styles/theme.css" />
+  <style>
+    html, body { height: 100%; overflow: hidden; }
+    .nt-root {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 36px 24px 72px;
+      background-color: var(--bg);
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      transition: background 220ms ease;
+    }
+    .nt-scrim {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: linear-gradient(180deg, rgba(0,0,0,0.18) 0%, rgba(0,0,0,0.34) 55%, rgba(0,0,0,0.52) 100%);
+      opacity: 0;
+      transition: opacity 200ms ease;
+    }
+    .nt-root.is-rich-bg .nt-scrim { opacity: 1; }
+    .nt-stage {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      max-width: 720px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+    }
+    .nt-clock-wrap { text-align: center; }
+    .nt-clock {
+      font-size: clamp(44px, 6.2vw, 66px);
+      font-weight: 700;
+      letter-spacing: -1.8px;
+      line-height: 1.05;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    .nt-greeting {
+      margin-top: 6px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .nt-root.is-rich-bg .nt-clock,
+    .nt-root.is-rich-bg .nt-greeting,
+    .nt-root.is-rich-bg .nt-tile-label {
+      color: #ffffff;
+      text-shadow: 0 2px 14px rgba(0, 0, 0, 0.36);
+    }
+    .nt-root.is-paper-bg .nt-clock,
+    .nt-root.is-paper-bg .nt-tile-label {
+      color: #1d1d1f;
+      text-shadow: none;
+    }
+    .nt-root.is-paper-bg .nt-greeting {
+      color: #55555c;
+      text-shadow: none;
+    }
+    .nt-search-form {
+      width: 100%;
+      max-width: 600px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 52px;
+      padding: 0 8px 0 18px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.94);
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.14);
+      backdrop-filter: blur(18px);
+    }
+    html.dark .nt-search-form {
+      background: rgba(34, 34, 38, 0.92);
+      border-color: rgba(255, 255, 255, 0.12);
+    }
+    .nt-search-form:focus-within {
+      box-shadow: 0 0 0 3px var(--accent-soft), 0 16px 40px rgba(0, 0, 0, 0.2);
+      border-color: var(--accent);
+    }
+    .nt-engine-tag {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: capitalize;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: var(--chrome);
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .nt-search-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--text);
+      font-size: 15px;
+      font-family: inherit;
+    }
+    .nt-search-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      border: 0;
+      background: var(--accent);
+      color: #ffffff;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .nt-search-btn:hover { background: var(--accent-hover); }
+
+    .nt-grid {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+      gap: 14px 10px;
+      justify-items: center;
+      max-width: 660px;
+    }
+    .nt-tile {
+      position: relative;
+      width: 96px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 6px;
+      border-radius: 14px;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+      transition: background 140ms ease, transform 140ms ease;
+    }
+    .nt-tile:hover {
+      background: rgba(128, 128, 136, 0.16);
+      transform: translateY(-2px);
+    }
+    .nt-root.is-rich-bg .nt-tile:hover { background: rgba(255, 255, 255, 0.16); }
+    .nt-tile-icon {
+      width: 48px;
+      height: 48px;
+      border-radius: 14px;
+      color: #ffffff;
+      font-size: 19px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
+    }
+    .nt-tile-add {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.08);
+    }
+    .nt-tile-label {
+      max-width: 84px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .nt-tile-rm {
+      position: absolute;
+      top: 4px;
+      right: 10px;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 0;
+      background: rgba(28, 28, 30, 0.85);
+      color: #ffffff;
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+      opacity: 0;
+      transition: opacity 120ms ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .nt-tile:hover .nt-tile-rm { opacity: 1; }
+
+    /* Floating Customize trigger — fixed intrinsic width, never full-width */
+    .nt-customize-btn {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 15;
+      width: auto;
+      flex: 0 0 auto;
+      height: 36px;
+      padding: 0 15px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.92);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+      backdrop-filter: blur(14px);
+    }
+    html.dark .nt-customize-btn {
+      background: rgba(34, 34, 38, 0.92);
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+    .nt-customize-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    /* Quick nav links bottom-left */
+    .nt-quick-links {
+      position: fixed;
+      left: 20px;
+      bottom: 20px;
+      z-index: 10;
+      display: flex;
+      gap: 8px;
+    }
+    .nt-quick-chip {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.86);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      backdrop-filter: blur(12px);
+    }
+    html.dark .nt-quick-chip {
+      background: rgba(34, 34, 38, 0.86);
+      border-color: rgba(255, 255, 255, 0.12);
+    }
+    .nt-quick-chip:hover { border-color: var(--accent); }
+
+    /* Customize Popup Panel — NO search engine selector inside */
+    .nt-panel {
+      position: fixed;
+      right: 20px;
+      bottom: 66px;
+      z-index: 25;
+      width: min(370px, calc(100vw - 40px));
+      max-height: min(560px, calc(100vh - 96px));
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .nt-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .nt-panel-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
+    .nt-swatch-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .nt-swatch {
+      position: relative;
+      height: 60px;
+      border-radius: 10px;
+      border: 2px solid transparent;
+      background-color: var(--chrome);
+      background-size: cover;
+      background-position: center;
+      cursor: pointer;
+      overflow: hidden;
+      padding: 0;
+    }
+    .nt-swatch.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+    .nt-swatch-lbl {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      padding: 3px 5px;
+      font-size: 10px;
+      font-weight: 700;
+      color: #ffffff;
+      background: linear-gradient(transparent, rgba(0, 0, 0, 0.68));
+      text-align: left;
+    }
+    .nt-swatch-light .nt-swatch-lbl {
+      color: #1d1d1f;
+      background: linear-gradient(transparent, rgba(255, 255, 255, 0.85));
+    }
+    .nt-upload-note {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+  </style>
+</head>
+<body>
+  <div id="nt-root" class="nt-root">
+    <div class="nt-scrim"></div>
+
+    <main class="nt-stage">
+      <div class="nt-clock-wrap">
+        <div id="nt-clock" class="nt-clock">--:--</div>
+        <div id="nt-greeting" class="nt-greeting">{{BRAND_DISPLAY_NAME}}</div>
+      </div>
+
+      <form id="search-form" class="nt-search-form" autocomplete="off">
+        <span id="engine-tag" class="nt-engine-tag">DuckDuckGo</span>
+        <input id="search-input" class="nt-search-input" type="text" placeholder="Search the web or enter a URL..." />
+        <button class="nt-search-btn" type="submit" aria-label="Search">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+        </button>
+      </form>
+
+      <div id="shortcut-grid" class="nt-grid"></div>
+    </main>
+
+    <div class="nt-quick-links">
+      <button class="nt-quick-chip" data-nav="{{BRAND_SCHEME}}://history">History</button>
+      <button class="nt-quick-chip" data-nav="{{BRAND_SCHEME}}://passwords">Passwords</button>
+      <button class="nt-quick-chip" data-nav="{{BRAND_SCHEME}}://site-data">Site Data</button>
+      <button class="nt-quick-chip" data-nav="{{BRAND_SCHEME}}://settings">Settings</button>
+    </div>
+
+    <button id="customize-btn" class="nt-customize-btn" type="button">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
+      <span>Customize</span>
+    </button>
+
+    <!-- Customize Popup: Background images, gradients & custom upload (resized before saving). No search engine option here. -->
+    <aside id="customize-panel" class="nt-panel is-hidden" aria-label="Customize New Tab">
+      <div class="nt-panel-head">
+        <h2>Customize New Tab</h2>
+        <button id="panel-close" class="btn btn-sm" type="button">Close</button>
+      </div>
+
+      <div id="panel-msg" class="banner is-hidden" style="font-size:12px;padding:8px 10px;"></div>
+
+      <div>
+        <div class="section-label">Wallpaper Library</div>
+        <div id="wallpaper-grid" class="nt-swatch-grid"></div>
+      </div>
+
+      <div>
+        <div class="section-label">Gradients &amp; Canvas</div>
+        <div id="gradient-grid" class="nt-swatch-grid"></div>
+      </div>
+
+      <div class="divider-top stack-sm">
+        <div class="section-label" style="margin-bottom:0;">Custom Background Image</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btn-upload-img" class="btn btn-primary btn-sm" type="button">Upload Image</button>
+          <button id="btn-native-pick" class="btn btn-sm" type="button">Browse PC...</button>
+          <button id="btn-clear-img" class="btn btn-danger btn-sm is-hidden" type="button">Remove Image</button>
+        </div>
+        <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" class="is-hidden" />
+        <div class="nt-upload-note">Images are automatically resized (max 1600×900) before saving to keep memory usage low.</div>
+      </div>
+
+      <div class="divider-top row-between">
+        <span class="muted-note">Speed Dial Shortcuts</span>
+        <button id="btn-reset-shortcuts" class="btn btn-sm" type="button">Reset Defaults</button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Add Shortcut Modal -->
+  <div id="shortcut-modal" class="modal-backdrop">
+    <div class="modal">
+      <div class="row-between">
+        <h2>Add Shortcut</h2>
+        <button id="sc-cancel" class="btn btn-sm" type="button">Close</button>
+      </div>
+      <div class="stack-sm">
+        <label class="muted-note" for="sc-title">Name</label>
+        <input id="sc-title" class="input" type="text" placeholder="e.g. YouTube" />
+      </div>
+      <div class="stack-sm">
+        <label class="muted-note" for="sc-url">URL</label>
+        <input id="sc-url" class="input input-mono" type="text" placeholder="https://example.com" />
+      </div>
+      <div id="sc-err" class="muted-note is-hidden" style="color:var(--danger);"></div>
+      <div class="modal-foot">
+        <button id="sc-save" class="btn btn-primary" type="button">Add Shortcut</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const CSRF_TOKEN = "{{WEBUI_CSRF_TOKEN}}";
+
+    const WALLPAPERS = [
+      { id: "wall_alpine", label: "Alpine Dawn", thumb: "/wallpapers/thumbs/alpine.jpg" },
+      { id: "wall_dunes", label: "Desert Dunes", thumb: "/wallpapers/thumbs/dunes.jpg" },
+      { id: "wall_coast", label: "Coastal Horizon", thumb: "/wallpapers/thumbs/coast.jpg" },
+      { id: "wall_pine", label: "Misty Pine", thumb: "/wallpapers/thumbs/pine.jpg" },
+      { id: "wall_fjord", label: "Nordic Lake", thumb: "/wallpapers/thumbs/fjord.jpg" },
+      { id: "wall_glass", label: "Silk Glass", thumb: "/wallpapers/thumbs/glass.jpg" },
+    ];
+
+    const GRADIENTS = [
+      { id: "default", label: "Default", css: "", light: true },
+      { id: "aurora", label: "Aurora", css: "linear-gradient(135deg, #161618 0%, #1C2E4A 52%, #0A84FF 100%)", light: false },
+      { id: "sunset", label: "Sunset", css: "linear-gradient(135deg, #2D1B3E 0%, #B8336A 54%, #FF9F0A 100%)", light: false },
+      { id: "forest", label: "Forest", css: "linear-gradient(135deg, #10261A 0%, #1B4D36 52%, #30D158 100%)", light: false },
+      { id: "ocean", label: "Ocean", css: "linear-gradient(135deg, #0C1B2A 0%, #0E5A7A 52%, #38BDF8 100%)", light: false },
+      { id: "ember", label: "Ember", css: "linear-gradient(135deg, #2A1215 0%, #9A3412 52%, #F59E0B 100%)", light: false },
+      { id: "midnight", label: "Midnight", css: "linear-gradient(135deg, #0E0E10 0%, #1E1E24 58%, #2C2C46 100%)", light: false },
+      { id: "paper", label: "Soft Paper", css: "linear-gradient(135deg, #FAFAFC 0%, #E8F0FF 55%, #F6ECF8 100%)", light: true },
+    ];
+
+    let ntState = { bgPreset: "default", hasCustomImage: false, bgImageUrl: "", shortcuts: [], defaultSearchEngine: "duckduckgo" };
+
+    function apiFetch(url, opts = {}) {
+      const headers = Object.assign({ "X-Kestrel-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
+      if (opts.body && typeof opts.body === "string" && !headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+      }
+      return fetch(url, Object.assign({}, opts, { headers }));
+    }
+
+    function navPage(url) {
+      fetch("/api/open", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, newTab: false }),
+      });
+    }
+
+    function updateClock() {
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      document.getElementById("nt-clock").textContent = hh + ":" + mm;
+      const h = now.getHours();
+      const greet = h < 12 ? "Good morning" : (h < 18 ? "Good afternoon" : "Good evening");
+      document.getElementById("nt-greeting").textContent = greet;
+    }
+
+    function showPanelMsg(msg, isError = false) {
+      const el = document.getElementById("panel-msg");
+      el.textContent = msg;
+      el.classList.toggle("banner-error", isError);
+      el.classList.remove("is-hidden");
+      clearTimeout(showPanelMsg._t);
+      showPanelMsg._t = setTimeout(() => el.classList.add("is-hidden"), 3200);
+    }
+
+    function applyBackground() {
+      const root = document.getElementById("nt-root");
+      const p = ntState.bgPreset || "default";
+      root.classList.remove("is-rich-bg", "is-paper-bg");
+      if ((p === "image" || p.startsWith("wall_")) && ntState.bgImageUrl) {
+        root.style.backgroundImage = 'url("' + ntState.bgImageUrl.replace(/"/g, "") + '")';
+        root.classList.add("is-rich-bg");
+      } else {
+        const g = GRADIENTS.find((x) => x.id === p);
+        if (g && g.css) {
+          root.style.backgroundImage = g.css;
+          root.classList.add(g.light ? "is-paper-bg" : "is-rich-bg");
+        } else {
+          root.style.backgroundImage = "";
+        }
+      }
+      document.getElementById("btn-clear-img").classList.toggle("is-hidden", !ntState.hasCustomImage);
+    }
+
+    function renderSwatches() {
+      const wpGrid = document.getElementById("wallpaper-grid");
+      wpGrid.textContent = "";
+      for (const wp of WALLPAPERS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "nt-swatch" + (ntState.bgPreset === wp.id ? " active" : "");
+        btn.style.backgroundImage = 'url("' + wp.thumb + '")';
+        const lbl = document.createElement("span");
+        lbl.className = "nt-swatch-lbl";
+        lbl.textContent = wp.label;
+        btn.appendChild(lbl);
+        btn.addEventListener("click", () => setPreset(wp.id));
+        wpGrid.appendChild(btn);
+      }
+
+      const grGrid = document.getElementById("gradient-grid");
+      grGrid.textContent = "";
+      for (const g of GRADIENTS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "nt-swatch" + (g.light ? " nt-swatch-light" : "") + (ntState.bgPreset === g.id ? " active" : "");
+        if (g.css) btn.style.backgroundImage = g.css;
+        const lbl = document.createElement("span");
+        lbl.className = "nt-swatch-lbl";
+        lbl.textContent = g.label;
+        btn.appendChild(lbl);
+        btn.addEventListener("click", () => setPreset(g.id));
+        grGrid.appendChild(btn);
+      }
+    }
+
+    function renderShortcuts() {
+      const grid = document.getElementById("shortcut-grid");
+      grid.textContent = "";
+      for (const sc of (ntState.shortcuts || [])) {
+        const tile = document.createElement("div");
+        tile.className = "nt-tile";
+        tile.setAttribute("role", "button");
+        tile.tabIndex = 0;
+
+        const icon = document.createElement("div");
+        icon.className = "nt-tile-icon";
+        icon.style.background = sc.color || "var(--accent)";
+        icon.textContent = sc.monogram || "S";
+
+        const label = document.createElement("div");
+        label.className = "nt-tile-label";
+        label.textContent = sc.title;
+
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "nt-tile-rm";
+        rm.textContent = "×";
+        rm.title = "Remove shortcut";
+        rm.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeShortcut(sc.id);
+        });
+
+        tile.append(icon, label, rm);
+        tile.addEventListener("click", () => navPage(sc.url));
+        tile.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") navPage(sc.url);
+        });
+        grid.appendChild(tile);
+      }
+
+      if ((ntState.shortcuts || []).length < 12) {
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "nt-tile";
+        const icon = document.createElement("div");
+        icon.className = "nt-tile-icon nt-tile-add";
+        icon.textContent = "+";
+        const label = document.createElement("div");
+        label.className = "nt-tile-label";
+        label.textContent = "Add Site";
+        add.append(icon, label);
+        add.addEventListener("click", () => {
+          document.getElementById("sc-err").classList.add("is-hidden");
+          document.getElementById("sc-title").value = "";
+          document.getElementById("sc-url").value = "";
+          document.getElementById("shortcut-modal").classList.add("open");
+          document.getElementById("sc-url").focus();
+        });
+        grid.appendChild(add);
+      }
+    }
+
+    function applyState(s) {
+      ntState = s;
+      document.documentElement.classList.toggle("dark", !!s.darkMode);
+      const eng = s.defaultSearchEngine || "duckduckgo";
+      document.getElementById("engine-tag").textContent = eng;
+      applyBackground();
+      renderSwatches();
+      renderShortcuts();
+    }
+
+    async function loadNewTab() {
+      try {
+        const res = await apiFetch("/api/newtab");
+        const data = await res.json();
+        if (res.ok) applyState(data);
+      } catch (err) {}
+    }
+
+    async function setPreset(preset) {
+      const res = await apiFetch("/api/newtab/background", {
+        method: "POST",
+        body: JSON.stringify({ preset }),
+      });
+      const data = await res.json();
+      if (res.ok && data.state) applyState(data.state);
+      else showPanelMsg(data.error || "Could not change background.", true);
+    }
+
+    async function removeShortcut(id) {
+      const res = await apiFetch("/api/newtab/shortcuts/remove", {
+        method: "POST",
+        body: JSON.stringify({ id }),
+      });
+      const data = await res.json();
+      if (res.ok && data.state) applyState(data.state);
+    }
+
+    document.querySelectorAll("[data-nav]").forEach((btn) => {
+      btn.addEventListener("click", () => navPage(btn.getAttribute("data-nav")));
+    });
+    document.getElementById("search-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const q = document.getElementById("search-input").value.trim();
+      if (!q) return;
+      await apiFetch("/api/newtab/search", {
+        method: "POST",
+        body: JSON.stringify({ query: q }),
+      });
+    });
+
+    const panel = document.getElementById("customize-panel");
+    document.getElementById("customize-btn").addEventListener("click", () => {
+      panel.classList.toggle("is-hidden");
+    });
+    document.getElementById("panel-close").addEventListener("click", () => {
+      panel.classList.add("is-hidden");
+    });
+    document.getElementById("btn-upload-img").addEventListener("click", () => {
+      document.getElementById("file-input").click();
+    });
+    document.getElementById("file-input").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      if (file.size > 8 * 1024 * 1024) {
+        showPanelMsg("For files over 8 MB, click Browse PC so it can be resized directly.", true);
+        return;
+      }
+      showPanelMsg("Resizing and saving image...");
+      try {
+        const buf = await file.arrayBuffer();
+        const res = await fetch("/api/newtab/upload", {
+          method: "POST",
+          headers: {
+            "X-Kestrel-WebUI-Token": CSRF_TOKEN,
+            "Content-Type": file.type || "application/octet-stream",
+          },
+          body: buf,
+        });
+        const data = await res.json();
+        if (res.ok && data.state) {
+          applyState(data.state);
+          showPanelMsg("Background resized & saved.");
+        } else {
+          showPanelMsg(data.error || "Failed to process image.", true);
+        }
+      } catch (err) {
+        showPanelMsg("Upload failed.", true);
+      }
+    });
+    document.getElementById("btn-native-pick").addEventListener("click", async () => {
+      const res = await apiFetch("/api/newtab/pick-wallpaper", { method: "POST" });
+      const data = await res.json();
+      if (data.error) showPanelMsg(data.error, true);
+      else if (data.state) applyState(data.state);
+    });
+    document.getElementById("btn-clear-img").addEventListener("click", async () => {
+      const res = await apiFetch("/api/newtab/background", {
+        method: "POST",
+        body: JSON.stringify({ clearCustom: true }),
+      });
+      const data = await res.json();
+      if (res.ok && data.state) {
+        applyState(data.state);
+        showPanelMsg("Custom image removed.");
+      }
+    });
+    document.getElementById("btn-reset-shortcuts").addEventListener("click", async () => {
+      const res = await apiFetch("/api/newtab/shortcuts/reset", { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.state) {
+        applyState(data.state);
+        showPanelMsg("Shortcuts reset to defaults.");
+      }
+    });
+
+    document.getElementById("sc-cancel").addEventListener("click", () => {
+      document.getElementById("shortcut-modal").classList.remove("open");
+    });
+    document.getElementById("shortcut-modal").addEventListener("click", (e) => {
+      if (e.target.id === "shortcut-modal") e.target.classList.remove("open");
+    });
+    document.getElementById("sc-save").addEventListener("click", async () => {
+      const title = document.getElementById("sc-title").value.trim();
+      const url = document.getElementById("sc-url").value.trim();
+      const errEl = document.getElementById("sc-err");
+      const res = await apiFetch("/api/newtab/shortcuts/add", {
+        method: "POST",
+        body: JSON.stringify({ title, url }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || "Invalid URL.";
+        errEl.classList.remove("is-hidden");
+        return;
+      }
+      if (data.state) applyState(data.state);
+      document.getElementById("shortcut-modal").classList.remove("open");
+    });
+
+    updateClock();
+    setInterval(updateClock, 15000);
+    if (new URLSearchParams(window.location.search).get("customize") === "1") {
+      panel.classList.remove("is-hidden");
+    }
+    loadNewTab();
+  </script>
+</body>
+</html>

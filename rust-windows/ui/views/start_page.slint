@@ -127,9 +127,9 @@ export component StartPage inherits Rectangle {
                             background: Theme.bg-card;
                             border-width: Theme.border-focus;
                             border-color: search-box.has-focus ? Theme.accent-primary : Theme.border-hairline;
-                            drop-shadow-blur: 14px;
-                            drop-shadow-offset-y: 4px;
-                            drop-shadow-color: Theme.shadow-popup;
+                            drop-shadow-blur: Theme.shadow-tooltip-blur;
+                            drop-shadow-offset-y: Theme.shadow-tooltip-offset-y;
+                            drop-shadow-color: Theme.shadow-tooltip-color;
 
                             HorizontalLayout {
                                 padding-left: 18px;
@@ -358,9 +358,9 @@ export component StartPage inherits Rectangle {
                                 background: add-sc-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-card;
                                 border-width: Theme.border-thin;
                                 border-color: add-sc-touch.has-hover ? Theme.accent-primary : Theme.border-hairline;
-                                drop-shadow-blur: 10px;
-                                drop-shadow-offset-y: 2px;
-                                drop-shadow-color: Theme.shadow-popup;
+                                drop-shadow-blur: Theme.shadow-tooltip-blur;
+                                drop-shadow-offset-y: Theme.shadow-tooltip-offset-y;
+                                drop-shadow-color: Theme.shadow-tooltip-color;
                                 animate background { duration: Theme.anim-fast; }
 
                                 add-sc-touch := TouchArea {
@@ -451,9 +451,9 @@ export component StartPage inherits Rectangle {
                 : Theme.bg-card);
         border-width: Theme.border-thin;
         border-color: (root.customize-active || cust-touch.has-hover) ? Theme.accent-primary : Theme.border-hairline;
-        drop-shadow-blur: 14px;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-color: Theme.shadow-popup;
+        drop-shadow-blur: Theme.shadow-tooltip-blur;
+        drop-shadow-offset-y: Theme.shadow-tooltip-offset-y;
+        drop-shadow-color: Theme.shadow-tooltip-color;
         animate background, border-color { duration: Theme.anim-fast; }
 
         cust-touch := TouchArea {

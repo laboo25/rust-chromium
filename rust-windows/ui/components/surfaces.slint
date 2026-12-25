@@ -236,18 +236,36 @@ export component DrawerHeader inherits HorizontalLayout {
 }
 
 export component PopupCard inherits Rectangle {
-    border-radius: Theme.radius-lg;
+    in property <bool> floating-over-webview: false;
+    border-radius: Theme.radius-popup;
     background: Theme.bg-popover;
-    border-width: Theme.border-thin;
-    border-color: Theme.border-hairline;
-    drop-shadow-blur: 32px;
-    drop-shadow-offset-y: 12px;
-    drop-shadow-color: Theme.shadow-card;
+    // When floating over a native CEF WebView, Win32 PopupShadowWindow draws the true
+    // feathered drop shadow and crisp anti-aliased edge seam so Slint never clips a flat
+    // gray box behind rounded corners.
+    border-width: root.floating-over-webview ? 0px : Theme.border-popover-width;
+    border-color: root.floating-over-webview ? transparent : Theme.border-popover;
+    drop-shadow-blur: root.floating-over-webview ? 0px : Theme.shadow-popup-blur;
+    drop-shadow-offset-y: root.floating-over-webview ? 0px : Theme.shadow-popup-offset-y;
+    drop-shadow-color: root.floating-over-webview ? transparent : Theme.shadow-popup-color;
 
     TouchArea {
         width: 100%;
         height: 100%;
     }
+
+    @children
+}
+
+export component FloatingTooltipSurface inherits Rectangle {
+    in property <bool> floating-over-webview: true;
+    border-radius: Theme.radius-tooltip;
+    background: Theme.bg-popover;
+    border-width: root.floating-over-webview ? 0px : Theme.border-popover-width;
+    border-color: root.floating-over-webview ? transparent : Theme.border-popover;
+    drop-shadow-blur: root.floating-over-webview ? 0px : Theme.shadow-tooltip-blur;
+    drop-shadow-offset-y: root.floating-over-webview ? 0px : Theme.shadow-tooltip-offset-y;
+    drop-shadow-color: root.floating-over-webview ? transparent : Theme.shadow-tooltip-color;
+    clip: true;
 
     @children
 }
