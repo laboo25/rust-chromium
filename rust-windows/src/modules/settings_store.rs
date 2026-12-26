@@ -69,6 +69,34 @@ fn default_bg_preset() -> String {
     "default".to_string()
 }
 
+fn default_theme_mode() -> String {
+    "light".to_string()
+}
+
+fn default_accent_color() -> String {
+    "blue".to_string()
+}
+
+fn default_theme_surface() -> String {
+    "default".to_string()
+}
+
+fn default_ui_density() -> String {
+    "comfortable".to_string()
+}
+
+fn default_corner_style() -> String {
+    "rounded".to_string()
+}
+
+fn default_font_size() -> u16 {
+    13
+}
+
+fn default_page_zoom() -> u16 {
+    100
+}
+
 fn default_true() -> bool {
     true
 }
@@ -84,6 +112,24 @@ pub struct RecentWallpaper {
 #[serde(default)]
 pub struct BrowserSettings {
     pub dark_mode: bool,
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String, // "light" | "dark" | "system"
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String, // "blue"|"indigo"|"purple"|"pink"|"rose"|"orange"|"amber"|"green"|"teal"
+    #[serde(default = "default_theme_surface")]
+    pub theme_surface: String, // "default"|"graphite"|"slate"|"nord"|"warm"
+    #[serde(default = "default_ui_density")]
+    pub ui_density: String, // "compact"|"comfortable"|"spacious"
+    #[serde(default = "default_corner_style")]
+    pub corner_style: String, // "sharp"|"rounded"|"pill"
+    #[serde(default = "default_font_size")]
+    pub font_size: u16, // 12..=16
+    #[serde(default = "default_page_zoom")]
+    pub page_zoom_default: u16, // 75|90|100|110|125|150
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
+    pub high_contrast: bool,
     pub developer_mode: bool,
     pub default_search_engine: String,
     pub show_home_button: bool,
@@ -107,6 +153,10 @@ pub struct BrowserSettings {
     pub download_max_connections: u8,
     #[serde(default = "default_true")]
     pub download_auto_chunk: bool,
+    #[serde(default = "default_true")]
+    pub download_smart_parallel: bool,
+    #[serde(default)]
+    pub download_max_parallel_files: u8, // 0 = Auto (by internet speed), 1..=6
     pub extension_prefs: HashMap<String, ExtensionPermissionPrefs>,
     pub disabled_extensions: Vec<String>,
     pub pinned_extensions: Vec<String>,
@@ -119,6 +169,15 @@ impl Default for BrowserSettings {
     fn default() -> Self {
         Self {
             dark_mode: false,
+            theme_mode: default_theme_mode(),
+            accent_color: default_accent_color(),
+            theme_surface: default_theme_surface(),
+            ui_density: default_ui_density(),
+            corner_style: default_corner_style(),
+            font_size: default_font_size(),
+            page_zoom_default: default_page_zoom(),
+            reduce_motion: false,
+            high_contrast: false,
             developer_mode: false,
             default_search_engine: "duckduckgo".to_string(),
             show_home_button: true,
@@ -136,6 +195,8 @@ impl Default for BrowserSettings {
             ask_where_to_save: false,
             download_max_connections: 0,
             download_auto_chunk: true,
+            download_smart_parallel: true,
+            download_max_parallel_files: 0,
             extension_prefs: HashMap::new(),
             disabled_extensions: Vec::new(),
             pinned_extensions: Vec::new(),
@@ -143,6 +204,55 @@ impl Default for BrowserSettings {
             external_protocol_allowlist: Vec::new(),
         }
     }
+}
+
+/// Detects the OS app theme on Windows without extra crates (falls back to false elsewhere).
+#[cfg(target_os = "windows")]
+pub fn detect_system_dark_mode() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "/v",
+            "AppsUseLightTheme",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    if let Ok(o) = out {
+        let s = String::from_utf8_lossy(&o.stdout);
+        return s.contains("0x0");
+    }
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn detect_system_dark_mode() -> bool {
+    false
+}
+
+pub fn resolve_effective_dark_mode(settings: &BrowserSettings) -> bool {
+    match settings.theme_mode.as_str() {
+        "dark" => true,
+        "light" => false,
+        "system" => detect_system_dark_mode(),
+        _ => settings.dark_mode,
+    }
+}
+
+pub fn reset_appearance_defaults(s: &mut BrowserSettings) {
+    s.theme_mode = default_theme_mode();
+    s.dark_mode = false;
+    s.accent_color = default_accent_color();
+    s.theme_surface = default_theme_surface();
+    s.ui_density = default_ui_density();
+    s.corner_style = default_corner_style();
+    s.font_size = default_font_size();
+    s.page_zoom_default = default_page_zoom();
+    s.reduce_motion = false;
+    s.high_contrast = false;
+    s.show_home_button = true;
 }
 
 pub fn default_download_dir() -> PathBuf {

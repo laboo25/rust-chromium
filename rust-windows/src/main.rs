@@ -22,7 +22,8 @@ use modules::browser_engine::{
 use modules::command_bus::{BrowserCommand, CommandBusModule};
 use modules::crash_reporter::{self, CrashReporterModule};
 use modules::download_engine::{
-    cleanup_part_dir, probe_boost_eligibility, spawn_managed_download, DownloadControlMap,
+    cleanup_part_dir, notify_download_queue, probe_boost_eligibility, spawn_managed_download,
+    DownloadControlMap,
 };
 use modules::download_store::{
     filename_from_url, format_bytes, format_eta, format_speed, now_unix, DownloadStoreModule,
@@ -38,7 +39,8 @@ use modules::popup_shadow::{PopupShadowWindow, ShadowPreset};
 use modules::settings_store::{
     builtin_wallpaper_bytes, decode_and_resize_wallpaper_bytes, effective_download_dir,
     is_builtin_wallpaper_preset, pick_download_folder, remove_old_wallpaper_files,
-    save_recent_wallpaper_from_path, SettingsStoreModule, WALLPAPER_MAX_FILE_BYTES,
+    resolve_effective_dark_mode, save_recent_wallpaper_from_path, BrowserSettings,
+    SettingsStoreModule, WALLPAPER_MAX_FILE_BYTES,
 };
 use modules::tab_manager::{derive_tab_title, TabManagerModule};
 use modules::webui_server::{
@@ -48,6 +50,19 @@ use modules::webui_server::{
 use registry::{is_internal_url, normalize_site_host, BrowserModule, ModuleRegistry, APP_VERSION};
 
 slint::include_modules!();
+
+fn apply_appearance_to_ui(ui: &AppWindow, eng: &BrowserEngineModule, s: &BrowserSettings) {
+    let effective_dark = resolve_effective_dark_mode(s);
+    let theme = ui.global::<Theme>();
+    theme.set_dark_mode(effective_dark);
+    theme.set_accent_preset(SharedString::from(s.accent_color.as_str()));
+    theme.set_surface_preset(SharedString::from(s.theme_surface.as_str()));
+    theme.set_corner_preset(SharedString::from(s.corner_style.as_str()));
+    theme.set_density_preset(SharedString::from(s.ui_density.as_str()));
+    theme.set_reduce_motion(s.reduce_motion);
+    theme.set_high_contrast(s.high_contrast);
+    eng.set_dark_mode(effective_dark);
+}
 
 struct PendingDownloadBoost {
     id: String,
@@ -1440,6 +1455,8 @@ fn start_managed_download_url(ctx: &AppCtx, raw_url: &str, requested_connections
         is_incog,
         settings.download_auto_chunk,
         req_conns,
+        settings.download_smart_parallel,
+        settings.download_max_parallel_files,
         None,
         ctx.ds.clone(),
         ctx.direct_download_controls.clone(),
@@ -1473,6 +1490,9 @@ fn pause_download_by_id(ctx: &AppCtx, id: &str) -> bool {
                 handled = true;
             }
         }
+        if handled {
+            notify_download_queue();
+        }
     }
     handled
 }
@@ -1493,10 +1513,12 @@ fn resume_download_by_id(ctx: &AppCtx, id: &str) -> bool {
                 .and_then(|map| map.get(id).cloned())
                 .map(|ctrl| {
                     ctrl.paused.store(false, Ordering::Relaxed);
+                    ctrl.bypass_queue.store(true, Ordering::Relaxed);
                     true
                 })
                 .unwrap_or(false);
             if resumed_live {
+                notify_download_queue();
                 handled = true;
             } else {
                 // Workers exited after pause or browser restart — resume from exact .part offsets.
@@ -1520,6 +1542,8 @@ fn resume_download_by_id(ctx: &AppCtx, id: &str) -> bool {
                         is_incog,
                         settings.download_auto_chunk,
                         req_conns,
+                        settings.download_smart_parallel,
+                        settings.download_max_parallel_files,
                         Some(rec),
                         ctx.ds.clone(),
                         ctx.direct_download_controls.clone(),
@@ -1547,7 +1571,9 @@ fn cancel_download_by_id(ctx: &AppCtx, id: &str) {
                     true
                 })
                 .unwrap_or(false);
-            if !signaled_live {
+            if signaled_live {
+                notify_download_queue();
+            } else {
                 cleanup_part_dir(&rec.part_dir);
                 ctx.ds.update_direct_download(id, |d| {
                     d.status = "canceled".to_string();
@@ -1583,12 +1609,13 @@ fn retry_download_by_id(ctx: &AppCtx, id: &str) {
 
 fn remove_download_by_id(ctx: &AppCtx, id: &str, delete_file: bool) {
     if let Some(rec) = ctx.ds.get(id) {
-        if rec.status == "in_progress" || rec.status == "paused" {
+        if rec.status == "in_progress" || rec.status == "paused" || rec.status == "queued" {
             if let Some(cef_id) = rec.cef_id {
                 let _ = ctx.eng.cancel_download(cef_id);
             } else if let Ok(map) = ctx.direct_download_controls.lock() {
                 if let Some(ctrl) = map.get(id) {
                     ctrl.canceled.store(true, Ordering::Relaxed);
+                    notify_download_queue();
                 }
             }
         }
@@ -2062,9 +2089,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.set_crash_report_body(SharedString::from(report.body.as_str()));
         app.set_crash_report_path(SharedString::from(report.path.display().to_string()));
     }
-    app.global::<Theme>()
-        .set_dark_mode(initial_settings.dark_mode);
-    engine_arc.set_dark_mode(initial_settings.dark_mode);
+    apply_appearance_to_ui(&app, &engine_arc, &initial_settings);
 
     let ctx = AppCtx {
         app_weak: app.as_weak(),
@@ -5253,9 +5278,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_toggle_theme_requested(move || {
             if let Some(ui) = c.ui() {
                 let next = !ui.global::<Theme>().get_dark_mode();
-                ui.global::<Theme>().set_dark_mode(next);
-                c.ss.update(|s| s.dark_mode = next);
-                c.eng.set_dark_mode(next);
+                let updated = c.ss.update(|s| {
+                    s.dark_mode = next;
+                    s.theme_mode = if next {
+                        "dark".to_string()
+                    } else {
+                        "light".to_string()
+                    };
+                });
+                apply_appearance_to_ui(&ui, &c.eng, &updated);
             }
         });
     }
@@ -7116,8 +7147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         } => {
                             let s = c.ss.get();
                             if dark_mode_changed {
-                                ui.global::<Theme>().set_dark_mode(s.dark_mode);
-                                c.eng.set_dark_mode(s.dark_mode);
+                                apply_appearance_to_ui(&ui, &c.eng, &s);
                             }
                             if privacy_changed {
                                 c.eng.set_privacy_preferences(
@@ -7314,6 +7344,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             boost.is_incognito,
                             true,
                             boost.connections,
+                            settings.download_smart_parallel,
+                            settings.download_max_parallel_files,
                             None,
                             c.ds.clone(),
                             c.direct_download_controls.clone(),
@@ -8500,7 +8532,9 @@ fn sync_ui_from_state(
             .into_iter()
             .filter(|d| {
                 let filter_ok = match dl_filter.as_str() {
-                    "active" => d.status == "in_progress" || d.status == "paused",
+                    "active" => {
+                        d.status == "in_progress" || d.status == "paused" || d.status == "queued"
+                    }
                     "completed" => d.status == "completed",
                     "interrupted" => d.status == "interrupted" || d.status == "canceled",
                     _ => true,
@@ -8512,7 +8546,7 @@ fn sync_ui_from_state(
             })
             .map(|d| {
                 let is_active = d.status == "in_progress";
-                let is_paused = d.status == "paused";
+                let is_paused = d.status == "paused" || d.status == "queued";
                 let is_completed = d.status == "completed";
                 let can_retry = d.status == "interrupted" || d.status == "canceled";
                 // Only hit the filesystem when the Downloads UI is actually open.
@@ -8559,6 +8593,7 @@ fn sync_ui_from_state(
                             "Downloading".to_string()
                         }
                     }
+                    "queued" => "Queued".to_string(),
                     "paused" => "Paused".to_string(),
                     "completed" => "Completed".to_string(),
                     "canceled" => "Canceled".to_string(),

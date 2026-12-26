@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::modules::bookmark_store::BookmarkStoreModule;
+use crate::modules::download_engine::{network_snapshot, notify_download_queue};
 use crate::modules::download_store::{format_bytes, format_eta, format_speed, DownloadStoreModule};
 use crate::modules::extension_host::{
     build_extension_polyfill_js, replace_msg_tokens, BackgroundSpec, ExtensionHostModule,
@@ -22,10 +23,11 @@ use crate::modules::password_store::{
 };
 use crate::modules::settings_store::{
     activate_recent_wallpaper, active_recent_wallpaper_id, builtin_wallpaper_bytes,
-    builtin_wallpaper_thumb_bytes, effective_download_dir, is_builtin_wallpaper_preset,
-    is_valid_bg_preset, prune_and_migrate_recent_wallpapers, recent_wallpaper_path,
-    recent_wallpaper_thumb_path, remove_old_wallpaper_files, remove_recent_wallpaper,
-    save_recent_wallpaper_bytes, SettingsStoreModule, WALLPAPER_MAX_RECENT,
+    builtin_wallpaper_thumb_bytes, detect_system_dark_mode, effective_download_dir,
+    is_builtin_wallpaper_preset, is_valid_bg_preset, prune_and_migrate_recent_wallpapers,
+    recent_wallpaper_path, recent_wallpaper_thumb_path, remove_old_wallpaper_files,
+    remove_recent_wallpaper, reset_appearance_defaults, resolve_effective_dark_mode,
+    save_recent_wallpaper_bytes, BrowserSettings, SettingsStoreModule, WALLPAPER_MAX_RECENT,
 };
 use crate::modules::tab_manager::{
     derive_tab_title, normalize_omnibox_input_with_engine, TabManagerModule,
@@ -340,10 +342,12 @@ impl ExtMessageHub {
 static WEBUI_BASE_URL: OnceLock<String> = OnceLock::new();
 
 pub fn is_cef_webui_url(url: &str) -> bool {
+    let settings_url = internal_url("settings");
     url == internal_url("history")
         || url == internal_url("passwords")
         || url == internal_url("site-data")
-        || url == internal_url("settings")
+        || url == settings_url
+        || url.starts_with(&format!("{}/", settings_url))
         || url == internal_url("start")
         || url == internal_url("customize")
         || url == internal_url("downloads")
@@ -351,14 +355,23 @@ pub fn is_cef_webui_url(url: &str) -> bool {
 
 pub fn resolve_cef_url_for_internal(url: &str) -> Option<String> {
     let base = WEBUI_BASE_URL.get()?;
+    let settings_url = internal_url("settings");
     if url == internal_url("history") {
         Some(format!("{}/history", base))
     } else if url == internal_url("passwords") {
         Some(format!("{}/passwords", base))
     } else if url == internal_url("site-data") {
         Some(format!("{}/site-data", base))
-    } else if url == internal_url("settings") {
+    } else if url == settings_url {
         Some(format!("{}/settings", base))
+    } else if let Some(sub) = url.strip_prefix(&format!("{}/", settings_url)) {
+        let slug = sub.trim_matches('/').split('?').next().unwrap_or("");
+        match slug {
+            "appearance" | "search" | "privacy" | "downloads" | "about" => {
+                Some(format!("{}/settings/{}", base, slug))
+            }
+            _ => Some(format!("{}/settings", base)),
+        }
     } else if url == internal_url("start") {
         Some(format!("{}/start", base))
     } else if url == internal_url("customize") {
@@ -843,19 +856,23 @@ fn handle_connection(
             write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
         }
         ("GET", "/site-data") => {
-            let rendered = render_webui_template(SITE_DATA_HTML_TEMPLATE, csrf_token, ss.get().dark_mode);
+            let rendered = render_webui_template_for_settings(SITE_DATA_HTML_TEMPLATE, csrf_token, &ss.get());
             write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
         }
         ("GET", "/settings") => {
-            let rendered = render_webui_template(SETTINGS_HTML_TEMPLATE, csrf_token, ss.get().dark_mode);
+            let rendered = render_webui_template_for_settings(SETTINGS_HTML_TEMPLATE, csrf_token, &ss.get());
+            write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
+        }
+        ("GET", p) if p.starts_with("/settings/") => {
+            let rendered = render_webui_template_for_settings(SETTINGS_HTML_TEMPLATE, csrf_token, &ss.get());
             write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
         }
         ("GET", "/start") => {
-            let rendered = render_webui_template(START_HTML_TEMPLATE, csrf_token, ss.get().dark_mode);
+            let rendered = render_webui_template_for_settings(START_HTML_TEMPLATE, csrf_token, &ss.get());
             write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
         }
         ("GET", "/downloads") => {
-            let rendered = render_webui_template(DOWNLOADS_HTML_TEMPLATE, csrf_token, ss.get().dark_mode);
+            let rendered = render_webui_template_for_settings(DOWNLOADS_HTML_TEMPLATE, csrf_token, &ss.get());
             write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
         }
         ("GET", "/wallpapers/custom") => {
@@ -1588,15 +1605,54 @@ fn header_value<'a>(header_str: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
-fn render_webui_template(template: &str, csrf_token: &str, dark_mode: bool) -> String {
-    let html_class = if dark_mode { "dark" } else { "" };
+fn render_webui_template_for_settings(
+    template: &str,
+    csrf_token: &str,
+    s: &BrowserSettings,
+) -> String {
+    let mut classes: Vec<&str> = Vec::new();
+    if s.dark_mode {
+        classes.push("dark");
+    }
+    if s.reduce_motion {
+        classes.push("reduce-motion");
+    }
+    if s.high_contrast {
+        classes.push("high-contrast");
+    }
+    let html_class = classes.join(" ");
+    let accent = match s.accent_color.as_str() {
+        "indigo" | "purple" | "pink" | "rose" | "orange" | "amber" | "green" | "teal" => {
+            s.accent_color.as_str()
+        }
+        _ => "blue",
+    };
+    let surface = match s.theme_surface.as_str() {
+        "graphite" | "slate" | "nord" | "warm" => s.theme_surface.as_str(),
+        _ => "default",
+    };
+    let density = match s.ui_density.as_str() {
+        "compact" | "spacious" => s.ui_density.as_str(),
+        _ => "comfortable",
+    };
+    let corners = match s.corner_style.as_str() {
+        "sharp" | "pill" => s.corner_style.as_str(),
+        _ => "rounded",
+    };
+    let fs_scale = (s.font_size.clamp(12, 16) as f32) / 13.0;
+    let html_open = format!(
+        "<html lang=\"en\" class=\"{}\" data-accent=\"{}\" data-surface=\"{}\" data-density=\"{}\" data-corners=\"{}\" style=\"--fs-scale: {:.3};\">",
+        html_class, accent, surface, density, corners, fs_scale
+    );
+
     template
+        .replace("<html lang=\"en\" class=\"{{HTML_CLASS}}\">", &html_open)
         .replace("{{BRAND_NAME}}", APP_NAME)
         .replace("{{BRAND_DISPLAY_NAME}}", APP_DISPLAY_NAME)
         .replace("{{BRAND_SCHEME}}", INTERNAL_SCHEME)
         .replace("{{APP_VERSION}}", APP_VERSION)
         .replace("{{WEBUI_CSRF_TOKEN}}", csrf_token)
-        .replace("{{HTML_CLASS}}", html_class)
+        .replace("{{HTML_CLASS}}", &html_class)
 }
 
 fn write_cached_image(stream: &mut TcpStream, content_type: &str, body: &[u8]) {
@@ -1911,10 +1967,20 @@ fn handle_settings_api(
     if !verify_webui_request(stream, header_str, csrf_token) {
         return;
     }
-    let build_payload = |s: &crate::modules::settings_store::BrowserSettings| {
+    let build_payload = |s: &BrowserSettings| {
         serde_json::json!({
             "appVersion": APP_VERSION,
             "darkMode": s.dark_mode,
+            "themeMode": s.theme_mode,
+            "systemDarkMode": detect_system_dark_mode(),
+            "accentColor": s.accent_color,
+            "themeSurface": s.theme_surface,
+            "uiDensity": s.ui_density,
+            "cornerStyle": s.corner_style,
+            "fontSize": s.font_size.clamp(12, 16),
+            "pageZoomDefault": s.page_zoom_default,
+            "reduceMotion": s.reduce_motion,
+            "highContrast": s.high_contrast,
             "developerMode": s.developer_mode,
             "defaultSearchEngine": s.default_search_engine,
             "showHomeButton": s.show_home_button,
@@ -1948,9 +2014,71 @@ fn handle_settings_api(
             let mut engine_changed = false;
             let mut download_changed = false;
             let updated = ss.update(|s| {
-                if let Some(b) = v.get("darkMode").and_then(|x| x.as_bool()) {
+                if let Some(mode) = v.get("themeMode").and_then(|x| x.as_str()) {
+                    if matches!(mode, "light" | "dark" | "system") {
+                        s.theme_mode = mode.to_string();
+                        let next_dark = resolve_effective_dark_mode(s);
+                        if s.dark_mode != next_dark {
+                            s.dark_mode = next_dark;
+                        }
+                        dark_mode_changed = true;
+                    }
+                } else if let Some(b) = v.get("darkMode").and_then(|x| x.as_bool()) {
                     if s.dark_mode != b {
                         s.dark_mode = b;
+                    }
+                    s.theme_mode = if b { "dark".to_string() } else { "light".to_string() };
+                    dark_mode_changed = true;
+                }
+                if let Some(ac) = v.get("accentColor").and_then(|x| x.as_str()) {
+                    if matches!(ac, "blue" | "indigo" | "purple" | "pink" | "rose" | "orange" | "amber" | "green" | "teal")
+                        && s.accent_color != ac
+                    {
+                        s.accent_color = ac.to_string();
+                        dark_mode_changed = true;
+                    }
+                }
+                if let Some(sf) = v.get("themeSurface").and_then(|x| x.as_str()) {
+                    if matches!(sf, "default" | "graphite" | "slate" | "nord" | "warm")
+                        && s.theme_surface != sf
+                    {
+                        s.theme_surface = sf.to_string();
+                        dark_mode_changed = true;
+                    }
+                }
+                if let Some(dn) = v.get("uiDensity").and_then(|x| x.as_str()) {
+                    if matches!(dn, "compact" | "comfortable" | "spacious") && s.ui_density != dn {
+                        s.ui_density = dn.to_string();
+                        dark_mode_changed = true;
+                    }
+                }
+                if let Some(cs) = v.get("cornerStyle").and_then(|x| x.as_str()) {
+                    if matches!(cs, "sharp" | "rounded" | "pill") && s.corner_style != cs {
+                        s.corner_style = cs.to_string();
+                        dark_mode_changed = true;
+                    }
+                }
+                if let Some(fsz) = v.get("fontSize").and_then(|x| x.as_u64()) {
+                    let clamped = (fsz as u16).clamp(12, 16);
+                    if s.font_size != clamped {
+                        s.font_size = clamped;
+                        dark_mode_changed = true;
+                    }
+                }
+                if let Some(zm) = v.get("pageZoomDefault").and_then(|x| x.as_u64()) {
+                    if matches!(zm, 75 | 90 | 100 | 110 | 125 | 150) {
+                        s.page_zoom_default = zm as u16;
+                    }
+                }
+                if let Some(b) = v.get("reduceMotion").and_then(|x| x.as_bool()) {
+                    if s.reduce_motion != b {
+                        s.reduce_motion = b;
+                        dark_mode_changed = true;
+                    }
+                }
+                if let Some(b) = v.get("highContrast").and_then(|x| x.as_bool()) {
+                    if s.high_contrast != b {
+                        s.high_contrast = b;
                         dark_mode_changed = true;
                     }
                 }
@@ -2013,6 +2141,23 @@ fn handle_settings_api(
                     privacy_changed,
                     engine_changed,
                     download_changed,
+                });
+            }
+            let json = serde_json::to_vec(&serde_json::json!({
+                "ok": true,
+                "settings": build_payload(&updated),
+            }))
+            .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/settings/reset-appearance") => {
+            let updated = ss.update(reset_appearance_defaults);
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::SettingsUpdated {
+                    dark_mode_changed: true,
+                    privacy_changed: false,
+                    engine_changed: false,
+                    download_changed: false,
                 });
             }
             let json = serde_json::to_vec(&serde_json::json!({
@@ -2436,6 +2581,7 @@ fn handle_downloads_api(
             let s = ss.get();
             let list = ds.list();
             let mut active_count = 0usize;
+            let mut queued_count = 0usize;
             let mut completed_count = 0usize;
             let mut total_speed: i64 = 0;
 
@@ -2445,6 +2591,8 @@ fn handle_downloads_api(
                     if rec.status == "in_progress" {
                         active_count += 1;
                         total_speed += rec.speed_bps.max(0);
+                    } else if rec.status == "queued" {
+                        queued_count += 1;
                     } else if rec.status == "completed" {
                         completed_count += 1;
                     }
@@ -2489,18 +2637,28 @@ fn handle_downloads_api(
                         "mode": if rec.mode.is_empty() { if rec.cef_id.is_some() { "cef" } else { "stream" } } else { rec.mode.as_str() },
                         "connections": rec.connections.max(1),
                         "supportsRange": rec.supports_range,
+                        "smartReason": rec.smart_reason,
                         "fileExists": file_exists,
                         "chunks": chunks,
                     })
                 })
                 .collect();
 
+            let net_snap = network_snapshot(s.download_max_parallel_files, s.download_smart_parallel);
             let payload = serde_json::json!({
-                "darkMode": s.dark_mode,
+                "darkMode": resolve_effective_dark_mode(&s),
                 "downloadDir": effective_download_dir(&s).to_string_lossy().to_string(),
                 "maxConnections": s.download_max_connections,
                 "autoChunk": s.download_auto_chunk,
+                "smartParallel": s.download_smart_parallel,
+                "maxParallelFiles": s.download_max_parallel_files,
+                "networkSpeedBps": net_snap.speed_bps,
+                "networkSpeedLabel": net_snap.speed_label,
+                "networkRttMs": net_snap.rtt_ms,
+                "networkTier": net_snap.tier_label,
+                "effectiveParallelLimit": net_snap.parallel_limit,
                 "activeCount": active_count,
+                "queuedCount": queued_count,
                 "completedCount": completed_count,
                 "totalSpeedBps": total_speed,
                 "totalSpeedLabel": if total_speed > 0 { format_speed(total_speed) } else { format!("{}/s", format_bytes(0)) },
@@ -2682,10 +2840,22 @@ fn handle_downloads_api(
                 })
                 .unwrap_or(0);
             let auto_chunk = v.get("autoChunk").and_then(|x| x.as_bool()).unwrap_or(true);
+            let smart_parallel = v
+                .get("smartParallel")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(true);
+            let max_parallel_files = v
+                .get("maxParallelFiles")
+                .and_then(|x| x.as_u64())
+                .map(|n| n.min(6) as u8)
+                .unwrap_or(0);
             ss.update(|s| {
                 s.download_max_connections = max_conns;
                 s.download_auto_chunk = auto_chunk;
+                s.download_smart_parallel = smart_parallel;
+                s.download_max_parallel_files = max_parallel_files;
             });
+            notify_download_queue();
             write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
         }
         _ => write_json_err(stream, "404 Not Found", "Unknown downloads endpoint"),

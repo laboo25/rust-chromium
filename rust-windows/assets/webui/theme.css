@@ -27,15 +27,16 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Consolas, monospace;
 
-  --fs-2xs: 11px;
-  --fs-xs: 11.5px;
-  --fs-sm: 12px;
-  --fs-ui: 12.5px;
-  --fs-md: 13px;
-  --fs-subhead: 13.5px;
-  --fs-title: 15px;
-  --fs-heading: 16px;
-  --fs-page: 18px;
+  --fs-scale: 1;
+  --fs-2xs: calc(11px * var(--fs-scale));
+  --fs-xs: calc(11.5px * var(--fs-scale));
+  --fs-sm: calc(12px * var(--fs-scale));
+  --fs-ui: calc(12.5px * var(--fs-scale));
+  --fs-md: calc(13px * var(--fs-scale));
+  --fs-subhead: calc(13.5px * var(--fs-scale));
+  --fs-title: calc(15px * var(--fs-scale));
+  --fs-heading: calc(16px * var(--fs-scale));
+  --fs-page: calc(18px * var(--fs-scale));
 
   --radius-sm: 7px;
   --radius-menu-item: 8px;
@@ -98,6 +99,50 @@ html.dark {
   --scrollbar-thumb-hover: rgba(245, 245, 247, 0.42);
   --scrollbar-thumb-active: rgba(245, 245, 247, 0.58);
 }
+
+/* Centralized Accent Presets (mirrored in ui/styles/theme.slint) */
+html[data-accent="indigo"] { --accent: #5856d6; --accent-hover: #4745c2; --accent-soft: rgba(88, 86, 214, 0.13); }
+html.dark[data-accent="indigo"] { --accent: #7a78ff; --accent-hover: #9695ff; --accent-soft: rgba(122, 120, 255, 0.2); }
+html[data-accent="purple"] { --accent: #9333ea; --accent-hover: #7e22ce; --accent-soft: rgba(147, 51, 234, 0.13); }
+html.dark[data-accent="purple"] { --accent: #bf5af2; --accent-hover: #d182f7; --accent-soft: rgba(191, 90, 242, 0.2); }
+html[data-accent="pink"] { --accent: #db2777; --accent-hover: #be185d; --accent-soft: rgba(219, 39, 119, 0.13); }
+html.dark[data-accent="pink"] { --accent: #ff4f9a; --accent-hover: #ff7ab2; --accent-soft: rgba(255, 79, 154, 0.2); }
+html[data-accent="rose"] { --accent: #e11d48; --accent-hover: #be123c; --accent-soft: rgba(225, 29, 72, 0.12); }
+html.dark[data-accent="rose"] { --accent: #ff5c77; --accent-hover: #ff8297; --accent-soft: rgba(255, 92, 119, 0.2); }
+html[data-accent="orange"] { --accent: #ea580c; --accent-hover: #c2410c; --accent-soft: rgba(234, 88, 12, 0.13); }
+html.dark[data-accent="orange"] { --accent: #ff8c38; --accent-hover: #ffa866; --accent-soft: rgba(255, 140, 56, 0.2); }
+html[data-accent="amber"] { --accent: #d97706; --accent-hover: #b45309; --accent-soft: rgba(217, 119, 6, 0.14); }
+html.dark[data-accent="amber"] { --accent: #ffb020; --accent-hover: #ffc555; --accent-soft: rgba(255, 176, 32, 0.2); }
+html[data-accent="green"] { --accent: #16a34a; --accent-hover: #15803d; --accent-soft: rgba(22, 163, 74, 0.13); }
+html.dark[data-accent="green"] { --accent: #30d158; --accent-hover: #5be07d; --accent-soft: rgba(48, 209, 88, 0.2); }
+html[data-accent="teal"] { --accent: #0d9488; --accent-hover: #0f766e; --accent-soft: rgba(13, 148, 136, 0.13); }
+html.dark[data-accent="teal"] { --accent: #2dd4bf; --accent-hover: #5eead4; --accent-soft: rgba(45, 212, 191, 0.18); }
+
+/* Centralized Surface Palettes (mirrored in ui/styles/theme.slint) */
+html[data-surface="graphite"] { --bg: #eff0f3; --surface: #f9f9fb; --chrome: #e4e5ea; --border: #d2d4dc; }
+html.dark[data-surface="graphite"] { --bg: #111113; --surface: #18181b; --chrome: #161619; --border: #2e2e34; }
+html[data-surface="slate"] { --bg: #eef2f7; --surface: #ffffff; --chrome: #e2e8f0; --border: #cbd5e1; }
+html.dark[data-surface="slate"] { --bg: #0f172a; --surface: #1e293b; --chrome: #172033; --border: #334155; }
+html[data-surface="nord"] { --bg: #eceff4; --surface: #f8f9fb; --chrome: #e5e9f0; --border: #d8dee9; }
+html.dark[data-surface="nord"] { --bg: #242933; --surface: #2e3440; --chrome: #292e39; --border: #434c5e; }
+html[data-surface="warm"] { --bg: #f6f3ee; --surface: #fffdf9; --chrome: #ede8df; --border: #ddd5c9; }
+html.dark[data-surface="warm"] { --bg: #191614; --surface: #231f1c; --chrome: #1f1b18; --border: #3b352f; }
+
+/* Centralized UI Density Presets */
+html[data-density="compact"] { --sidebar-width: 212px; --btn-height-sm: 25px; --btn-height-md: 30px; --space-lg: 12px; --space-xl: 18px; }
+html[data-density="spacious"] { --sidebar-width: 256px; --btn-height-sm: 32px; --btn-height-md: 38px; --space-lg: 20px; --space-xl: 28px; }
+
+/* Centralized Corner Radius Presets (mirrored in ui/styles/theme.slint) */
+html[data-corners="sharp"] { --radius-sm: 3px; --radius-menu-item: 4px; --radius-btn: 4px; --radius-md: 5px; --radius-lg: 7px; --radius-popup: 8px; --radius-xl: 10px; }
+html[data-corners="pill"] { --radius-sm: 10px; --radius-menu-item: 12px; --radius-btn: 999px; --radius-md: 16px; --radius-lg: 20px; --radius-popup: 20px; --radius-xl: 24px; }
+
+/* Accessibility & Motion Overrides */
+html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+html.high-contrast { --border: #8a8a93; --border-popover: rgba(0, 0, 0, 0.42); --muted: #424247; }
+html.dark.high-contrast { --border: #72727a; --border-popover: rgba(255, 255, 255, 0.42); --muted: #d1d1d6; }
 
 * { box-sizing: border-box; }
 

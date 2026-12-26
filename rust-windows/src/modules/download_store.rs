@@ -48,7 +48,7 @@ pub struct DownloadRecord {
     pub received_bytes: i64,
     pub percent: i32,
     pub speed_bps: i64,
-    pub status: String, // "in_progress" | "paused" | "completed" | "canceled" | "interrupted"
+    pub status: String, // "queued" | "in_progress" | "paused" | "completed" | "canceled" | "interrupted"
     pub error_message: String,
     pub started_at_unix: u64,
     pub completed_at_unix: Option<u64>,
@@ -61,6 +61,7 @@ pub struct DownloadRecord {
     pub chunks: Vec<DownloadChunk>,
     pub part_dir: String,
     pub etag: String,
+    pub smart_reason: String,
 }
 
 impl Default for DownloadRecord {
@@ -89,6 +90,7 @@ impl Default for DownloadRecord {
             chunks: Vec::new(),
             part_dir: String::new(),
             etag: String::new(),
+            smart_reason: String::new(),
         }
     }
 }
@@ -160,7 +162,9 @@ impl DownloadStoreModule {
             .read()
             .map(|r| {
                 r.iter()
-                    .filter(|d| d.status == "in_progress" || d.status == "paused")
+                    .filter(|d| {
+                        d.status == "in_progress" || d.status == "paused" || d.status == "queued"
+                    })
                     .count()
             })
             .unwrap_or(0)
@@ -363,6 +367,7 @@ impl DownloadStoreModule {
                     chunks: Vec::new(),
                     part_dir: String::new(),
                     etag: String::new(),
+                    smart_reason: String::new(),
                 };
                 list.insert(0, rec);
                 if list.len() > 250 {
@@ -454,7 +459,9 @@ impl DownloadStoreModule {
 
     pub fn clear_finished(&self) {
         let active_cef_ids: HashSet<u32> = if let Ok(mut list) = self.records.write() {
-            list.retain(|d| d.status == "in_progress" || d.status == "paused");
+            list.retain(|d| {
+                d.status == "in_progress" || d.status == "paused" || d.status == "queued"
+            });
             if list.capacity() > list.len().saturating_mul(2).max(64) {
                 list.shrink_to_fit();
             }
@@ -538,8 +545,11 @@ impl BrowserModule for DownloadStoreModule {
                     for rec in &mut parsed {
                         rec.cef_id = None;
                         rec.speed_bps = 0;
-                        if rec.status == "in_progress" || rec.status == "paused" {
-                            if rec.mode == "chunked" && rec.supports_range && !rec.part_dir.is_empty() {
+                        if rec.status == "in_progress" || rec.status == "paused" || rec.status == "queued" {
+                            if rec.status == "queued" {
+                                rec.status = "paused".to_string();
+                                rec.error_message = "Queued across browser restart — click Resume to continue.".to_string();
+                            } else if rec.mode == "chunked" && rec.supports_range && !rec.part_dir.is_empty() {
                                 // Preserve exact chunk progress across restarts so Resume picks up where it left off.
                                 rec.status = "paused".to_string();
                                 for ch in &mut rec.chunks {

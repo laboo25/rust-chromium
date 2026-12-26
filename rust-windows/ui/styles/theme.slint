@@ -2,6 +2,12 @@
 
 export global Theme {
     in-out property <bool> dark-mode: false;
+    in-out property <string> accent-preset: "blue";
+    in-out property <string> surface-preset: "default";
+    in-out property <string> corner-preset: "rounded";
+    in-out property <string> density-preset: "comfortable";
+    in-out property <bool> reduce-motion: false;
+    in-out property <bool> high-contrast: false;
 
     // ------------------------------------------------------------------
     // Brand & Internal URL Registry
@@ -16,6 +22,7 @@ export global Theme {
     out property <string> url-bookmarks: "kestrel://bookmarks";
     out property <string> url-downloads: "kestrel://downloads";
     out property <string> url-settings: "kestrel://settings";
+    out property <string> url-settings-appearance: "kestrel://settings/appearance";
     out property <string> url-site-data: "kestrel://site-data";
     out property <string> url-customize: "kestrel://customize";
     out property <string> url-extensions: "kestrel://extensions";
@@ -24,19 +31,35 @@ export global Theme {
     // ------------------------------------------------------------------
     // Surface, Background & Border Palette (macOS Minimal Aesthetic)
     // ------------------------------------------------------------------
-    out property <color> bg-canvas: dark-mode ? #161618 : #F5F5F7;
-    out property <color> bg-chrome: dark-mode ? #1E1E21 : #ECECEF;
+    out property <color> bg-canvas: dark-mode
+        ? (surface-preset == "graphite" ? #111113 : surface-preset == "slate" ? #0F172A : surface-preset == "nord" ? #242933 : surface-preset == "warm" ? #191614 : #161618)
+        : (surface-preset == "graphite" ? #EFF0F3 : surface-preset == "slate" ? #EEF2F7 : surface-preset == "nord" ? #ECEFF4 : surface-preset == "warm" ? #F6F3EE : #F5F5F7);
+    out property <color> bg-chrome: dark-mode
+        ? (surface-preset == "graphite" ? #161619 : surface-preset == "slate" ? #172033 : surface-preset == "nord" ? #292E39 : surface-preset == "warm" ? #1F1B18 : #1E1E21)
+        : (surface-preset == "graphite" ? #E4E5EA : surface-preset == "slate" ? #E2E8F0 : surface-preset == "nord" ? #E5E9F0 : surface-preset == "warm" ? #EDE8DF : #ECECEF);
     out property <color> bg-tab-island: dark-mode ? #2A2A2E : #E1E1E6;
-    out property <color> bg-surface: dark-mode ? #262629 : #FFFFFF;
-    out property <color> bg-card: dark-mode ? #1F1F23 : #FFFFFF;
+    out property <color> bg-surface: dark-mode
+        ? (surface-preset == "graphite" ? #1C1C20 : surface-preset == "slate" ? #1E293B : surface-preset == "nord" ? #2E3440 : surface-preset == "warm" ? #231F1C : #262629)
+        : (surface-preset == "graphite" ? #F9F9FB : surface-preset == "warm" ? #FFFDF9 : #FFFFFF);
+    out property <color> bg-card: dark-mode
+        ? (surface-preset == "graphite" ? #18181B : surface-preset == "slate" ? #1E293B : surface-preset == "nord" ? #2E3440 : surface-preset == "warm" ? #231F1C : #1F1F23)
+        : (surface-preset == "graphite" ? #F9F9FB : surface-preset == "warm" ? #FFFDF9 : #FFFFFF);
     out property <color> bg-input: dark-mode ? #2A2A2E : #F2F2F5;
     out property <color> bg-surface-hover: dark-mode ? #333338 : #ECECF0;
     out property <color> bg-hover-subtle: dark-mode ? #FFFFFF1A : #00000010;
-    out property <color> bg-popover: dark-mode ? #222226 : #FFFFFF;
+    out property <color> bg-popover: dark-mode
+        ? (surface-preset == "slate" ? #1E293B : surface-preset == "nord" ? #2E3440 : surface-preset == "warm" ? #231F1C : #222226)
+        : (surface-preset == "warm" ? #FFFDF9 : #FFFFFF);
     out property <color> bg-popover-muted: dark-mode ? #2B2B30 : #F6F6F9;
-    out property <color> border-hairline: dark-mode ? #38383D : #DCDCE2;
+    out property <color> border-hairline: high-contrast
+        ? (dark-mode ? #72727A : #8A8A93)
+        : (dark-mode
+            ? (surface-preset == "graphite" ? #2E2E34 : surface-preset == "slate" ? #334155 : surface-preset == "nord" ? #434C5E : surface-preset == "warm" ? #3B352F : #38383D)
+            : (surface-preset == "graphite" ? #D2D4DC : surface-preset == "slate" ? #CBD5E1 : surface-preset == "nord" ? #D8DEE9 : surface-preset == "warm" ? #DDD5C9 : #DCDCE2));
     // Translucent hairline perimeter keeps floating menus & modals crisp on any wallpaper/page.
-    out property <color> border-popover: dark-mode ? #FFFFFF22 : #0000001A;
+    out property <color> border-popover: high-contrast
+        ? (dark-mode ? #FFFFFF6B : #0000006B)
+        : (dark-mode ? #FFFFFF22 : #0000001A);
     out property <color> divider-popover: dark-mode ? #FFFFFF14 : #00000012;
     out property <color> shadow-popup: dark-mode ? #00000080 : #0000001A;
     out property <color> shadow-card: dark-mode ? #00000090 : #0000001C;
@@ -48,7 +71,9 @@ export global Theme {
     // Text & Foreground Tokens
     // ------------------------------------------------------------------
     out property <color> text-primary: dark-mode ? #F5F5F7 : #1D1D1F;
-    out property <color> text-secondary: dark-mode ? #A1A1A6 : #6E6E73;
+    out property <color> text-secondary: high-contrast
+        ? (dark-mode ? #D1D1D6 : #424247)
+        : (dark-mode ? #A1A1A6 : #6E6E73);
     out property <color> text-muted: dark-mode ? #8E8E93 : #8E8E93;
     out property <color> text-on-accent: #FFFFFF;
     out property <color> text-on-light: #1D1D1F;
@@ -56,9 +81,13 @@ export global Theme {
     // ------------------------------------------------------------------
     // Brand Accent, Incognito & Semantic Status Colors
     // ------------------------------------------------------------------
-    out property <color> accent-primary: dark-mode ? #0A84FF : #007AFF;
-    out property <color> accent-hover: dark-mode ? #409CFF : #0066D6;
-    out property <color> accent-subtle: dark-mode ? #0A84FF2B : #E8F2FF;
+    out property <color> accent-primary: dark-mode
+        ? (accent-preset == "indigo" ? #7A78FF : accent-preset == "purple" ? #BF5AF2 : accent-preset == "pink" ? #FF4F9A : accent-preset == "rose" ? #FF5C77 : accent-preset == "orange" ? #FF8C38 : accent-preset == "amber" ? #FFB020 : accent-preset == "green" ? #30D158 : accent-preset == "teal" ? #2DD4BF : #0A84FF)
+        : (accent-preset == "indigo" ? #5856D6 : accent-preset == "purple" ? #9333EA : accent-preset == "pink" ? #DB2777 : accent-preset == "rose" ? #E11D48 : accent-preset == "orange" ? #EA580C : accent-preset == "amber" ? #D97706 : accent-preset == "green" ? #16A34A : accent-preset == "teal" ? #0D9488 : #007AFF);
+    out property <color> accent-hover: dark-mode
+        ? (accent-preset == "indigo" ? #9695FF : accent-preset == "purple" ? #D182F7 : accent-preset == "pink" ? #FF7AB2 : accent-preset == "rose" ? #FF8297 : accent-preset == "orange" ? #FFA866 : accent-preset == "amber" ? #FFC555 : accent-preset == "green" ? #5BE07D : accent-preset == "teal" ? #5EEAD4 : #409CFF)
+        : (accent-preset == "indigo" ? #4745C2 : accent-preset == "purple" ? #7E22CE : accent-preset == "pink" ? #BE185D : accent-preset == "rose" ? #BE123C : accent-preset == "orange" ? #C2410C : accent-preset == "amber" ? #B45309 : accent-preset == "green" ? #15803D : accent-preset == "teal" ? #0F766E : #0066D6);
+    out property <color> accent-subtle: accent-primary.with-alpha(dark-mode ? 0.18 : 0.12);
 
     out property <color> incognito-accent: dark-mode ? #BF5AF2 : #8944AB;
     out property <color> incognito-subtle: dark-mode ? #BF5AF228 : #F4ECFA;
@@ -134,12 +163,12 @@ export global Theme {
     out property <length> radius-2xs: 2px;
     out property <length> radius-xs: 5px;
     out property <length> radius-dot: 5.5px;
-    out property <length> radius-sm: 7px;
-    out property <length> radius-btn: 9px;
+    out property <length> radius-sm: corner-preset == "sharp" ? 3px : corner-preset == "pill" ? 10px : 7px;
+    out property <length> radius-btn: corner-preset == "sharp" ? 4px : corner-preset == "pill" ? 14px : 9px;
     out property <length> radius-badge: 9px;
-    out property <length> radius-md: 11px;
-    out property <length> radius-chip: 11px;
-    out property <length> radius-lg: 14px;
+    out property <length> radius-md: corner-preset == "sharp" ? 5px : corner-preset == "pill" ? 15px : 11px;
+    out property <length> radius-chip: corner-preset == "sharp" ? 5px : corner-preset == "pill" ? 14px : 11px;
+    out property <length> radius-lg: corner-preset == "sharp" ? 7px : corner-preset == "pill" ? 19px : 14px;
     out property <length> radius-tab: 13px;
     out property <length> radius-pill: 14px;
     out property <length> radius-island: 15px;
@@ -162,9 +191,9 @@ export global Theme {
     // Mirror shadow geometry in `src/modules/popup_shadow.rs` and
     // `assets/webui/theme.css`.
     // ------------------------------------------------------------------
-    out property <length> radius-popup: 14px;
-    out property <length> radius-menu-item: 8px;
-    out property <length> radius-tooltip: 8px;
+    out property <length> radius-popup: corner-preset == "sharp" ? 8px : corner-preset == "pill" ? 19px : 14px;
+    out property <length> radius-menu-item: corner-preset == "sharp" ? 4px : corner-preset == "pill" ? 12px : 8px;
+    out property <length> radius-tooltip: corner-preset == "sharp" ? 4px : corner-preset == "pill" ? 12px : 8px;
     out property <length> border-popover-width: 1px;
 
     out property <length> popup-padding-menu: 6px;
@@ -226,11 +255,11 @@ export global Theme {
     // ------------------------------------------------------------------
     // Motion Durations
     // ------------------------------------------------------------------
-    out property <duration> anim-fast: 120ms;
-    out property <duration> anim-normal: 150ms;
-    out property <duration> anim-smooth: 180ms;
-    out property <duration> anim-tab-slide: 180ms;
-    out property <duration> anim-island: 230ms;
+    out property <duration> anim-fast: reduce-motion ? 0ms : 120ms;
+    out property <duration> anim-normal: reduce-motion ? 0ms : 150ms;
+    out property <duration> anim-smooth: reduce-motion ? 0ms : 180ms;
+    out property <duration> anim-tab-slide: reduce-motion ? 0ms : 180ms;
+    out property <duration> anim-island: reduce-motion ? 0ms : 230ms;
 
     // ------------------------------------------------------------------
     // Start Page Preset Brushes & Contrast Helpers

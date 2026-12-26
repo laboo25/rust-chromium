@@ -229,16 +229,20 @@
             <span id="stat-active" class="dl-stat-val dl-stat-accent">0</span>
           </div>
           <div class="dl-stat">
+            <span class="dl-stat-label">Queued</span>
+            <span id="stat-queued" class="dl-stat-val">0</span>
+          </div>
+          <div class="dl-stat">
             <span class="dl-stat-label">Live Speed</span>
             <span id="stat-speed" class="dl-stat-val">0 B/s</span>
           </div>
           <div class="dl-stat">
-            <span class="dl-stat-label">Completed</span>
-            <span id="stat-done" class="dl-stat-val">0</span>
+            <span class="dl-stat-label">Smart Link Tier</span>
+            <span id="stat-tier" class="dl-stat-val" style="font-size:16px;">Measuring</span>
           </div>
           <div class="dl-stat">
-            <span class="dl-stat-label">Total Files</span>
-            <span id="stat-total" class="dl-stat-val">0</span>
+            <span class="dl-stat-label">Completed</span>
+            <span id="stat-done" class="dl-stat-val">0</span>
           </div>
         </section>
 
@@ -247,6 +251,7 @@
             <div class="pills" id="filter-pills">
               <button class="pill active" data-filter="all">All</button>
               <button class="pill" data-filter="active">Active</button>
+              <button class="pill" data-filter="queued">Queued</button>
               <button class="pill" data-filter="paused">Paused</button>
               <button class="pill" data-filter="completed">Completed</button>
               <button class="pill" data-filter="interrupted">Interrupted</button>
@@ -266,6 +271,27 @@
                 </select>
               </label>
 
+              <label class="dl-inline-ctl">
+                <span>Parallel Files</span>
+                <select id="sel-parallel-files" class="select" style="height:30px;font-size:12px;">
+                  <option value="0">Auto (by speed)</option>
+                  <option value="1">1 at a time</option>
+                  <option value="2">2 parallel</option>
+                  <option value="3">3 parallel</option>
+                  <option value="4">4 parallel</option>
+                  <option value="5">5 parallel</option>
+                  <option value="6">6 max</option>
+                </select>
+              </label>
+
+              <label class="dl-inline-ctl" style="cursor:pointer;">
+                <span>Smart Parallel</span>
+                <label class="switch" style="width:38px;height:22px;">
+                  <input id="chk-smart-parallel" type="checkbox" checked />
+                  <span class="switch-track"></span>
+                </label>
+              </label>
+
               <label class="dl-inline-ctl" style="cursor:pointer;">
                 <span>Auto Chunk</span>
                 <label class="switch" style="width:38px;height:22px;">
@@ -275,7 +301,7 @@
               </label>
             </div>
           </div>
-          <div class="dl-path-note">Saving to: <span id="dl-save-dir">...</span></div>
+          <div class="dl-path-note">Saving to: <span id="dl-save-dir">...</span> · Parallel limit: <span id="dl-limit-note">Auto</span></div>
         </section>
 
         <section id="dl-list" class="list"></section>
@@ -375,6 +401,7 @@
     function statusMeta(item) {
       switch (item.status) {
         case "in_progress": return { label: "Downloading", cls: "badge-accent" };
+        case "queued": return { label: "Queued", cls: "badge-warn" };
         case "paused": return { label: "Paused", cls: "badge-warn" };
         case "completed": return { label: "Completed", cls: "badge-ok" };
         case "canceled": return { label: "Canceled", cls: "" };
@@ -393,6 +420,7 @@
 
     function matchesFilter(item) {
       if (currentFilter === "active" && item.status !== "in_progress") return false;
+      if (currentFilter === "queued" && item.status !== "queued") return false;
       if (currentFilter === "paused" && item.status !== "paused") return false;
       if (currentFilter === "completed" && item.status !== "completed") return false;
       if (currentFilter === "interrupted" && item.status !== "interrupted" && item.status !== "canceled") return false;
@@ -508,6 +536,13 @@
           card.appendChild(buildProgressBar(item));
         }
 
+        if (item.smartReason) {
+          const sr = document.createElement("div");
+          sr.className = "dl-metrics";
+          sr.textContent = item.smartReason;
+          card.appendChild(sr);
+        }
+
         if (item.errorMessage) {
           const err = document.createElement("div");
           err.className = "dl-err";
@@ -552,6 +587,9 @@
           if (item.mode !== "chunked" && /^https?:\/\//i.test(item.url || "")) {
             actions.appendChild(mkBtn("Boost 8x", "btn-primary", () => boostDownload(item.id)));
           }
+          actions.appendChild(mkBtn("Cancel", "btn-danger", () => postAction("/api/downloads/cancel", { id: item.id })));
+        } else if (item.status === "queued") {
+          actions.appendChild(mkBtn("Start Now", "btn-primary", () => postAction("/api/downloads/resume", { id: item.id })));
           actions.appendChild(mkBtn("Cancel", "btn-danger", () => postAction("/api/downloads/cancel", { id: item.id })));
         } else if (item.status === "paused") {
           actions.appendChild(mkBtn("Resume", "btn-primary", () => postAction("/api/downloads/resume", { id: item.id })));
@@ -634,19 +672,27 @@
         allItems = Array.isArray(data.items) ? data.items : [];
         document.getElementById("rail-count").textContent = String(allItems.length);
         document.getElementById("stat-active").textContent = String(data.activeCount || 0);
+        document.getElementById("stat-queued").textContent = String(data.queuedCount || 0);
         document.getElementById("stat-speed").textContent = data.totalSpeedLabel || "0 B/s";
+        const tierTxt = (data.networkTier || "Measuring")
+          + (data.networkSpeedBps > 0 ? " · " + data.networkSpeedLabel : "");
+        document.getElementById("stat-tier").textContent = tierTxt;
         document.getElementById("stat-done").textContent = String(data.completedCount || 0);
-        document.getElementById("stat-total").textContent = String(allItems.length);
         document.getElementById("dl-save-dir").textContent = data.downloadDir || "";
+        document.getElementById("dl-limit-note").textContent =
+          (data.effectiveParallelLimit || 2) + " simultaneous files"
+          + (data.smartParallel ? " (Smart)" : " (Manual)");
 
         if (!settingsLoaded) {
           document.getElementById("sel-default-conns").value = String(data.maxConnections ?? 0);
+          document.getElementById("sel-parallel-files").value = String(data.maxParallelFiles ?? 0);
           document.getElementById("add-conns").value = String(data.maxConnections ?? 0);
+          document.getElementById("chk-smart-parallel").checked = data.smartParallel !== false;
           document.getElementById("chk-auto-chunk").checked = data.autoChunk !== false;
           settingsLoaded = true;
         }
         renderList();
-        schedulePoll((data.activeCount || 0) > 0);
+        schedulePoll(((data.activeCount || 0) + (data.queuedCount || 0)) > 0);
       } catch (e) {
         schedulePoll(false);
       }
@@ -674,11 +720,19 @@
 
     async function saveEngineSettings() {
       const maxConnections = Number(document.getElementById("sel-default-conns").value) || 0;
+      const maxParallelFiles = Number(document.getElementById("sel-parallel-files").value) || 0;
+      const smartParallel = document.getElementById("chk-smart-parallel").checked;
       const autoChunk = document.getElementById("chk-auto-chunk").checked;
       document.getElementById("add-conns").value = String(maxConnections);
-      await postAction("/api/downloads/settings", { maxConnections, autoChunk }, "Download engine settings saved.");
+      await postAction(
+        "/api/downloads/settings",
+        { maxConnections, maxParallelFiles, smartParallel, autoChunk },
+        "Smart download engine settings saved."
+      );
     }
     document.getElementById("sel-default-conns").addEventListener("change", saveEngineSettings);
+    document.getElementById("sel-parallel-files").addEventListener("change", saveEngineSettings);
+    document.getElementById("chk-smart-parallel").addEventListener("change", saveEngineSettings);
     document.getElementById("chk-auto-chunk").addEventListener("change", saveEngineSettings);
 
     const addModal = document.getElementById("add-modal");

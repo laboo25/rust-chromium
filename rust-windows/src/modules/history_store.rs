@@ -177,7 +177,7 @@ fn sanitize_and_dedup_entries(raw: Vec<HistoryEntry>) -> (Vec<HistoryEntry>, boo
             if entry.visited_at_unix >= existing.visited_at_unix {
                 existing.visited_at_unix = entry.visited_at_unix;
                 existing.url = entry.url;
-                if entry.title != entry.url || existing.title.is_empty() {
+                if entry.title != existing.url || existing.title.is_empty() {
                     existing.title = entry.title;
                 }
             } else if existing.title == existing.url && entry.title != entry.url {
