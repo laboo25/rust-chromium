@@ -68,12 +68,12 @@ export component BrowserTabItem inherits HorizontalLayout {
         && root.tab-index == root.drag-target-index;
 
     spacing: 0px;
-    height: Theme.tab-height;
+    height: Theme.tab-item-height;
     padding-top: 0px;
     padding-bottom: 0px;
     padding-left: 0px;
     padding-right: (root.show-island-chip || root.show-tab-body)
-        ? ((root.expanded-in-group && !tab.is_group_end) ? 0px : Theme.space-xs)
+        ? ((root.expanded-in-group && !tab.is_group_end) ? 0px : Theme.tab-item-gap)
         : 0px;
     // Keep mounted at 0px width when collapsed so Slint animates smoothly in-place.
     visible: true;
@@ -84,9 +84,9 @@ export component BrowserTabItem inherits HorizontalLayout {
     }
 
     if root.show-island-chip : Rectangle {
-        height: Theme.tab-height;
-        border-top-left-radius: Theme.radius-tab;
-        border-bottom-left-radius: Theme.radius-tab;
+        height: Theme.tab-item-height;
+        border-top-left-radius: Theme.tab-item-radius;
+        border-bottom-left-radius: Theme.tab-item-radius;
         border-top-right-radius: 0px;
         border-bottom-right-radius: 0px;
         background: tab.group_collapsed ? transparent : root.island-rail-bg;
@@ -126,16 +126,16 @@ export component BrowserTabItem inherits HorizontalLayout {
             padding-right: tab.group_collapsed ? 4px : 5px;
             alignment: center;
 
-            // Unmistakable solid colored group pill (20px tall, bold white text)
+            // Modern minimal solid colored group pill
             Rectangle {
-                height: 20px;
-                border-radius: 10px;
+                height: Theme.tab-group-pill-height;
+                border-radius: Theme.tab-group-pill-radius;
                 background: chip-touch.has-hover
                     ? (Theme.dark-mode ? root.island-color.brighter(0.10) : root.island-color.darker(0.08))
                     : root.island-color;
-                drop-shadow-blur: chip-touch.has-hover ? 5px : 3px;
+                drop-shadow-blur: chip-touch.has-hover ? 4px : 2px;
                 drop-shadow-offset-y: 1px;
-                drop-shadow-color: root.island-color.with-alpha(Theme.dark-mode ? 0.36 : 0.24);
+                drop-shadow-color: root.island-color.with-alpha(Theme.dark-mode ? 0.34 : 0.22);
                 animate background, drop-shadow-blur { duration: Theme.anim-fast; }
 
                 HorizontalLayout {
@@ -209,10 +209,10 @@ export component BrowserTabItem inherits HorizontalLayout {
         min-width: root.body-min-w;
         preferred-width: root.body-pref-w;
         max-width: root.body-max-w;
-        height: Theme.tab-height;
+        height: Theme.tab-item-height;
         background: root.expanded-in-group ? root.island-rail-bg : transparent;
-        border-top-right-radius: (root.expanded-in-group && tab.is_group_end) ? Theme.radius-tab : 0px;
-        border-bottom-right-radius: (root.expanded-in-group && tab.is_group_end) ? Theme.radius-tab : 0px;
+        border-top-right-radius: (root.expanded-in-group && tab.is_group_end) ? Theme.tab-item-radius : 0px;
+        border-bottom-right-radius: (root.expanded-in-group && tab.is_group_end) ? Theme.tab-item-radius : 0px;
         opacity: root.show-tab-body ? 1.0 : 0.0;
         clip: true;
 
@@ -322,8 +322,8 @@ export component BrowserTabItem inherits HorizontalLayout {
             y: root.expanded-in-group ? 2px : 0px;
             width: max(0px, parent.width - (root.expanded-in-group ? 4px : 0px));
             height: max(0px, parent.height - (root.expanded-in-group ? 4px : 0px));
-            border-radius: root.expanded-in-group ? 10px : Theme.radius-tab;
-            background: root.in-group ? root.island-bg : Theme.bg-hover-subtle;
+            border-radius: root.expanded-in-group ? Theme.tab-group-pill-radius : Theme.tab-item-radius;
+            background: root.in-group ? root.island-bg : Theme.tab-inactive-hover-bg;
             border-width: Theme.border-thin;
             border-color: root.in-group ? root.island-color : Theme.accent-primary;
             opacity: 0.55;
@@ -332,9 +332,9 @@ export component BrowserTabItem inherits HorizontalLayout {
         // Subtle trailing separator between consecutive inactive tabs inside an expanded group
         if root.expanded-in-group && !tab.is_group_end && !tab.active && !touch.has-hover && !root.is-any-dragging : Rectangle {
             x: max(0px, parent.width - 1px);
-            y: (parent.height - 10px) / 2;
+            y: (parent.height - 12px) / 2;
             width: 1px;
-            height: 10px;
+            height: 12px;
             border-radius: 0.5px;
             background: root.island-color.with-alpha(Theme.dark-mode ? 0.30 : 0.24);
         }
@@ -342,12 +342,11 @@ export component BrowserTabItem inherits HorizontalLayout {
         // Subtle muted divider between adjacent inactive ungrouped tabs
         if !root.in-group && !tab.active && !touch.has-hover && !root.is-any-dragging && root.tab-index < root.total-tab-count - 1 : Rectangle {
             x: max(0px, parent.width - 1px);
-            y: (parent.height - 12px) / 2;
+            y: (parent.height - Theme.tab-divider-height) / 2;
             width: 1px;
-            height: 12px;
+            height: Theme.tab-divider-height;
             border-radius: 0.5px;
-            background: Theme.border-hairline;
-            opacity: 0.85;
+            background: Theme.tab-divider-color;
         }
 
         // Animated visual tab card (slides smoothly out of the way of dragged tab,
@@ -358,21 +357,23 @@ export component BrowserTabItem inherits HorizontalLayout {
             width: max(parent.width - (root.expanded-in-group ? (tab.is_group_end ? 6px : 4px) : 0px), tab.pinned ? 44px : 74px);
             height: root.expanded-in-group ? max(0px, parent.height - 6px) : parent.height;
             opacity: root.is-this-dragging ? 0.0 : 1.0;
-            border-radius: root.expanded-in-group ? 10px : Theme.radius-tab;
+            border-radius: root.expanded-in-group ? Theme.tab-group-pill-radius : Theme.tab-item-radius;
             background: tab.active
-                ? (tab.incognito ? Theme.incognito-subtle : Theme.bg-surface)
+                ? (tab.incognito ? Theme.incognito-subtle : Theme.tab-active-bg)
                 : ((!root.is-any-dragging && touch.has-hover)
                     ? (root.expanded-in-group
                         ? (Theme.dark-mode ? #FFFFFF1A : #FFFFFFA6)
-                        : (root.in-group ? root.island-hover-bg : Theme.bg-surface-hover))
+                        : (root.in-group ? root.island-hover-bg : Theme.tab-inactive-hover-bg))
                     : (root.expanded-in-group ? transparent : (tab.incognito ? Theme.incognito-subtle : transparent)));
-            border-width: (tab.incognito || (root.in-group && tab.active)) ? Theme.border-thin : 0px;
+            border-width: (tab.incognito || tab.active) ? Theme.border-thin : 0px;
             border-color: tab.incognito
                 ? Theme.incognito-accent
-                : (root.in-group && tab.active
-                    ? root.island-color.with-alpha(Theme.dark-mode ? 0.62 : 0.42)
+                : (tab.active
+                    ? (root.in-group
+                        ? root.island-color.with-alpha(Theme.dark-mode ? 0.62 : 0.42)
+                        : Theme.tab-active-border)
                     : transparent);
-            drop-shadow-blur: tab.active && !root.is-this-dragging ? (root.expanded-in-group ? 4px : 5px) : 0px;
+            drop-shadow-blur: tab.active && !root.is-this-dragging ? (root.expanded-in-group ? 4px : 6px) : 0px;
             drop-shadow-offset-y: tab.active && !root.is-this-dragging ? 1px : 0px;
             drop-shadow-color: tab.active && !root.is-this-dragging ? Theme.shadow-tab : transparent;
 
@@ -450,14 +451,14 @@ export component BrowserTabItem inherits HorizontalLayout {
                             border-radius: 3px;
                             background: Theme.accent-primary;
                             border-width: 1px;
-                            border-color: tab.active ? Theme.bg-surface : Theme.bg-tab-island;
+                            border-color: tab.active ? Theme.tab-active-bg : Theme.bg-chrome;
                         }
                     }
                 }
             }
 
             if !tab.pinned : HorizontalLayout {
-                padding-left: 9px;
+                padding-left: Theme.tab-item-pad-x;
                 padding-right: Theme.space-sm;
                 spacing: 0px;
 
@@ -497,7 +498,7 @@ export component BrowserTabItem inherits HorizontalLayout {
                             border-radius: 3px;
                             background: Theme.accent-primary;
                             border-width: 1px;
-                            border-color: tab.active ? Theme.bg-surface : Theme.bg-tab-island;
+                            border-color: tab.active ? Theme.tab-active-bg : Theme.bg-chrome;
                         }
                     }
                 }
@@ -558,9 +559,9 @@ export component BrowserTabItem inherits HorizontalLayout {
                     Rectangle {
                         x: Theme.space-xs;
                         y: (parent.height - self.height) / 2;
-                        width: Theme.icon-md;
-                        height: Theme.icon-md;
-                        border-radius: Theme.radius-btn;
+                        width: 18px;
+                        height: 18px;
+                        border-radius: Theme.radius-xs;
                         background: close-touch.has-hover ? Theme.bg-hover-subtle : transparent;
                         visible: close-slot.show-close;
 
@@ -603,9 +604,9 @@ export component FloatingTabGhost inherits Rectangle {
     x: root.ghost-x;
     y: 0px;
     width: root.ghost-width;
-    height: Theme.tab-height;
-    border-radius: Theme.radius-tab;
-    background: tab.incognito ? Theme.incognito-subtle : Theme.bg-surface;
+    height: Theme.tab-item-height;
+    border-radius: Theme.tab-item-radius;
+    background: tab.incognito ? Theme.incognito-subtle : Theme.tab-active-bg;
     border-width: Theme.border-focus;
     border-color: root.ghost-accent;
     drop-shadow-blur: 12px;

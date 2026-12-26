@@ -78,7 +78,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.94";
+    in-out property <string> app-version: "v0.1.0-alpha.95";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -104,7 +104,7 @@ export component AppWindow inherits Window {
     in-out property <length> dragging-origin-x: 0px;
     in-out property <int> pinned-tab-count: 0;
     in-out property <length> tab-scroll-offset: 0px;
-    private property <length> tab-strip-max-width: max(180px, root.width - (root.is-incognito-window ? 416px : 320px));
+    private property <length> tab-strip-max-width: max(180px, root.width - (root.is-incognito-window ? 436px : 340px));
     private property <int> unpinned-tab-count: max(1, root.tabs.length - root.pinned-tab-count);
     private property <length> dynamic-unpinned-tab-w: max(
         80px,
@@ -801,16 +801,16 @@ export component AppWindow inherits Window {
                     y: 0px;
                     width: 100%;
                     height: 100%;
-                    padding-left: 8px;
+                    padding-left: Theme.tab-bar-pad-x;
                     padding-right: 6px;
-                    padding-top: 4px;
-                    padding-bottom: 4px;
+                    padding-top: Theme.tab-bar-pad-y;
+                    padding-bottom: Theme.tab-bar-pad-y;
                     spacing: 8px;
 
                     // App Brand Icon + Drag Grip
                     Rectangle {
                         width: 26px;
-                        height: 30px;
+                        height: Theme.tab-item-height;
 
                         TouchArea {
                             width: 100%;
@@ -868,30 +868,29 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Scrollable Capsule Tab Island (dynamic shrinking + wheel scroll + overflow arrows + unclipped + button)
+                    // Single-Layer Minimal Tab Strip (no outer double-padding capsule)
                     tab-island := Rectangle {
-                        private property <bool> tabs-overflow: (tabs-row.preferred-width + 45px) > root.tab-strip-max-width;
+                        private property <bool> tabs-overflow: (tabs-row.preferred-width + Theme.tab-add-btn-size + 4px) > root.tab-strip-max-width;
                         private property <length> max-tab-scroll: max(0px, tabs-row.preferred-width - tab-viewport.width);
                         private property <length> clamped-scroll-x: max(-tab-island.max-tab-scroll, min(0px, root.tab-scroll-offset));
 
-                        width: tab-island.tabs-overflow ? root.tab-strip-max-width : (tabs-row.preferred-width + 45px);
-                        height: 30px;
-                        border-radius: Theme.radius-island;
-                        background: Theme.bg-tab-island;
+                        width: tab-island.tabs-overflow ? root.tab-strip-max-width : (tabs-row.preferred-width + Theme.tab-add-btn-size + 4px);
+                        height: Theme.tab-item-height;
+                        background: transparent;
                         border-width: 0px;
-                        clip: true;
 
                         HorizontalLayout {
-                            padding-left: 5px;
-                            padding-right: 5px;
-                            padding-top: 2px;
-                            padding-bottom: 2px;
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            padding: 0px;
                             spacing: 4px;
 
                             if tab-island.tabs-overflow : SvgIconButton {
                                 width: 22px;
-                                height: 26px;
-                                corner-radius: 11px;
+                                height: Theme.tab-item-height;
+                                corner-radius: Theme.tab-item-radius;
                                 icon-commands: RemixIcons.arrow-left-s-line;
                                 icon-size: 14px;
                                 enabled: tab-island.clamped-scroll-x < -1px;
@@ -902,7 +901,7 @@ export component AppWindow inherits Window {
 
                             tab-viewport := Rectangle {
                                 horizontal-stretch: 1;
-                                height: 26px;
+                                height: Theme.tab-item-height;
                                 clip: true;
                                 background: transparent;
 
@@ -925,7 +924,7 @@ export component AppWindow inherits Window {
                                         x: tab-island.clamped-scroll-x;
                                         y: 0px;
                                         width: max(tab-viewport.width, tabs-row.preferred-width);
-                                        height: 26px;
+                                        height: Theme.tab-item-height;
 
                                         animate x {
                                             duration: root.dragging-tab-id == "" ? 140ms : 0ms;
@@ -935,7 +934,7 @@ export component AppWindow inherits Window {
                                         tabs-row := HorizontalLayout {
                                             x: 0px;
                                             y: 0px;
-                                            height: 26px;
+                                            height: Theme.tab-item-height;
                                             spacing: 0px;
                                             alignment: start;
 
@@ -1027,7 +1026,7 @@ export component AppWindow inherits Window {
                                     y: 0px;
                                     width: 14px;
                                     height: parent.height;
-                                    background: @linear-gradient(90deg, Theme.bg-tab-island 0%, transparent 100%);
+                                    background: @linear-gradient(90deg, Theme.bg-chrome 0%, transparent 100%);
                                 }
 
                                 if tab-island.tabs-overflow && tab-island.clamped-scroll-x > -tab-island.max-tab-scroll + 1px : Rectangle {
@@ -1035,14 +1034,14 @@ export component AppWindow inherits Window {
                                     y: 0px;
                                     width: 14px;
                                     height: parent.height;
-                                    background: @linear-gradient(270deg, Theme.bg-tab-island 0%, transparent 100%);
+                                    background: @linear-gradient(270deg, Theme.bg-chrome 0%, transparent 100%);
                                 }
                             }
 
                             if tab-island.tabs-overflow : SvgIconButton {
                                 width: 22px;
-                                height: 26px;
-                                corner-radius: 11px;
+                                height: Theme.tab-item-height;
+                                corner-radius: Theme.tab-item-radius;
                                 icon-commands: RemixIcons.arrow-right-s-line;
                                 icon-size: 14px;
                                 enabled: tab-island.clamped-scroll-x > -tab-island.max-tab-scroll + 1px;
@@ -1058,18 +1057,17 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 Rectangle {
                                     width: 1px;
-                                    height: 14px;
-                                    background: Theme.border-hairline;
-                                    opacity: 0.75;
+                                    height: Theme.tab-divider-height;
+                                    background: Theme.tab-divider-color;
                                 }
                             }
 
                             SvgIconButton {
-                                width: 26px;
-                                height: 26px;
-                                corner-radius: 13px;
+                                width: Theme.tab-add-btn-size;
+                                height: Theme.tab-add-btn-size;
+                                corner-radius: Theme.tab-item-radius;
                                 icon-commands: RemixIcons.add-line;
-                                icon-size: 14px;
+                                icon-size: 15px;
                                 clicked => {
                                     if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
                                         root.toggle-panel("");
@@ -1099,48 +1097,72 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Fixed-position Tab Manager button beside Window Controls
+                    // Fixed-position Tab Manager Pill beside Window Controls (clean aligned icon + count)
                     HorizontalLayout {
-                        height: 30px;
-                        spacing: 6px;
+                        height: Theme.tab-item-height;
+                        spacing: 8px;
 
                         VerticalLayout {
                             alignment: center;
                             Rectangle {
-                                width: 32px;
-                                height: 26px;
-                                SvgIconButton {
-                                    x: 0px;
-                                    y: 0px;
-                                    width: 26px;
-                                    height: 26px;
-                                    corner-radius: 13px;
-                                    icon-commands: RemixIcons.stack-line;
-                                    icon-size: 14px;
-                                    active: root.active-panel == "tab-manager";
+                                height: Theme.tab-manager-height;
+                                border-radius: Theme.tab-manager-radius;
+                                background: root.active-panel == "tab-manager"
+                                    ? Theme.accent-subtle
+                                    : (tm-btn-touch.has-hover ? Theme.tab-manager-pill-hover-bg : Theme.tab-manager-pill-bg);
+                                border-width: root.active-panel == "tab-manager" ? Theme.border-thin : 0px;
+                                border-color: root.active-panel == "tab-manager" ? Theme.accent-primary.with-alpha(0.45) : transparent;
+                                animate background, border-color { duration: Theme.anim-fast; }
+
+                                tm-btn-touch := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
                                     clicked => {
                                         root.toggle-panel("tab-manager");
                                     }
                                 }
-                                if root.tabs.length > 0 : Rectangle {
-                                    x: 16px;
-                                    y: 1px;
-                                    min-width: 15px;
-                                    height: 14px;
-                                    border-radius: 7px;
-                                    background: root.active-panel == "tab-manager" ? Theme.accent-primary : Theme.bg-tab-island;
-                                    border-width: Theme.border-thin;
-                                    border-color: Theme.border-hairline;
-                                    HorizontalLayout {
-                                        padding-left: 3px;
-                                        padding-right: 3px;
-                                        Text {
-                                            text: root.tabs.length;
-                                            color: root.active-panel == "tab-manager" ? white : Theme.text-secondary;
-                                            font-size: 9px;
-                                            font-weight: Theme.weight-bold;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: root.tabs.length > 0 ? 6px : 8px;
+                                    spacing: 5px;
+                                    alignment: center;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Path {
+                                            width: 14px;
+                                            height: 14px;
+                                            viewbox-x: 0;
+                                            viewbox-y: 0;
+                                            viewbox-width: 24;
+                                            viewbox-height: 24;
+                                            commands: RemixIcons.stack-line;
+                                            fill: root.active-panel == "tab-manager" ? Theme.accent-primary : Theme.text-secondary;
+                                            stroke: transparent;
+                                        }
+                                    }
+
+                                    if root.tabs.length > 0 : VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            height: 16px;
+                                            border-radius: 5px;
+                                            background: root.active-panel == "tab-manager" ? Theme.accent-primary : Theme.tab-manager-badge-bg;
+
+                                            HorizontalLayout {
+                                                padding-left: 5px;
+                                                padding-right: 5px;
+                                                Text {
+                                                    text: root.tabs.length;
+                                                    color: root.active-panel == "tab-manager" ? Theme.text-on-accent : Theme.text-secondary;
+                                                    font-size: Theme.font-micro;
+                                                    font-weight: Theme.weight-bold;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1151,9 +1173,8 @@ export component AppWindow inherits Window {
                             alignment: center;
                             Rectangle {
                                 width: 1px;
-                                height: 14px;
-                                background: Theme.border-hairline;
-                                opacity: 0.7;
+                                height: Theme.tab-divider-height;
+                                background: Theme.tab-divider-color;
                             }
                         }
                     }
@@ -1161,7 +1182,7 @@ export component AppWindow inherits Window {
                     // Window Control Bar (Minimize, Maximize/Restore, Close)
                     Rectangle {
                         width: 112px;
-                        height: 30px;
+                        height: Theme.tab-item-height;
 
                         HorizontalLayout {
                             spacing: 2px;
