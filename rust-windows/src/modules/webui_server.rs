@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::modules::bookmark_store::BookmarkStoreModule;
-use crate::modules::download_store::DownloadStoreModule;
+use crate::modules::download_store::{format_bytes, format_eta, format_speed, DownloadStoreModule};
 use crate::modules::extension_host::{
     build_extension_polyfill_js, replace_msg_tokens, BackgroundSpec, ExtensionHostModule,
     ExtensionPolyfillContext,
@@ -21,9 +21,11 @@ use crate::modules::password_store::{
     UpsertPasswordInput, VaultSettings,
 };
 use crate::modules::settings_store::{
-    builtin_wallpaper_bytes, builtin_wallpaper_thumb_bytes, effective_download_dir,
-    is_builtin_wallpaper_preset, is_valid_bg_preset, remove_old_wallpaper_files,
-    save_resized_wallpaper_bytes, SettingsStoreModule,
+    activate_recent_wallpaper, active_recent_wallpaper_id, builtin_wallpaper_bytes,
+    builtin_wallpaper_thumb_bytes, effective_download_dir, is_builtin_wallpaper_preset,
+    is_valid_bg_preset, prune_and_migrate_recent_wallpapers, recent_wallpaper_path,
+    recent_wallpaper_thumb_path, remove_old_wallpaper_files, remove_recent_wallpaper,
+    save_recent_wallpaper_bytes, SettingsStoreModule, WALLPAPER_MAX_RECENT,
 };
 use crate::modules::tab_manager::{
     derive_tab_title, normalize_omnibox_input_with_engine, TabManagerModule,
@@ -38,6 +40,7 @@ const PASSWORDS_HTML_TEMPLATE: &str = include_str!("../../assets/webui/passwords
 const SITE_DATA_HTML_TEMPLATE: &str = include_str!("../../assets/webui/site-data.html");
 const SETTINGS_HTML_TEMPLATE: &str = include_str!("../../assets/webui/settings.html");
 const START_HTML_TEMPLATE: &str = include_str!("../../assets/webui/start.html");
+const DOWNLOADS_HTML_TEMPLATE: &str = include_str!("../../assets/webui/downloads.html");
 const GLOBAL_WEBUI_CSS: &str = include_str!("../../assets/webui/theme.css");
 
 pub type WebUiReply<T> = Arc<(Mutex<Option<T>>, Condvar)>;
@@ -91,6 +94,37 @@ pub enum WebUiAction {
         reply: WebUiReply<Result<String, String>>,
     },
     WallpaperChanged,
+    StartManagedDownload {
+        url: String,
+        connections: u8,
+    },
+    PauseDownload {
+        id: String,
+    },
+    ResumeDownload {
+        id: String,
+    },
+    CancelDownload {
+        id: String,
+    },
+    RetryDownload {
+        id: String,
+    },
+    BoostDownload {
+        id: String,
+        connections: u8,
+        reply: WebUiReply<Result<String, String>>,
+    },
+    RemoveDownload {
+        id: String,
+        delete_file: bool,
+    },
+    OpenDownloadFile {
+        id: String,
+    },
+    RevealDownloadFile {
+        id: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -312,6 +346,7 @@ pub fn is_cef_webui_url(url: &str) -> bool {
         || url == internal_url("settings")
         || url == internal_url("start")
         || url == internal_url("customize")
+        || url == internal_url("downloads")
 }
 
 pub fn resolve_cef_url_for_internal(url: &str) -> Option<String> {
@@ -328,6 +363,8 @@ pub fn resolve_cef_url_for_internal(url: &str) -> Option<String> {
         Some(format!("{}/start", base))
     } else if url == internal_url("customize") {
         Some(format!("{}/start?customize=1", base))
+    } else if url == internal_url("downloads") {
+        Some(format!("{}/downloads", base))
     } else {
         None
     }
@@ -817,6 +854,10 @@ fn handle_connection(
             let rendered = render_webui_template(START_HTML_TEMPLATE, csrf_token, ss.get().dark_mode);
             write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
         }
+        ("GET", "/downloads") => {
+            let rendered = render_webui_template(DOWNLOADS_HTML_TEMPLATE, csrf_token, ss.get().dark_mode);
+            write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
+        }
         ("GET", "/wallpapers/custom") => {
             let path = app_data_dir.join("newtab-wallpaper.jpg");
             match fs::read(&path) {
@@ -834,8 +875,26 @@ fn handle_connection(
                 }
             }
         }
+        _ if method == "GET" && path.starts_with("/wallpapers/recent/thumbs/") => {
+            let raw = path.trim_start_matches("/wallpapers/recent/thumbs/");
+            let candidate = recent_wallpaper_thumb_path(app_data_dir, raw)
+                .filter(|p| p.exists())
+                .or_else(|| recent_wallpaper_path(app_data_dir, raw).filter(|p| p.exists()));
+            match candidate.and_then(|p| fs::read(p).ok()) {
+                Some(bytes) => write_cached_image(&mut stream, "image/jpeg", &bytes),
+                None => write_response(&mut stream, "404 Not Found", "text/plain", b"Not Found"),
+            }
+        }
+        _ if method == "GET" && path.starts_with("/wallpapers/recent/") => {
+            let raw = path.trim_start_matches("/wallpapers/recent/");
+            match recent_wallpaper_path(app_data_dir, raw).and_then(|p| fs::read(p).ok()) {
+                Some(bytes) => write_cached_image(&mut stream, "image/jpeg", &bytes),
+                None => write_response(&mut stream, "404 Not Found", "text/plain", b"Not Found"),
+            }
+        }
         _ if method == "GET" && path.starts_with("/wallpapers/thumbs/") => {
-            let preset = path.trim_start_matches("/wallpapers/thumbs/");
+            let raw = path.trim_start_matches("/wallpapers/thumbs/");
+            let preset = normalize_wallpaper_route_key(raw);
             if let Some(bytes) = builtin_wallpaper_thumb_bytes(preset) {
                 write_cached_image(&mut stream, "image/jpeg", bytes);
             } else {
@@ -843,7 +902,8 @@ fn handle_connection(
             }
         }
         _ if method == "GET" && path.starts_with("/wallpapers/") => {
-            let preset = path.trim_start_matches("/wallpapers/");
+            let raw = path.trim_start_matches("/wallpapers/");
+            let preset = normalize_wallpaper_route_key(raw);
             if let Some(bytes) = builtin_wallpaper_bytes(preset) {
                 write_cached_image(&mut stream, "image/jpeg", bytes);
             } else {
@@ -890,6 +950,19 @@ fn handle_connection(
                 ss,
                 app_data_dir,
                 wallpaper_epoch,
+                actions,
+            );
+        }
+        _ if path.starts_with("/api/downloads") => {
+            handle_downloads_api(
+                &mut stream,
+                method,
+                path,
+                &header_str,
+                body,
+                csrf_token,
+                ds,
+                ss,
                 actions,
             );
         }
@@ -1537,6 +1610,18 @@ fn write_cached_image(stream: &mut TcpStream, content_type: &str, body: &[u8]) {
     let _ = stream.flush();
 }
 
+fn normalize_wallpaper_route_key(raw: &str) -> &str {
+    match raw {
+        "alpine.jpg" => "wall_alpine",
+        "dunes.jpg" => "wall_dunes",
+        "coast.jpg" => "wall_coast",
+        "pine.jpg" => "wall_pine",
+        "fjord.jpg" => "wall_fjord",
+        "glass.jpg" => "wall_glass",
+        other => other,
+    }
+}
+
 fn is_safe_open_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     if lower.starts_with("javascript:")
@@ -2037,8 +2122,16 @@ fn handle_newtab_api(
         return;
     }
     let build_state = |s: &crate::modules::settings_store::BrowserSettings| {
+        let wp_v = wallpaper_epoch.load(Ordering::Relaxed);
+        let active_recent_id = if s.newtab_bg_preset == "image" {
+            active_recent_wallpaper_id(s)
+        } else {
+            String::new()
+        };
+        let active_path_exists = !s.newtab_bg_image_path.trim().is_empty()
+            && Path::new(&s.newtab_bg_image_path).exists();
         let custom_exists = app_data_dir.join("newtab-wallpaper.jpg").exists();
-        let has_custom = custom_exists || (!s.newtab_bg_image_path.trim().is_empty() && Path::new(&s.newtab_bg_image_path).exists());
+        let has_custom = custom_exists || active_path_exists;
         let effective_preset = if (s.newtab_bg_preset == "image" && !has_custom)
             || (!is_valid_bg_preset(&s.newtab_bg_preset))
         {
@@ -2046,14 +2139,32 @@ fn handle_newtab_api(
         } else {
             s.newtab_bg_preset.clone()
         };
-        let wp_v = wallpaper_epoch.load(Ordering::Relaxed);
         let bg_image_url = if is_builtin_wallpaper_preset(&effective_preset) {
             format!("/wallpapers/{}", effective_preset)
+        } else if effective_preset == "image" && !active_recent_id.is_empty() {
+            format!("/wallpapers/recent/{}?v={}", active_recent_id, wp_v)
         } else if effective_preset == "image" && has_custom {
             format!("/wallpapers/custom?v={}", wp_v)
         } else {
             String::new()
         };
+        let recent_wallpapers: Vec<serde_json::Value> = s
+            .recent_wallpapers
+            .iter()
+            .filter(|item| {
+                recent_wallpaper_path(app_data_dir, &item.id)
+                    .map(|p| p.exists())
+                    .unwrap_or(false)
+            })
+            .take(WALLPAPER_MAX_RECENT)
+            .map(|item| {
+                serde_json::json!({
+                    "id": item.id,
+                    "url": format!("/wallpapers/recent/{}", item.id),
+                    "thumbUrl": format!("/wallpapers/recent/thumbs/{}", item.id),
+                })
+            })
+            .collect();
         let shortcuts: Vec<serde_json::Value> = s
             .newtab_shortcuts
             .iter()
@@ -2077,7 +2188,10 @@ fn handle_newtab_api(
             "darkMode": s.dark_mode,
             "defaultSearchEngine": s.default_search_engine,
             "bgPreset": effective_preset,
-            "hasCustomImage": has_custom,
+            "hasCustomImage": effective_preset == "image" && has_custom,
+            "activeRecentId": active_recent_id,
+            "recentWallpapers": recent_wallpapers,
+            "maxRecentWallpapers": WALLPAPER_MAX_RECENT,
             "bgImageUrl": bg_image_url,
             "wallpaperEpoch": wp_v,
             "shortcuts": shortcuts,
@@ -2086,7 +2200,12 @@ fn handle_newtab_api(
 
     match (method, path) {
         ("GET", "/api/newtab") => {
-            let s = ss.get();
+            let mut s = ss.get();
+            if prune_and_migrate_recent_wallpapers(app_data_dir, &mut s) {
+                s = ss.update(|cur| {
+                    prune_and_migrate_recent_wallpapers(app_data_dir, cur);
+                });
+            }
             let json = serde_json::to_vec(&build_state(&s)).unwrap_or_else(|_| b"{}".to_vec());
             write_private_response(stream, "200 OK", "application/json", &json);
         }
@@ -2153,7 +2272,33 @@ fn handle_newtab_api(
                 write_json_err(stream, "400 Bad Request", "Empty image upload");
                 return;
             }
-            match save_resized_wallpaper_bytes(body, app_data_dir) {
+            let existing = ss.get().recent_wallpapers;
+            match save_recent_wallpaper_bytes(body, app_data_dir, &existing) {
+                Ok((entry, recent)) => {
+                    wallpaper_epoch.fetch_add(1, Ordering::Relaxed);
+                    let updated = ss.update(|s| {
+                        s.newtab_bg_image_path = entry.path;
+                        s.newtab_bg_preset = "image".to_string();
+                        s.recent_wallpapers = recent;
+                    });
+                    if let Ok(mut q) = actions.lock() {
+                        q.push(WebUiAction::WallpaperChanged);
+                    }
+                    let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "state": build_state(&updated) }))
+                        .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/newtab/recent/select") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid recent wallpaper payload");
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let existing = ss.get().recent_wallpapers;
+            match activate_recent_wallpaper(id, app_data_dir, &existing) {
                 Ok(dest_path) => {
                     wallpaper_epoch.fetch_add(1, Ordering::Relaxed);
                     let dest_str = dest_path.to_string_lossy().to_string();
@@ -2168,8 +2313,25 @@ fn handle_newtab_api(
                         .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
                     write_private_response(stream, "200 OK", "application/json", &json);
                 }
-                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+                Err(e) => write_json_err(stream, "404 Not Found", &e),
             }
+        }
+        ("POST", "/api/newtab/recent/remove") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid recent wallpaper payload");
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let updated = ss.update(|s| {
+                remove_recent_wallpaper(id, app_data_dir, s);
+            });
+            wallpaper_epoch.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::WallpaperChanged);
+            }
+            let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "state": build_state(&updated) }))
+                .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
         }
         ("POST", "/api/newtab/pick-wallpaper") => {
             let reply: WebUiReply<Result<String, String>> =
@@ -2250,6 +2412,283 @@ fn handle_newtab_api(
             write_private_response(stream, "200 OK", "application/json", &json);
         }
         _ => write_json_err(stream, "404 Not Found", "Unknown newtab endpoint"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_downloads_api(
+    stream: &mut TcpStream,
+    method: &str,
+    path: &str,
+    header_str: &str,
+    body: &[u8],
+    csrf_token: &str,
+    ds: &DownloadStoreModule,
+    ss: &SettingsStoreModule,
+    actions: &Mutex<Vec<WebUiAction>>,
+) {
+    if !verify_webui_request(stream, header_str, csrf_token) {
+        return;
+    }
+
+    match (method, path) {
+        ("GET", "/api/downloads") => {
+            let s = ss.get();
+            let list = ds.list();
+            let mut active_count = 0usize;
+            let mut completed_count = 0usize;
+            let mut total_speed: i64 = 0;
+
+            let items: Vec<serde_json::Value> = list
+                .iter()
+                .map(|rec| {
+                    if rec.status == "in_progress" {
+                        active_count += 1;
+                        total_speed += rec.speed_bps.max(0);
+                    } else if rec.status == "completed" {
+                        completed_count += 1;
+                    }
+                    let file_exists = !rec.save_path.trim().is_empty() && Path::new(&rec.save_path).exists();
+                    let speed_label = if rec.status == "in_progress" {
+                        format_speed(rec.speed_bps)
+                    } else {
+                        String::new()
+                    };
+                    let eta_label = if rec.status == "in_progress" {
+                        format_eta(rec.received_bytes, rec.total_bytes, rec.speed_bps)
+                    } else {
+                        String::new()
+                    };
+                    let chunks: Vec<serde_json::Value> = rec
+                        .chunks
+                        .iter()
+                        .map(|c| {
+                            serde_json::json!({
+                                "index": c.index,
+                                "start": c.start,
+                                "end": c.end,
+                                "downloaded": c.downloaded,
+                                "state": c.state,
+                            })
+                        })
+                        .collect();
+                    serde_json::json!({
+                        "id": rec.id,
+                        "filename": rec.filename,
+                        "url": rec.url,
+                        "originalUrl": rec.original_url,
+                        "savePath": rec.save_path,
+                        "totalBytes": rec.total_bytes,
+                        "receivedBytes": rec.received_bytes,
+                        "percent": rec.percent,
+                        "speedBps": rec.speed_bps,
+                        "speedLabel": speed_label,
+                        "etaLabel": eta_label,
+                        "status": rec.status,
+                        "errorMessage": rec.error_message,
+                        "mode": if rec.mode.is_empty() { if rec.cef_id.is_some() { "cef" } else { "stream" } } else { rec.mode.as_str() },
+                        "connections": rec.connections.max(1),
+                        "supportsRange": rec.supports_range,
+                        "fileExists": file_exists,
+                        "chunks": chunks,
+                    })
+                })
+                .collect();
+
+            let payload = serde_json::json!({
+                "darkMode": s.dark_mode,
+                "downloadDir": effective_download_dir(&s).to_string_lossy().to_string(),
+                "maxConnections": s.download_max_connections,
+                "autoChunk": s.download_auto_chunk,
+                "activeCount": active_count,
+                "completedCount": completed_count,
+                "totalSpeedBps": total_speed,
+                "totalSpeedLabel": if total_speed > 0 { format_speed(total_speed) } else { format!("{}/s", format_bytes(0)) },
+                "items": items,
+            });
+            let json = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/downloads/add") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid download payload");
+                return;
+            };
+            let raw_url = v.get("url").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let lower = raw_url.to_ascii_lowercase();
+            if raw_url.is_empty()
+                || (!lower.starts_with("http://") && !lower.starts_with("https://"))
+            {
+                write_json_err(stream, "400 Bad Request", "Enter a valid HTTP/HTTPS file URL.");
+                return;
+            }
+            let connections = v
+                .get("connections")
+                .and_then(|x| x.as_u64())
+                .map(|n| n.min(16) as u8)
+                .unwrap_or_else(|| ss.get().download_max_connections);
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::StartManagedDownload {
+                    url: raw_url.to_string(),
+                    connections,
+                });
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/downloads/pause") => {
+            let id = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .unwrap_or_default();
+            if !id.is_empty() {
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::PauseDownload { id });
+                }
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/downloads/resume") => {
+            let id = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .unwrap_or_default();
+            if !id.is_empty() {
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::ResumeDownload { id });
+                }
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/downloads/cancel") => {
+            let id = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .unwrap_or_default();
+            if !id.is_empty() {
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::CancelDownload { id });
+                }
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/downloads/retry") => {
+            let id = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .unwrap_or_default();
+            if !id.is_empty() {
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::RetryDownload { id });
+                }
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/downloads/boost") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid boost payload");
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let connections = v
+                .get("connections")
+                .and_then(|x| x.as_u64())
+                .map(|n| n.clamp(2, 16) as u8)
+                .unwrap_or(8);
+            if id.is_empty() {
+                write_json_err(stream, "400 Bad Request", "Missing download id");
+                return;
+            }
+            let reply: WebUiReply<Result<String, String>> =
+                Arc::new((Mutex::new(None), Condvar::new()));
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::BoostDownload {
+                    id,
+                    connections,
+                    reply: reply.clone(),
+                });
+            }
+            match wait_webui_reply(&reply, Duration::from_secs(18)) {
+                Some(Ok(msg)) => {
+                    let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "message": msg }))
+                        .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Some(Err(err)) => write_json_err(stream, "400 Bad Request", &err),
+                None => write_json_err(stream, "504 Gateway Timeout", "Boost probe timed out."),
+            }
+        }
+        ("POST", "/api/downloads/remove") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid remove payload");
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let delete_file = v.get("deleteFile").and_then(|x| x.as_bool()).unwrap_or(false);
+            if !id.is_empty() {
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::RemoveDownload { id, delete_file });
+                }
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/downloads/clear-finished") => {
+            ds.clear_finished();
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::UiDirty { persist_session: false });
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/downloads/open") => {
+            let id = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .unwrap_or_default();
+            if !id.is_empty() {
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::OpenDownloadFile { id });
+                }
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/downloads/reveal") => {
+            let id = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .unwrap_or_default();
+            if !id.is_empty() {
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::RevealDownloadFile { id });
+                }
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/downloads/open-folder") => {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::OpenDownloadsFolder);
+            }
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/downloads/settings") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid settings payload");
+                return;
+            };
+            let max_conns = v
+                .get("maxConnections")
+                .and_then(|x| x.as_u64())
+                .map(|n| match n {
+                    0 | 1 | 2 | 4 | 8 | 12 | 16 => n as u8,
+                    _ => 8,
+                })
+                .unwrap_or(0);
+            let auto_chunk = v.get("autoChunk").and_then(|x| x.as_bool()).unwrap_or(true);
+            ss.update(|s| {
+                s.download_max_connections = max_conns;
+                s.download_auto_chunk = auto_chunk;
+            });
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        _ => write_json_err(stream, "404 Not Found", "Unknown downloads endpoint"),
     }
 }
 

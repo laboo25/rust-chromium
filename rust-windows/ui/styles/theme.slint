@@ -212,6 +212,18 @@ export global Theme {
     out property <color> tab-manager-badge-bg: dark-mode ? #FFFFFF22 : #00000012;
 
     // ------------------------------------------------------------------
+    // Centralized Minimal Scrollbar Tokens (mirrored in assets/webui/theme.css)
+    // ------------------------------------------------------------------
+    out property <length> scrollbar-size: 10px;
+    out property <length> scrollbar-inset: 3px;
+    out property <length> scrollbar-radius: 5px;
+    out property <length> scrollbar-track-margin: 10px;
+    out property <color> scrollbar-track: #00000000;
+    out property <color> scrollbar-thumb: dark-mode ? #F5F5F73D : #1D1D1F38;
+    out property <color> scrollbar-thumb-hover: dark-mode ? #F5F5F76B : #1D1D1F61;
+    out property <color> scrollbar-thumb-active: dark-mode ? #F5F5F794 : #1D1D1F8A;
+
+    // ------------------------------------------------------------------
     // Motion Durations
     // ------------------------------------------------------------------
     out property <duration> anim-fast: 120ms;

@@ -14,6 +14,28 @@ use crate::registry::{
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct DownloadChunk {
+    pub index: u8,
+    pub start: i64,
+    pub end: i64,
+    pub downloaded: i64,
+    pub state: String, // "pending" | "active" | "paused" | "done" | "error"
+}
+
+impl Default for DownloadChunk {
+    fn default() -> Self {
+        Self {
+            index: 0,
+            start: 0,
+            end: 0,
+            downloaded: 0,
+            state: "pending".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DownloadRecord {
     pub id: String,
     pub cef_id: Option<u32>,
@@ -32,6 +54,13 @@ pub struct DownloadRecord {
     pub completed_at_unix: Option<u64>,
     #[serde(skip)]
     pub is_incognito: bool,
+    pub mode: String, // "chunked" | "stream" | "cef" | "probing"
+    pub connections: u8,
+    pub max_connections: u8, // 0 = Auto, 1..=16
+    pub supports_range: bool,
+    pub chunks: Vec<DownloadChunk>,
+    pub part_dir: String,
+    pub etag: String,
 }
 
 impl Default for DownloadRecord {
@@ -53,6 +82,13 @@ impl Default for DownloadRecord {
             started_at_unix: now_unix(),
             completed_at_unix: None,
             is_incognito: false,
+            mode: String::new(),
+            connections: 1,
+            max_connections: 0,
+            supports_range: false,
+            chunks: Vec::new(),
+            part_dir: String::new(),
+            etag: String::new(),
         }
     }
 }
@@ -82,6 +118,7 @@ pub struct DownloadStoreModule {
     records: RwLock<Vec<DownloadRecord>>,
     cef_id_to_record_id: RwLock<HashMap<u32, String>>,
     paused_cef_ids: RwLock<HashSet<u32>>,
+    suppressed_cef_ids: RwLock<HashSet<u32>>,
     last_progress_persist_unix: RwLock<u64>,
     change_epoch: AtomicU64,
 }
@@ -93,6 +130,7 @@ impl DownloadStoreModule {
             records: RwLock::new(Vec::new()),
             cef_id_to_record_id: RwLock::new(HashMap::new()),
             paused_cef_ids: RwLock::new(HashSet::new()),
+            suppressed_cef_ids: RwLock::new(HashSet::new()),
             last_progress_persist_unix: RwLock::new(0),
             change_epoch: AtomicU64::new(1),
         }
@@ -160,6 +198,14 @@ impl DownloadStoreModule {
     }
 
     pub fn upsert_from_cef(&self, snap: CefDownloadSnapshot) {
+        if self
+            .suppressed_cef_ids
+            .read()
+            .map(|s| s.contains(&snap.cef_id))
+            .unwrap_or(false)
+        {
+            return;
+        }
         let now = now_unix();
         let rec_id = {
             let mut map = match self.cef_id_to_record_id.write() {
@@ -194,6 +240,12 @@ impl DownloadStoreModule {
         if matches!(next_status, "completed" | "canceled" | "interrupted") {
             if let Ok(mut pset) = self.paused_cef_ids.write() {
                 pset.remove(&snap.cef_id);
+            }
+            if let Ok(mut map) = self.cef_id_to_record_id.write() {
+                map.remove(&snap.cef_id);
+                if map.capacity() > map.len().saturating_mul(2).max(64) {
+                    map.shrink_to_fit();
+                }
             }
         }
 
@@ -304,6 +356,13 @@ impl DownloadStoreModule {
                     started_at_unix: now,
                     completed_at_unix: if snap.is_complete { Some(now) } else { None },
                     is_incognito: snap.is_incognito,
+                    mode: "cef".to_string(),
+                    connections: 1,
+                    max_connections: 1,
+                    supports_range: false,
+                    chunks: Vec::new(),
+                    part_dir: String::new(),
+                    etag: String::new(),
                 };
                 list.insert(0, rec);
                 if list.len() > 250 {
@@ -361,16 +420,56 @@ impl DownloadStoreModule {
     }
 
     pub fn remove(&self, id: &str) {
+        let _ = self.remove_returning(id);
+    }
+
+    pub fn remove_returning(&self, id: &str) -> Option<DownloadRecord> {
+        let mut removed = None;
         if let Ok(mut list) = self.records.write() {
-            list.retain(|d| d.id != id);
+            if let Some(pos) = list.iter().position(|d| d.id == id) {
+                removed = Some(list.remove(pos));
+            }
         }
-        self.bump_epoch();
-        let _ = self.persist();
+        if let Some(ref rec) = removed {
+            if let Some(cef_id) = rec.cef_id {
+                if let Ok(mut s) = self.suppressed_cef_ids.write() {
+                    if s.len() >= 256 {
+                        s.clear();
+                        s.shrink_to_fit();
+                    }
+                    s.insert(cef_id);
+                }
+                if let Ok(mut p) = self.paused_cef_ids.write() {
+                    p.remove(&cef_id);
+                }
+                if let Ok(mut m) = self.cef_id_to_record_id.write() {
+                    m.remove(&cef_id);
+                }
+            }
+            self.bump_epoch();
+            let _ = self.persist();
+        }
+        removed
     }
 
     pub fn clear_finished(&self) {
-        if let Ok(mut list) = self.records.write() {
+        let active_cef_ids: HashSet<u32> = if let Ok(mut list) = self.records.write() {
             list.retain(|d| d.status == "in_progress" || d.status == "paused");
+            if list.capacity() > list.len().saturating_mul(2).max(64) {
+                list.shrink_to_fit();
+            }
+            list.iter().filter_map(|d| d.cef_id).collect()
+        } else {
+            return;
+        };
+        if let Ok(mut m) = self.cef_id_to_record_id.write() {
+            m.retain(|cid, _| active_cef_ids.contains(cid));
+            if m.capacity() > m.len().saturating_mul(2).max(64) {
+                m.shrink_to_fit();
+            }
+        }
+        if let Ok(mut p) = self.paused_cef_ids.write() {
+            p.retain(|cid| active_cef_ids.contains(cid));
         }
         self.bump_epoch();
         let _ = self.persist();
@@ -440,9 +539,20 @@ impl BrowserModule for DownloadStoreModule {
                         rec.cef_id = None;
                         rec.speed_bps = 0;
                         if rec.status == "in_progress" || rec.status == "paused" {
-                            rec.status = "interrupted".to_string();
-                            if rec.error_message.is_empty() {
-                                rec.error_message = "Interrupted by browser restart".to_string();
+                            if rec.mode == "chunked" && rec.supports_range && !rec.part_dir.is_empty() {
+                                // Preserve exact chunk progress across restarts so Resume picks up where it left off.
+                                rec.status = "paused".to_string();
+                                for ch in &mut rec.chunks {
+                                    if ch.state == "active" {
+                                        ch.state = "paused".to_string();
+                                    }
+                                }
+                                rec.error_message = "Paused across browser restart — click Resume to continue.".to_string();
+                            } else {
+                                rec.status = "interrupted".to_string();
+                                if rec.error_message.is_empty() {
+                                    rec.error_message = "Interrupted by browser restart".to_string();
+                                }
                             }
                             changed = true;
                         }

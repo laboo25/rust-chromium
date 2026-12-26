@@ -105,6 +105,14 @@ impl BookmarkStoreModule {
         self.bookmarks.read().map(|l| l.clone()).unwrap_or_default()
     }
 
+    /// Zero-clone read access for high-frequency omnibox lookups.
+    pub fn with_entries<R>(&self, f: impl FnOnce(&[BookmarkEntry]) -> R) -> R {
+        match self.bookmarks.read() {
+            Ok(l) => f(&l),
+            Err(_) => f(&[]),
+        }
+    }
+
     fn persist(&self) -> Result<(), String> {
         let list = self.bookmarks.read().map_err(|_| "Bookmark lock poisoned")?;
         atomic_write_json_file(&self.storage_file, &*list)

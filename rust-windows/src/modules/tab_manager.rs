@@ -9,9 +9,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::modules::bookmark_store::BookmarkEntry;
-use crate::modules::history_store::HistoryEntry;
+use crate::modules::history_store::{
+    canonical_history_url, clean_history_title, is_recordable_history_url, HistoryEntry,
+};
 use crate::registry::{
-    atomic_write_json_file, internal_url, is_internal_url, APP_NAME, APP_VERSION, BrowserModule,
+    atomic_write_json_file, internal_url, is_internal_url, APP_VERSION, BrowserModule,
     INTERNAL_SCHEME, INTERNAL_SCHEME_PREFIX, ModuleDescriptor, ModulePhase, ModuleRegistry,
 };
 
@@ -1795,9 +1797,10 @@ impl TabManagerModule {
             if bm.title.to_ascii_lowercase().contains(&q)
                 || bm.url.to_ascii_lowercase().contains(&q)
             {
-                if seen_urls.insert(bm.url.clone()) {
+                let key = canonical_history_url(&bm.url);
+                if !key.is_empty() && seen_urls.insert(key) {
                     out.push(OmniboxSuggestion {
-                        title: bm.title.clone(),
+                        title: clean_history_title(&bm.title, &bm.url),
                         url: bm.url.clone(),
                         kind: "bookmark",
                         badge: "Bookmark".to_string(),
@@ -1812,15 +1815,16 @@ impl TabManagerModule {
         let mut tab_hits = 0usize;
         if let Ok(list) = self.tabs.read() {
             for tab in list.iter() {
-                if tab.url == "kestrel://start" {
+                if is_internal_url(&tab.url) || !is_recordable_history_url(&tab.url) {
                     continue;
                 }
                 if tab.title.to_ascii_lowercase().contains(&q)
                     || tab.url.to_ascii_lowercase().contains(&q)
                 {
-                    if seen_urls.insert(tab.url.clone()) {
+                    let key = canonical_history_url(&tab.url);
+                    if !key.is_empty() && seen_urls.insert(key) {
                         out.push(OmniboxSuggestion {
-                            title: tab.title.clone(),
+                            title: clean_history_title(&tab.title, &tab.url),
                             url: tab.url.clone(),
                             kind: "tab",
                             badge: "Open Tab".to_string(),
@@ -1837,8 +1841,9 @@ impl TabManagerModule {
         let mut history_matches: Vec<&HistoryEntry> = history
             .iter()
             .filter(|h| {
-                h.title.to_ascii_lowercase().contains(&q)
-                    || h.url.to_ascii_lowercase().contains(&q)
+                is_recordable_history_url(&h.url)
+                    && (h.title.to_ascii_lowercase().contains(&q)
+                        || h.url.to_ascii_lowercase().contains(&q))
             })
             .collect();
         history_matches.sort_by(|a, b| {
@@ -1863,53 +1868,22 @@ impl TabManagerModule {
         });
         let mut hist_hits = 0usize;
         for h in history_matches {
-            if seen_urls.insert(h.url.clone()) {
+            let key = canonical_history_url(&h.url);
+            if !key.is_empty() && seen_urls.insert(key) {
                 let badge = if h.visit_count > 1 {
                     format!("History · {}x", h.visit_count)
                 } else {
                     "History".to_string()
                 };
                 out.push(OmniboxSuggestion {
-                    title: h.title.clone(),
+                    title: clean_history_title(&h.title, &h.url),
                     url: h.url.clone(),
                     kind: "history",
                     badge,
                 });
                 hist_hits += 1;
             }
-            if hist_hits >= 4 || out.len() >= 8 {
-                break;
-            }
-        }
-
-        let builtin_pages = [
-            ("Password Manager", "passwords"),
-            ("Customize Home Page", "customize"),
-            ("Extension Store", "store"),
-            ("Extensions Manager", "extensions"),
-            ("Browser Settings", "settings"),
-            ("Browsing History", "history"),
-            ("Bookmarks Manager", "bookmarks"),
-            ("Downloads Manager", "downloads"),
-        ];
-        for (ptitle, slug) in builtin_pages {
-            let purl = internal_url(slug);
-            let full_title = if slug == "store" {
-                format!("{} {}", APP_NAME, ptitle)
-            } else {
-                ptitle.to_string()
-            };
-            if full_title.to_ascii_lowercase().contains(&q) || purl.contains(&q) {
-                if seen_urls.insert(purl.clone()) {
-                    out.push(OmniboxSuggestion {
-                        title: full_title,
-                        url: purl,
-                        kind: "page",
-                        badge: "Page".to_string(),
-                    });
-                }
-            }
-            if out.len() >= 9 {
+            if hist_hits >= 6 || out.len() >= 8 {
                 break;
             }
         }
@@ -1917,10 +1891,8 @@ impl TabManagerModule {
         let engine = self.get_default_search_engine();
         let trimmed_raw = raw_query.trim();
         let normalized = normalize_omnibox_input_with_engine(trimmed_raw, &engine);
-        let dedup_key = normalized.trim_end_matches('/').to_string();
-        let already_seen = seen_urls.contains(&normalized)
-            || seen_urls.contains(&dedup_key)
-            || seen_urls.contains(&format!("{}/", dedup_key));
+        let dedup_key = canonical_history_url(&normalized);
+        let already_seen = !dedup_key.is_empty() && seen_urls.contains(&dedup_key);
         if normalized != internal_url("start") && !already_seen {
             let engine_label = match engine.as_str() {
                 "google" => "Google",
@@ -1947,7 +1919,7 @@ impl TabManagerModule {
                 badge,
             });
         }
-        out.truncate(9);
+        out.truncate(8);
         out
     }
 

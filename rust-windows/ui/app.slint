@@ -78,7 +78,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.95";
+    in-out property <string> app-version: "v0.1.0-alpha.100";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -104,7 +104,7 @@ export component AppWindow inherits Window {
     in-out property <length> dragging-origin-x: 0px;
     in-out property <int> pinned-tab-count: 0;
     in-out property <length> tab-scroll-offset: 0px;
-    private property <length> tab-strip-max-width: max(180px, root.width - (root.is-incognito-window ? 436px : 340px));
+    private property <length> tab-strip-max-width: max(180px, root.width - (root.is-incognito-window ? 388px : 292px));
     private property <int> unpinned-tab-count: max(1, root.tabs.length - root.pinned-tab-count);
     private property <length> dynamic-unpinned-tab-w: max(
         80px,
@@ -835,15 +835,21 @@ export component AppWindow inherits Window {
 
                     // Incognito Window Badge
                     if root.is-incognito-window : VerticalLayout {
+                        horizontal-stretch: 0;
                         alignment: center;
                         Rectangle {
+                            horizontal-stretch: 0;
+                            width: incog-badge-row.preferred-width;
                             height: 24px;
                             border-radius: Theme.radius-lg;
                             background: Theme.incognito-subtle;
                             border-width: 1px;
                             border-color: Theme.incognito-accent;
 
-                            HorizontalLayout {
+                            incog-badge-row := HorizontalLayout {
+                                x: 0px;
+                                y: 0px;
+                                height: 24px;
                                 padding-left: 8px;
                                 padding-right: 8px;
                                 spacing: 4px;
@@ -1083,7 +1089,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         horizontal-stretch: 1;
                         height: 100%;
-                        min-width: 48px;
+                        min-width: 36px;
 
                         TouchArea {
                             width: 100%;
@@ -1097,85 +1103,82 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Fixed-position Tab Manager Pill beside Window Controls (clean aligned icon + count)
-                    HorizontalLayout {
+                    // Compact fixed-width Tab Manager Pill beside Window Controls (never stretches into tab space)
+                    Rectangle {
+                        private property <length> tm-badge-w: root.tabs.length >= 100 ? 26px : (root.tabs.length >= 10 ? 20px : 16px);
+                        private property <length> tm-pill-w: root.tabs.length > 0 ? (8px + 14px + 5px + self.tm-badge-w + 6px) : 30px;
+
+                        horizontal-stretch: 0;
+                        width: self.tm-pill-w + 9px;
                         height: Theme.tab-item-height;
-                        spacing: 8px;
+                        background: transparent;
 
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                height: Theme.tab-manager-height;
-                                border-radius: Theme.tab-manager-radius;
-                                background: root.active-panel == "tab-manager"
-                                    ? Theme.accent-subtle
-                                    : (tm-btn-touch.has-hover ? Theme.tab-manager-pill-hover-bg : Theme.tab-manager-pill-bg);
-                                border-width: root.active-panel == "tab-manager" ? Theme.border-thin : 0px;
-                                border-color: root.active-panel == "tab-manager" ? Theme.accent-primary.with-alpha(0.45) : transparent;
-                                animate background, border-color { duration: Theme.anim-fast; }
+                        Rectangle {
+                            x: 0px;
+                            y: (parent.height - self.height) / 2;
+                            width: parent.tm-pill-w;
+                            height: Theme.tab-manager-height;
+                            border-radius: Theme.tab-manager-radius;
+                            background: root.active-panel == "tab-manager"
+                                ? Theme.accent-subtle
+                                : (tm-btn-touch.has-hover ? Theme.tab-manager-pill-hover-bg : Theme.tab-manager-pill-bg);
+                            border-width: root.active-panel == "tab-manager" ? Theme.border-thin : 0px;
+                            border-color: root.active-panel == "tab-manager" ? Theme.accent-primary.with-alpha(0.45) : transparent;
+                            animate background, border-color { duration: Theme.anim-fast; }
 
-                                tm-btn-touch := TouchArea {
-                                    width: 100%;
-                                    height: 100%;
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.toggle-panel("tab-manager");
-                                    }
+                            tm-btn-touch := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.toggle-panel("tab-manager");
                                 }
+                            }
 
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: root.tabs.length > 0 ? 6px : 8px;
-                                    spacing: 5px;
-                                    alignment: center;
+                            Path {
+                                x: 8px;
+                                y: (parent.height - self.height) / 2;
+                                width: 14px;
+                                height: 14px;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                commands: RemixIcons.stack-line;
+                                fill: root.active-panel == "tab-manager" ? Theme.accent-primary : Theme.text-secondary;
+                                stroke: transparent;
+                            }
 
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Path {
-                                            width: 14px;
-                                            height: 14px;
-                                            viewbox-x: 0;
-                                            viewbox-y: 0;
-                                            viewbox-width: 24;
-                                            viewbox-height: 24;
-                                            commands: RemixIcons.stack-line;
-                                            fill: root.active-panel == "tab-manager" ? Theme.accent-primary : Theme.text-secondary;
-                                            stroke: transparent;
-                                        }
-                                    }
+                            Rectangle {
+                                visible: root.tabs.length > 0;
+                                x: 27px;
+                                y: (parent.height - self.height) / 2;
+                                width: root.tabs.length >= 100 ? 26px : (root.tabs.length >= 10 ? 20px : 16px);
+                                height: 16px;
+                                border-radius: 5px;
+                                background: root.active-panel == "tab-manager" ? Theme.accent-primary : Theme.tab-manager-badge-bg;
 
-                                    if root.tabs.length > 0 : VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            height: 16px;
-                                            border-radius: 5px;
-                                            background: root.active-panel == "tab-manager" ? Theme.accent-primary : Theme.tab-manager-badge-bg;
-
-                                            HorizontalLayout {
-                                                padding-left: 5px;
-                                                padding-right: 5px;
-                                                Text {
-                                                    text: root.tabs.length;
-                                                    color: root.active-panel == "tab-manager" ? Theme.text-on-accent : Theme.text-secondary;
-                                                    font-size: Theme.font-micro;
-                                                    font-weight: Theme.weight-bold;
-                                                    horizontal-alignment: center;
-                                                    vertical-alignment: center;
-                                                }
-                                            }
-                                        }
-                                    }
+                                Text {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: root.tabs.length;
+                                    color: root.active-panel == "tab-manager" ? Theme.text-on-accent : Theme.text-secondary;
+                                    font-size: Theme.font-micro;
+                                    font-weight: Theme.weight-bold;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
                                 }
                             }
                         }
 
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 1px;
-                                height: Theme.tab-divider-height;
-                                background: Theme.tab-divider-color;
-                            }
+                        Rectangle {
+                            x: parent.tm-pill-w + 8px;
+                            y: (parent.height - self.height) / 2;
+                            width: 1px;
+                            height: Theme.tab-divider-height;
+                            background: Theme.tab-divider-color;
                         }
                     }
 

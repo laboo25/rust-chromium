@@ -54,9 +54,21 @@
   --space-xl: 24px;
 
   --sidebar-width: 236px;
+  --customize-panel-width: 448px;
+  --customize-panel-max-height: 600px;
   --btn-height-sm: 28px;
   --btn-height-md: 34px;
   --input-height: 36px;
+
+  /* Centralized Minimal Custom Scrollbar Tokens (mirrored in ui/styles/theme.slint) */
+  --scrollbar-size: 10px;
+  --scrollbar-inset: 3px;
+  --scrollbar-track-margin: 10px;
+  --scrollbar-radius: 999px;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(29, 29, 31, 0.22);
+  --scrollbar-thumb-hover: rgba(29, 29, 31, 0.38);
+  --scrollbar-thumb-active: rgba(29, 29, 31, 0.54);
 }
 
 html.dark {
@@ -81,9 +93,49 @@ html.dark {
   --shadow: 0 2px 10px rgba(0, 0, 0, 0.28), 0 14px 34px rgba(0, 0, 0, 0.44);
   --shadow-popup: 0 2px 10px rgba(0, 0, 0, 0.28), 0 12px 34px rgba(0, 0, 0, 0.46);
   --shadow-tooltip: 0 1px 6px rgba(0, 0, 0, 0.26), 0 5px 16px rgba(0, 0, 0, 0.36);
+
+  --scrollbar-thumb: rgba(245, 245, 247, 0.24);
+  --scrollbar-thumb-hover: rgba(245, 245, 247, 0.42);
+  --scrollbar-thumb-active: rgba(245, 245, 247, 0.58);
 }
 
 * { box-sizing: border-box; }
+
+/* Global Minimal Floating-Pill Scrollbar (no arrow buttons; keeps Chromium ::-webkit-scrollbar active) */
+*::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+}
+*::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+  margin-block: var(--scrollbar-track-margin);
+}
+*::-webkit-scrollbar-track:horizontal {
+  margin-block: 0;
+  margin-inline: var(--scrollbar-track-margin);
+}
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: var(--scrollbar-radius);
+  border: var(--scrollbar-inset) solid transparent;
+  background-clip: content-box;
+  min-height: 32px;
+  min-width: 32px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+*::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-active);
+}
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
 
 body {
   margin: 0;
@@ -336,6 +388,9 @@ body {
 .modal {
   width: 100%;
   max-width: 430px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  overflow-x: hidden;
   background: var(--surface);
   border: 1px solid var(--border-popover);
   border-radius: var(--radius-popup);
@@ -345,7 +400,46 @@ body {
   flex-direction: column;
   gap: 14px;
 }
+.modal::-webkit-scrollbar-track {
+  margin-block: 14px;
+}
 .modal h2 { margin: 0; font-size: var(--fs-heading); }
+
+/* Reusable Corner-Safe Floating Scroll Panel (outer shell clips rounded corners cleanly) */
+.scroll-panel-shell {
+  background: var(--surface);
+  border: 1px solid var(--border-popover);
+  border-radius: var(--radius-popup);
+  box-shadow: var(--shadow-popup);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.scroll-panel-head {
+  flex: 0 0 auto;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--divider-popover);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface);
+}
+.scroll-panel-head h2 { margin: 0; font-size: var(--fs-title); font-weight: 700; }
+.scroll-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.scroll-panel-body::-webkit-scrollbar-track {
+  margin-top: 6px;
+  margin-bottom: 12px;
+}
 .check-row {
   display: flex;
   align-items: center;

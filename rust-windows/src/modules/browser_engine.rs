@@ -889,6 +889,7 @@ unsafe extern "system" fn app_on_before_command_line_processing(
         .map(|s| s.app_args.clone())
         .unwrap_or_default();
 
+    let mut enabled_features: Vec<String> = Vec::new();
     for flag in flags {
         let trimmed = flag.trim().trim_start_matches("--");
         if trimmed.is_empty()
@@ -898,6 +899,14 @@ unsafe extern "system" fn app_on_before_command_line_processing(
             continue;
         }
         if let Some((k, v)) = trimmed.split_once('=') {
+            if k.eq_ignore_ascii_case("enable-features") {
+                for feat in v.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    if !enabled_features.iter().any(|f| f.eq_ignore_ascii_case(feat)) {
+                        enabled_features.push(feat.to_string());
+                    }
+                }
+                continue;
+            }
             if let Some(f) = (*command_line).append_switch_with_value {
                 let key_s = OwnedCefString::from_str(k);
                 let val_s = OwnedCefString::from_str(v);
@@ -907,6 +916,17 @@ unsafe extern "system" fn app_on_before_command_line_processing(
             let key_s = OwnedCefString::from_str(trimmed);
             f(command_line, &key_s.raw);
         }
+    }
+    // Enable modern minimal overlay scrollbars across all Chromium pages & frames.
+    for feat in ["OverlayScrollbar", "FluentScrollbar", "FluentOverlayScrollbar"] {
+        if !enabled_features.iter().any(|f| f.eq_ignore_ascii_case(feat)) {
+            enabled_features.push(feat.to_string());
+        }
+    }
+    if let Some(f) = (*command_line).append_switch_with_value {
+        let key_s = OwnedCefString::from_str("enable-features");
+        let val_s = OwnedCefString::from_str(&enabled_features.join(","));
+        f(command_line, &key_s.raw, &val_s.raw);
     }
     if let Some(f) = (*command_line).append_switch {
         for sw in [

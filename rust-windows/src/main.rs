@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,9 +21,11 @@ use modules::browser_engine::{
 };
 use modules::command_bus::{BrowserCommand, CommandBusModule};
 use modules::crash_reporter::{self, CrashReporterModule};
+use modules::download_engine::{
+    cleanup_part_dir, probe_boost_eligibility, spawn_managed_download, DownloadControlMap,
+};
 use modules::download_store::{
-    filename_from_url, format_bytes, format_eta, format_speed, now_unix, sanitize_filename,
-    unique_download_path, DownloadRecord, DownloadStoreModule,
+    filename_from_url, format_bytes, format_eta, format_speed, now_unix, DownloadStoreModule,
 };
 use modules::extension_host::ExtensionHostModule;
 use modules::favicon_cache::FaviconCacheModule;
@@ -36,7 +38,7 @@ use modules::popup_shadow::{PopupShadowWindow, ShadowPreset};
 use modules::settings_store::{
     builtin_wallpaper_bytes, decode_and_resize_wallpaper_bytes, effective_download_dir,
     is_builtin_wallpaper_preset, pick_download_folder, remove_old_wallpaper_files,
-    save_resized_wallpaper, SettingsStoreModule, WALLPAPER_MAX_FILE_BYTES,
+    save_recent_wallpaper_from_path, SettingsStoreModule, WALLPAPER_MAX_FILE_BYTES,
 };
 use modules::tab_manager::{derive_tab_title, TabManagerModule};
 use modules::webui_server::{
@@ -47,10 +49,12 @@ use registry::{is_internal_url, normalize_site_host, BrowserModule, ModuleRegist
 
 slint::include_modules!();
 
-#[derive(Clone)]
-struct DirectDownloadControl {
-    paused: Arc<AtomicBool>,
-    canceled: Arc<AtomicBool>,
+struct PendingDownloadBoost {
+    id: String,
+    url: String,
+    connections: u8,
+    is_incognito: bool,
+    reply: modules::webui_server::WebUiReply<Result<String, String>>,
 }
 
 struct SiteDataState {
@@ -99,13 +103,14 @@ struct AppCtx {
     eng: Arc<BrowserEngineModule>,
     webui: Arc<WebUiServerModule>,
     active_profile_id: Rc<RefCell<String>>,
-    direct_download_controls: Arc<Mutex<HashMap<String, DirectDownloadControl>>>,
+    direct_download_controls: DownloadControlMap,
     last_synced_url_tab: Rc<RefCell<String>>,
     cached_bg_image: Rc<RefCell<(String, Option<slint::Image>)>>,
     cached_ext_icons: Rc<RefCell<HashMap<String, Option<slint::Image>>>>,
     cached_ext_popup_sizes: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     pending_store_installs: Arc<Mutex<Vec<Result<modules::extension_host::LoadedExtension, String>>>>,
     pending_ext_updates: Arc<Mutex<Vec<modules::extension_host::ExtensionUpdateResult>>>,
+    pending_download_boosts: Arc<Mutex<Vec<PendingDownloadBoost>>>,
     pending_save_login: Rc<RefCell<Option<PendingLoginCapture>>>,
     suppress_window_close_until: Rc<RefCell<Option<Instant>>>,
     dom_fs_tab_id: Rc<RefCell<Option<String>>>,
@@ -237,12 +242,21 @@ impl AppCtx {
     }
 
     fn nav_and_sync(&self, ui: &AppWindow, tab_id: &str, url: &str, force_remount: bool) {
-        if !is_internal_url(url) && !url.starts_with("about:") {
-            let title = self
-                .tm
-                .get_tab(tab_id)
-                .map(|t| t.title)
-                .unwrap_or_else(|| url.to_string());
+        if modules::history_store::is_recordable_history_url(url) {
+            let current_tab = self.tm.get_tab(tab_id);
+            let same_url = current_tab
+                .as_ref()
+                .map(|t| {
+                    modules::history_store::canonical_history_url(&t.url)
+                        == modules::history_store::canonical_history_url(url)
+                })
+                .unwrap_or(false);
+            let title = if same_url {
+                current_tab.map(|t| t.title).unwrap_or_default()
+            } else {
+                // Do not attach the previous page's title to the newly navigated URL.
+                String::new()
+            };
             self.record_visit_if_allowed(tab_id, url, &title);
         }
         navigate_tab_and_sync(
@@ -1403,231 +1417,33 @@ fn normalize_download_url(raw: &str) -> Option<String> {
     }
 }
 
-fn parse_content_disposition_filename(header: &str) -> Option<String> {
-    for part in header.split(';') {
-        let trimmed = part.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("filename*=") {
-            if let Some(rest) = trimmed.split_once("''").map(|(_, r)| r) {
-                let clean = rest.trim().trim_matches('"');
-                if !clean.is_empty() {
-                    return Some(sanitize_filename(clean));
-                }
-            }
-        } else if lower.starts_with("filename=") {
-            let raw_val = trimmed[9..].trim().trim_matches('"').trim_matches('\'');
-            if !raw_val.is_empty() {
-                return Some(sanitize_filename(raw_val));
-            }
-        }
-    }
-    None
-}
-
-fn spawn_direct_http_download(
-    url: String,
-    save_dir: PathBuf,
-    is_incognito: bool,
-    ds: Arc<DownloadStoreModule>,
-    controls: Arc<Mutex<HashMap<String, DirectDownloadControl>>>,
-) {
-    let dl_id = uuid::Uuid::new_v4().to_string();
-    let initial_name = filename_from_url(&url);
-    let ctrl = DirectDownloadControl {
-        paused: Arc::new(AtomicBool::new(false)),
-        canceled: Arc::new(AtomicBool::new(false)),
-    };
-    if let Ok(mut map) = controls.lock() {
-        map.insert(dl_id.clone(), ctrl.clone());
-    }
-    ds.insert_direct_download(DownloadRecord {
-        id: dl_id.clone(),
-        cef_id: None,
-        filename: initial_name,
-        url: url.clone(),
-        original_url: url.clone(),
-        save_path: String::new(),
-        mime_type: String::new(),
-        total_bytes: -1,
-        received_bytes: 0,
-        percent: -1,
-        speed_bps: 0,
-        status: "in_progress".to_string(),
-        error_message: String::new(),
-        started_at_unix: now_unix(),
-        completed_at_unix: None,
-        is_incognito,
-    });
-
-    std::thread::spawn(move || {
-        use std::io::{BufWriter, Read, Write};
-
-        let result: Result<(), String> = (|| {
-            let resp = ureq::get(&url)
-                .set("User-Agent", "Mozilla/5.0 KestrelBrowser/0.1")
-                .timeout(Duration::from_secs(30))
-                .call()
-                .map_err(|e| format!("Network error: {}", e))?;
-
-            let total_bytes: i64 = resp
-                .header("content-length")
-                .and_then(|v| v.trim().parse::<i64>().ok())
-                .unwrap_or(-1);
-            let mime_type = resp
-                .header("content-type")
-                .map(|s| s.split(';').next().unwrap_or("").trim().to_string())
-                .unwrap_or_default();
-            let cd_name = resp
-                .header("content-disposition")
-                .and_then(parse_content_disposition_filename);
-            let final_name = cd_name.unwrap_or_else(|| filename_from_url(&url));
-            let save_path = unique_download_path(&save_dir, &final_name);
-            let display_name = save_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&final_name)
-                .to_string();
-
-            ds.update_direct_download(&dl_id, |rec| {
-                rec.filename = display_name.clone();
-                rec.save_path = save_path.to_string_lossy().to_string();
-                rec.mime_type = mime_type.clone();
-                rec.total_bytes = total_bytes;
-            });
-
-            let file = std::fs::File::create(&save_path)
-                .map_err(|e| format!("Cannot create file: {}", e))?;
-            let mut writer = BufWriter::new(file);
-            let mut reader = resp.into_reader();
-            let mut buf = [0u8; 32 * 1024];
-            let mut received: i64 = 0;
-            let mut window_bytes: i64 = 0;
-            let mut window_started = Instant::now();
-
-            loop {
-                if ctrl.canceled.load(Ordering::Relaxed) {
-                    drop(writer);
-                    let _ = std::fs::remove_file(&save_path);
-                    ds.update_direct_download(&dl_id, |rec| {
-                        rec.status = "canceled".to_string();
-                        rec.speed_bps = 0;
-                        rec.error_message = "Canceled by user".to_string();
-                    });
-                    return Ok(());
-                }
-
-                if ctrl.paused.load(Ordering::Relaxed) {
-                    ds.update_direct_download(&dl_id, |rec| {
-                        if rec.status != "paused" {
-                            rec.status = "paused".to_string();
-                            rec.speed_bps = 0;
-                        }
-                    });
-                    while ctrl.paused.load(Ordering::Relaxed) {
-                        if ctrl.canceled.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                    window_bytes = 0;
-                    window_started = Instant::now();
-                    if !ctrl.canceled.load(Ordering::Relaxed) {
-                        ds.update_direct_download(&dl_id, |rec| {
-                            rec.status = "in_progress".to_string();
-                        });
-                    }
-                    continue;
-                }
-
-                let n = reader
-                    .read(&mut buf)
-                    .map_err(|e| format!("Read failed: {}", e))?;
-                if n == 0 {
-                    break;
-                }
-                writer
-                    .write_all(&buf[..n])
-                    .map_err(|e| format!("Write failed: {}", e))?;
-                received += n as i64;
-                window_bytes += n as i64;
-
-                let elapsed_ms = window_started.elapsed().as_millis();
-                if elapsed_ms >= 350 {
-                    let speed = ((window_bytes * 1000) / (elapsed_ms as i64).max(1)).max(0);
-                    let pct = if total_bytes > 0 {
-                        ((received * 100) / total_bytes).clamp(0, 100) as i32
-                    } else {
-                        -1
-                    };
-                    ds.update_direct_download(&dl_id, |rec| {
-                        rec.received_bytes = received;
-                        rec.percent = pct;
-                        rec.speed_bps = speed;
-                        rec.status = "in_progress".to_string();
-                    });
-                    window_bytes = 0;
-                    window_started = Instant::now();
-                }
-            }
-
-            writer
-                .flush()
-                .map_err(|e| format!("Flush failed: {}", e))?;
-            ds.update_direct_download(&dl_id, |rec| {
-                rec.received_bytes = received;
-                rec.total_bytes = received.max(total_bytes);
-                rec.percent = 100;
-                rec.speed_bps = 0;
-                rec.status = "completed".to_string();
-                rec.completed_at_unix = Some(now_unix());
-                rec.error_message.clear();
-            });
-            Ok(())
-        })();
-
-        if let Err(err_msg) = result {
-            ds.update_direct_download(&dl_id, |rec| {
-                rec.status = "interrupted".to_string();
-                rec.speed_bps = 0;
-                rec.error_message = err_msg;
-            });
-        }
-        if let Ok(mut map) = controls.lock() {
-            map.remove(&dl_id);
-        }
-    });
-}
-
-fn trigger_download(ctx: &AppCtx, raw_url: &str) {
+fn start_managed_download_url(ctx: &AppCtx, raw_url: &str, requested_connections: Option<u8>) -> bool {
     let Some(url) = normalize_download_url(raw_url) else {
         if let Some(ui) = ctx.ui() {
             ui.set_downloads_status_banner(SharedString::from(
                 "Enter a valid HTTP/HTTPS file URL to download.",
             ));
         }
-        return;
+        return false;
     };
 
+    let settings = ctx.ss.get();
+    let save_dir = effective_download_dir(&settings);
     let active_tab = ctx.tm.active_tab();
     let is_incog = ctx.is_incognito_window
         || active_tab.as_ref().map(|t| t.is_incognito).unwrap_or(false);
+    let req_conns = requested_connections.unwrap_or(settings.download_max_connections);
 
-    let used_cef = active_tab
-        .as_ref()
-        .filter(|t| !t.url.starts_with("kestrel://") && ctx.eng.has_tab_browser(&t.id))
-        .map(|t| ctx.eng.start_download(&t.id, &url))
-        .unwrap_or(false);
-
-    if !used_cef {
-        let save_dir = effective_download_dir(&ctx.ss.get());
-        spawn_direct_http_download(
-            url.clone(),
-            save_dir,
-            is_incog,
-            ctx.ds.clone(),
-            ctx.direct_download_controls.clone(),
-        );
-    }
+    spawn_managed_download(
+        url.clone(),
+        save_dir,
+        is_incog,
+        settings.download_auto_chunk,
+        req_conns,
+        None,
+        ctx.ds.clone(),
+        ctx.direct_download_controls.clone(),
+    );
 
     if let Some(ui) = ctx.ui() {
         ui.set_downloads_status_banner(SharedString::from(format!(
@@ -1636,6 +1452,218 @@ fn trigger_download(ctx: &AppCtx, raw_url: &str) {
         )));
         ctx.sync(&ui, false);
     }
+    true
+}
+
+fn trigger_download(ctx: &AppCtx, raw_url: &str) {
+    let _ = start_managed_download_url(ctx, raw_url, None);
+}
+
+fn pause_download_by_id(ctx: &AppCtx, id: &str) -> bool {
+    let mut handled = false;
+    if let Some(rec) = ctx.ds.get(id) {
+        if let Some(cef_id) = rec.cef_id {
+            if ctx.eng.pause_download(cef_id) {
+                ctx.ds.set_cef_paused(cef_id, true);
+                handled = true;
+            }
+        } else if let Ok(map) = ctx.direct_download_controls.lock() {
+            if let Some(ctrl) = map.get(id) {
+                ctrl.paused.store(true, Ordering::Relaxed);
+                handled = true;
+            }
+        }
+    }
+    handled
+}
+
+fn resume_download_by_id(ctx: &AppCtx, id: &str) -> bool {
+    let mut handled = false;
+    if let Some(rec) = ctx.ds.get(id) {
+        if let Some(cef_id) = rec.cef_id {
+            if ctx.eng.resume_download(cef_id) {
+                ctx.ds.set_cef_paused(cef_id, false);
+                handled = true;
+            }
+        } else {
+            let resumed_live = ctx
+                .direct_download_controls
+                .lock()
+                .ok()
+                .and_then(|map| map.get(id).cloned())
+                .map(|ctrl| {
+                    ctrl.paused.store(false, Ordering::Relaxed);
+                    true
+                })
+                .unwrap_or(false);
+            if resumed_live {
+                handled = true;
+            } else {
+                // Workers exited after pause or browser restart — resume from exact .part offsets.
+                let target_url = if !rec.original_url.is_empty() {
+                    rec.original_url.clone()
+                } else {
+                    rec.url.clone()
+                };
+                if let Some(url) = normalize_download_url(&target_url) {
+                    let settings = ctx.ss.get();
+                    let save_dir = effective_download_dir(&settings);
+                    let req_conns = if rec.max_connections > 0 {
+                        rec.max_connections
+                    } else {
+                        settings.download_max_connections
+                    };
+                    let is_incog = rec.is_incognito;
+                    spawn_managed_download(
+                        url,
+                        save_dir,
+                        is_incog,
+                        settings.download_auto_chunk,
+                        req_conns,
+                        Some(rec),
+                        ctx.ds.clone(),
+                        ctx.direct_download_controls.clone(),
+                    );
+                    handled = true;
+                }
+            }
+        }
+    }
+    handled
+}
+
+fn cancel_download_by_id(ctx: &AppCtx, id: &str) {
+    if let Some(rec) = ctx.ds.get(id) {
+        if let Some(cef_id) = rec.cef_id {
+            let _ = ctx.eng.cancel_download(cef_id);
+        } else {
+            let signaled_live = ctx
+                .direct_download_controls
+                .lock()
+                .ok()
+                .and_then(|map| map.get(id).cloned())
+                .map(|ctrl| {
+                    ctrl.canceled.store(true, Ordering::Relaxed);
+                    true
+                })
+                .unwrap_or(false);
+            if !signaled_live {
+                cleanup_part_dir(&rec.part_dir);
+                ctx.ds.update_direct_download(id, |d| {
+                    d.status = "canceled".to_string();
+                    d.speed_bps = 0;
+                    d.error_message = "Canceled by user".to_string();
+                });
+            }
+        }
+    }
+}
+
+fn retry_download_by_id(ctx: &AppCtx, id: &str) {
+    if let Some(rec) = ctx.ds.get(id) {
+        let target_url = if !rec.original_url.is_empty() {
+            rec.original_url.clone()
+        } else {
+            rec.url.clone()
+        };
+        if !target_url.is_empty() {
+            let req_conns = if rec.max_connections > 0 {
+                Some(rec.max_connections)
+            } else {
+                None
+            };
+            cancel_download_by_id(ctx, id);
+            if let Some(removed) = ctx.ds.remove_returning(id) {
+                cleanup_part_dir(&removed.part_dir);
+            }
+            let _ = start_managed_download_url(ctx, &target_url, req_conns);
+        }
+    }
+}
+
+fn remove_download_by_id(ctx: &AppCtx, id: &str, delete_file: bool) {
+    if let Some(rec) = ctx.ds.get(id) {
+        if rec.status == "in_progress" || rec.status == "paused" {
+            if let Some(cef_id) = rec.cef_id {
+                let _ = ctx.eng.cancel_download(cef_id);
+            } else if let Ok(map) = ctx.direct_download_controls.lock() {
+                if let Some(ctrl) = map.get(id) {
+                    ctrl.canceled.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+    if let Some(removed) = ctx.ds.remove_returning(id) {
+        cleanup_part_dir(&removed.part_dir);
+        if delete_file && !removed.save_path.trim().is_empty() {
+            let _ = std::fs::remove_file(PathBuf::from(&removed.save_path));
+        }
+    }
+}
+
+fn open_download_by_id(ctx: &AppCtx, id: &str) {
+    if let Some(rec) = ctx.ds.get(id) {
+        let path = PathBuf::from(&rec.save_path);
+        if let Err(err) = open_downloaded_file(&path) {
+            if let Some(ui) = ctx.ui() {
+                ui.set_downloads_status_banner(SharedString::from(err));
+            }
+        }
+    }
+}
+
+fn reveal_download_by_id(ctx: &AppCtx, id: &str) {
+    if let Some(rec) = ctx.ds.get(id) {
+        if !rec.save_path.trim().is_empty() {
+            reveal_file_in_explorer(&PathBuf::from(&rec.save_path));
+            return;
+        }
+    }
+    open_folder_in_explorer(&effective_download_dir(&ctx.ss.get()));
+}
+
+fn queue_download_boost(
+    ctx: &AppCtx,
+    id: String,
+    connections: u8,
+    reply: modules::webui_server::WebUiReply<Result<String, String>>,
+) {
+    let Some(rec) = ctx.ds.get(&id) else {
+        send_webui_reply(&reply, Err("Download entry was not found.".to_string()));
+        return;
+    };
+    let target_url = if !rec.original_url.is_empty() {
+        rec.original_url.clone()
+    } else {
+        rec.url.clone()
+    };
+    let Some(url) = normalize_download_url(&target_url) else {
+        send_webui_reply(
+            &reply,
+            Err("Only HTTP/HTTPS downloads support multi-chunk boost.".to_string()),
+        );
+        return;
+    };
+    let is_incog = rec.is_incognito;
+    let queue = ctx.pending_download_boosts.clone();
+    std::thread::spawn(move || {
+        match probe_boost_eligibility(&url) {
+            Ok(probe) => {
+                if let Ok(mut q) = queue.lock() {
+                    q.push(PendingDownloadBoost {
+                        id,
+                        url: probe.final_url,
+                        connections: connections.clamp(2, 16),
+                        is_incognito: is_incog,
+                        reply,
+                    });
+                } else {
+                    send_webui_reply(&reply, Err("Failed to schedule boost.".to_string()));
+                }
+            }
+            Err(err) => send_webui_reply(&reply, Err(err)),
+        }
+    });
 }
 
 fn copy_string_to_clipboard(text: &str) {
@@ -2062,6 +2090,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cached_ext_popup_sizes: Rc::new(RefCell::new(HashMap::new())),
         pending_store_installs: Arc::new(Mutex::new(Vec::new())),
         pending_ext_updates: Arc::new(Mutex::new(Vec::new())),
+        pending_download_boosts: Arc::new(Mutex::new(Vec::new())),
         pending_save_login: Rc::new(RefCell::new(None)),
         suppress_window_close_until: Rc::new(RefCell::new(None)),
         dom_fs_tab_id: Rc::new(RefCell::new(None)),
@@ -2754,27 +2783,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_omnibox_selected_index(-1);
             let trimmed = query.trim();
             if trimmed.is_empty() {
-                ui.set_omnibox_suggestions(ModelRc::from(Rc::new(VecModel::from(Vec::<
-                    OmniboxSuggestionData,
-                >::new(
-                )))));
+                ui.set_omnibox_suggestions(ModelRc::default());
                 if ui.get_active_panel() == "omnibox" {
                     ui.set_active_panel(SharedString::from(""));
                 }
                 sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
                 return;
             }
-            let items: Vec<OmniboxSuggestionData> = c
-                .tm
-                .suggest_omnibox(trimmed, &c.bs.list(), &c.hs.list())
-                .into_iter()
-                .map(|s| OmniboxSuggestionData {
-                    title: SharedString::from(s.title),
-                    url: SharedString::from(s.url),
-                    kind: SharedString::from(s.kind),
-                    badge: SharedString::from(s.badge),
+            let items: Vec<OmniboxSuggestionData> = c.bs.with_entries(|bookmarks| {
+                c.hs.with_entries(|history| {
+                    c.tm.suggest_omnibox(trimmed, bookmarks, history)
+                        .into_iter()
+                        .map(|s| OmniboxSuggestionData {
+                            title: SharedString::from(s.title),
+                            url: SharedString::from(s.url),
+                            kind: SharedString::from(s.kind),
+                            badge: SharedString::from(s.badge),
+                        })
+                        .collect()
                 })
-                .collect();
+            });
             let has_items = !items.is_empty();
             ui.set_omnibox_suggestions(ModelRc::from(Rc::new(VecModel::from(items))));
             if has_items {
@@ -2794,23 +2822,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let trimmed = query.trim();
             if trimmed.is_empty() {
-                ui.set_start_search_suggestions(ModelRc::from(Rc::new(VecModel::from(Vec::<
-                    OmniboxSuggestionData,
-                >::new(
-                )))));
+                ui.set_start_search_suggestions(ModelRc::default());
                 return;
             }
-            let items: Vec<OmniboxSuggestionData> = c
-                .tm
-                .suggest_omnibox(trimmed, &c.bs.list(), &c.hs.list())
-                .into_iter()
-                .map(|s| OmniboxSuggestionData {
-                    title: SharedString::from(s.title),
-                    url: SharedString::from(s.url),
-                    kind: SharedString::from(s.kind),
-                    badge: SharedString::from(s.badge),
+            let items: Vec<OmniboxSuggestionData> = c.bs.with_entries(|bookmarks| {
+                c.hs.with_entries(|history| {
+                    c.tm.suggest_omnibox(trimmed, bookmarks, history)
+                        .into_iter()
+                        .map(|s| OmniboxSuggestionData {
+                            title: SharedString::from(s.title),
+                            url: SharedString::from(s.url),
+                            kind: SharedString::from(s.kind),
+                            badge: SharedString::from(s.badge),
+                        })
+                        .collect()
                 })
-                .collect();
+            });
             ui.set_start_search_suggestions(ModelRc::from(Rc::new(VecModel::from(items))));
         });
     }
@@ -5390,13 +5417,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
             if let Some(src_path) = modules::settings_store::pick_wallpaper_image_file(hwnd) {
-                match save_resized_wallpaper(&src_path, &c.app_data_dir) {
-                    Ok(dest_path) => {
+                let existing = c.ss.get().recent_wallpapers;
+                match save_recent_wallpaper_from_path(&src_path, &c.app_data_dir, &existing) {
+                    Ok((entry, recent)) => {
                         *c.cached_bg_image.borrow_mut() = (String::new(), None);
-                        let dest_str = dest_path.to_string_lossy().to_string();
                         c.ss.update(|s| {
-                            s.newtab_bg_image_path = dest_str;
+                            s.newtab_bg_image_path = entry.path;
                             s.newtab_bg_preset = "image".to_string();
+                            s.recent_wallpapers = recent;
                         });
                         c.sync(&ui, false);
                     }
@@ -5502,21 +5530,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_pause_download_requested(move |id| {
-            let mut handled = false;
-            if let Some(rec) = c.ds.get(id.as_str()) {
-                if let Some(cef_id) = rec.cef_id {
-                    if c.eng.pause_download(cef_id) {
-                        c.ds.set_cef_paused(cef_id, true);
-                        handled = true;
-                    }
-                } else if let Ok(map) = c.direct_download_controls.lock() {
-                    if let Some(ctrl) = map.get(id.as_str()) {
-                        ctrl.paused.store(true, Ordering::Relaxed);
-                        handled = true;
-                    }
-                }
-            }
-            if handled {
+            if pause_download_by_id(&c, id.as_str()) {
                 if let Some(ui) = c.ui() {
                     c.sync(&ui, false);
                 }
@@ -5527,21 +5541,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_resume_download_requested(move |id| {
-            let mut handled = false;
-            if let Some(rec) = c.ds.get(id.as_str()) {
-                if let Some(cef_id) = rec.cef_id {
-                    if c.eng.resume_download(cef_id) {
-                        c.ds.set_cef_paused(cef_id, false);
-                        handled = true;
-                    }
-                } else if let Ok(map) = c.direct_download_controls.lock() {
-                    if let Some(ctrl) = map.get(id.as_str()) {
-                        ctrl.paused.store(false, Ordering::Relaxed);
-                        handled = true;
-                    }
-                }
-            }
-            if handled {
+            if resume_download_by_id(&c, id.as_str()) {
                 if let Some(ui) = c.ui() {
                     c.sync(&ui, false);
                 }
@@ -5552,15 +5552,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_cancel_download_requested(move |id| {
-            if let Some(rec) = c.ds.get(id.as_str()) {
-                if let Some(cef_id) = rec.cef_id {
-                    let _ = c.eng.cancel_download(cef_id);
-                } else if let Ok(map) = c.direct_download_controls.lock() {
-                    if let Some(ctrl) = map.get(id.as_str()) {
-                        ctrl.canceled.store(true, Ordering::Relaxed);
-                    }
-                }
-            }
+            cancel_download_by_id(&c, id.as_str());
             if let Some(ui) = c.ui() {
                 c.sync(&ui, false);
             }
@@ -5570,62 +5562,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_retry_download_requested(move |id| {
-            if let Some(rec) = c.ds.get(id.as_str()) {
-                let target_url = if !rec.original_url.is_empty() {
-                    rec.original_url.clone()
-                } else {
-                    rec.url.clone()
-                };
-                if !target_url.is_empty() {
-                    c.ds.remove(id.as_str());
-                    trigger_download(&c, &target_url);
-                }
-            }
+            retry_download_by_id(&c, id.as_str());
         });
     }
 
     {
         let c = ctx.clone();
         app.on_open_download_file_requested(move |id| {
-            if let Some(rec) = c.ds.get(id.as_str()) {
-                let path = PathBuf::from(&rec.save_path);
-                if let Err(err) = open_downloaded_file(&path) {
-                    if let Some(ui) = c.ui() {
-                        ui.set_downloads_status_banner(SharedString::from(err));
-                    }
-                }
-            }
+            open_download_by_id(&c, id.as_str());
         });
     }
 
     {
         let c = ctx.clone();
         app.on_show_download_in_folder_requested(move |id| {
-            if let Some(rec) = c.ds.get(id.as_str()) {
-                if !rec.save_path.trim().is_empty() {
-                    reveal_file_in_explorer(&PathBuf::from(&rec.save_path));
-                    return;
-                }
-            }
-            open_folder_in_explorer(&effective_download_dir(&c.ss.get()));
+            reveal_download_by_id(&c, id.as_str());
         });
     }
 
     {
         let c = ctx.clone();
         app.on_remove_download_requested(move |id| {
-            if let Some(rec) = c.ds.get(id.as_str()) {
-                if rec.status == "in_progress" || rec.status == "paused" {
-                    if let Some(cef_id) = rec.cef_id {
-                        let _ = c.eng.cancel_download(cef_id);
-                    } else if let Ok(map) = c.direct_download_controls.lock() {
-                        if let Some(ctrl) = map.get(id.as_str()) {
-                            ctrl.canceled.store(true, Ordering::Relaxed);
-                        }
-                    }
-                }
-            }
-            c.ds.remove(id.as_str());
+            remove_download_by_id(&c, id.as_str(), false);
             if let Some(ui) = c.ui() {
                 c.sync(&ui, false);
             }
@@ -7024,13 +6982,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ) {
                         if let Some(ref u) = new_url_opt {
                             let url_changed = prev_tab_url.as_deref() != Some(u.as_str());
-                            if (had_explicit_url || url_changed)
-                                && !is_internal_url(u)
-                                && !u.starts_with("about:")
+                            let has_title_update = new_title_opt.is_some();
+                            if (url_changed || (had_explicit_url && has_title_update))
+                                && modules::history_store::is_recordable_history_url(u)
                             {
                                 let resolved_title = new_title_opt
                                     .or_else(|| c.tm.get_tab(&upd.tab_id).map(|t| t.title))
-                                    .unwrap_or_else(|| u.clone());
+                                    .unwrap_or_default();
                                 c.record_visit_if_allowed(&upd.tab_id, u, &resolved_title);
                             }
                         }
@@ -7223,18 +7181,64 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let dir = effective_download_dir(&c.ss.get());
                             open_folder_in_explorer(&dir);
                         }
+                        WebUiAction::StartManagedDownload { url, connections } => {
+                            if start_managed_download_url(&c, &url, Some(connections)) {
+                                ui_dirty = true;
+                            }
+                        }
+                        WebUiAction::PauseDownload { id } => {
+                            if pause_download_by_id(&c, &id) {
+                                ui_dirty = true;
+                            }
+                        }
+                        WebUiAction::ResumeDownload { id } => {
+                            if resume_download_by_id(&c, &id) {
+                                ui_dirty = true;
+                            }
+                        }
+                        WebUiAction::CancelDownload { id } => {
+                            cancel_download_by_id(&c, &id);
+                            ui_dirty = true;
+                        }
+                        WebUiAction::RetryDownload { id } => {
+                            retry_download_by_id(&c, &id);
+                            ui_dirty = true;
+                        }
+                        WebUiAction::BoostDownload {
+                            id,
+                            connections,
+                            reply,
+                        } => {
+                            queue_download_boost(&c, id, connections, reply);
+                        }
+                        WebUiAction::RemoveDownload { id, delete_file } => {
+                            remove_download_by_id(&c, &id, delete_file);
+                            ui_dirty = true;
+                        }
+                        WebUiAction::OpenDownloadFile { id } => {
+                            open_download_by_id(&c, &id);
+                        }
+                        WebUiAction::RevealDownloadFile { id } => {
+                            reveal_download_by_id(&c, &id);
+                        }
                         WebUiAction::PickWallpaperImage { reply } => {
                             let hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
                             let res = if let Some(src_path) =
                                 modules::settings_store::pick_wallpaper_image_file(hwnd)
                             {
-                                match save_resized_wallpaper(&src_path, &c.app_data_dir) {
-                                    Ok(dest_path) => {
+                                let existing = c.ss.get().recent_wallpapers;
+                                match save_recent_wallpaper_from_path(
+                                    &src_path,
+                                    &c.app_data_dir,
+                                    &existing,
+                                ) {
+                                    Ok((entry, recent)) => {
                                         *c.cached_bg_image.borrow_mut() = (String::new(), None);
-                                        let dest_str = dest_path.to_string_lossy().to_string();
+                                        let dest_str = entry.path.clone();
                                         c.ss.update(|s| {
-                                            s.newtab_bg_image_path = dest_str.clone();
+                                            s.newtab_bg_image_path = entry.path;
                                             s.newtab_bg_preset = "image".to_string();
+                                            s.recent_wallpapers = recent;
                                         });
                                         ui_dirty = true;
                                         Ok(dest_str)
@@ -7282,6 +7286,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     {
                         ui.invoke_install_chromium_extension_requested(SharedString::from(ws_req));
                         ui_dirty = true;
+                    }
+                }
+
+                let ready_boosts: Vec<PendingDownloadBoost> = c
+                    .pending_download_boosts
+                    .lock()
+                    .map(|mut q| q.drain(..).collect())
+                    .unwrap_or_default();
+                for boost in ready_boosts {
+                    if let Some(rec) = c.ds.get(&boost.id) {
+                        if let Some(cef_id) = rec.cef_id {
+                            let _ = c.eng.cancel_download(cef_id);
+                        } else if let Ok(map) = c.direct_download_controls.lock() {
+                            if let Some(ctrl) = map.get(&boost.id) {
+                                ctrl.canceled.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        if let Some(removed) = c.ds.remove_returning(&boost.id) {
+                            cleanup_part_dir(&removed.part_dir);
+                        }
+                        let settings = c.ss.get();
+                        let save_dir = effective_download_dir(&settings);
+                        spawn_managed_download(
+                            boost.url,
+                            save_dir,
+                            boost.is_incognito,
+                            true,
+                            boost.connections,
+                            None,
+                            c.ds.clone(),
+                            c.direct_download_controls.clone(),
+                        );
+                        send_webui_reply(
+                            &boost.reply,
+                            Ok(format!(
+                                "Switched to {}x parallel multi-chunk download.",
+                                boost.connections
+                            )),
+                        );
+                        ui_dirty = true;
+                    } else {
+                        send_webui_reply(
+                            &boost.reply,
+                            Err("Download was already removed.".to_string()),
+                        );
                     }
                 }
 

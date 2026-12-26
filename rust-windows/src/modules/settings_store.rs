@@ -73,6 +73,13 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentWallpaper {
+    pub id: String,
+    #[serde(default)]
+    pub path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrowserSettings {
@@ -90,10 +97,16 @@ pub struct BrowserSettings {
     #[serde(default = "default_bg_preset")]
     pub newtab_bg_preset: String,
     pub newtab_bg_image_path: String,
+    #[serde(default)]
+    pub recent_wallpapers: Vec<RecentWallpaper>,
     #[serde(default = "default_newtab_shortcuts")]
     pub newtab_shortcuts: Vec<NewTabShortcut>,
     pub download_dir: String,
     pub ask_where_to_save: bool,
+    #[serde(default)]
+    pub download_max_connections: u8,
+    #[serde(default = "default_true")]
+    pub download_auto_chunk: bool,
     pub extension_prefs: HashMap<String, ExtensionPermissionPrefs>,
     pub disabled_extensions: Vec<String>,
     pub pinned_extensions: Vec<String>,
@@ -117,9 +130,12 @@ impl Default for BrowserSettings {
             restore_tabs_on_startup: true,
             newtab_bg_preset: default_bg_preset(),
             newtab_bg_image_path: String::new(),
+            recent_wallpapers: Vec::new(),
             newtab_shortcuts: default_newtab_shortcuts(),
             download_dir: String::new(),
             ask_where_to_save: false,
+            download_max_connections: 0,
+            download_auto_chunk: true,
             extension_prefs: HashMap::new(),
             disabled_extensions: Vec::new(),
             pinned_extensions: Vec::new(),
@@ -423,7 +439,11 @@ pub fn pick_download_folder(_owner_hwnd: isize) -> Option<PathBuf> {
 
 pub const WALLPAPER_MAX_WIDTH: u32 = 1600;
 pub const WALLPAPER_MAX_HEIGHT: u32 = 900;
+pub const WALLPAPER_THUMB_WIDTH: u32 = 320;
+pub const WALLPAPER_THUMB_HEIGHT: u32 = 180;
 pub const WALLPAPER_JPEG_QUALITY: u8 = 82;
+pub const WALLPAPER_THUMB_JPEG_QUALITY: u8 = 78;
+pub const WALLPAPER_MAX_RECENT: usize = 5;
 pub const WALLPAPER_MAX_FILE_BYTES: u64 = 40 * 1024 * 1024;
 pub const WALLPAPER_MAX_DIMENSION: u32 = 16384;
 pub const WALLPAPER_MAX_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
@@ -549,6 +569,236 @@ pub fn save_resized_wallpaper(
     }
     let bytes = fs::read(src_path).map_err(|e| e.to_string())?;
     save_resized_wallpaper_bytes(&bytes, app_data_dir)
+}
+
+fn encode_jpeg_rgb(img: &image::DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
+    let rgb = img.to_rgb8();
+    let mut encoded = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality);
+    encoder
+        .encode(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(encoded)
+}
+
+fn fnv1a_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", hash)
+}
+
+pub fn is_safe_recent_wallpaper_id(id: &str) -> bool {
+    id.starts_with("wp_")
+        && id.len() > 3
+        && id.len() <= 48
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub fn recent_wallpapers_dir(app_data_dir: &std::path::Path) -> PathBuf {
+    app_data_dir.join("wallpapers").join("recent")
+}
+
+pub fn recent_wallpaper_path(app_data_dir: &std::path::Path, id: &str) -> Option<PathBuf> {
+    if !is_safe_recent_wallpaper_id(id) {
+        return None;
+    }
+    Some(recent_wallpapers_dir(app_data_dir).join(format!("{}.jpg", id)))
+}
+
+pub fn recent_wallpaper_thumb_path(app_data_dir: &std::path::Path, id: &str) -> Option<PathBuf> {
+    if !is_safe_recent_wallpaper_id(id) {
+        return None;
+    }
+    Some(recent_wallpapers_dir(app_data_dir).join(format!("{}.thumb.jpg", id)))
+}
+
+fn remove_recent_wallpaper_files(app_data_dir: &std::path::Path, id: &str) {
+    if let Some(full) = recent_wallpaper_path(app_data_dir, id) {
+        let _ = fs::remove_file(full);
+    }
+    if let Some(thumb) = recent_wallpaper_thumb_path(app_data_dir, id) {
+        let _ = fs::remove_file(thumb);
+    }
+}
+
+pub fn save_recent_wallpaper_bytes(
+    bytes: &[u8],
+    app_data_dir: &std::path::Path,
+    existing: &[RecentWallpaper],
+) -> Result<(RecentWallpaper, Vec<RecentWallpaper>), String> {
+    if (bytes.len() as u64) > WALLPAPER_MAX_FILE_BYTES {
+        return Err("Image file exceeds 40 MB limit".to_string());
+    }
+    let resized = decode_and_resize_wallpaper_bytes(bytes)
+        .ok_or_else(|| "Unable to decode selected image".to_string())?;
+    let full_jpeg = encode_jpeg_rgb(&resized, WALLPAPER_JPEG_QUALITY)?;
+    let thumb_img = if resized.width() > WALLPAPER_THUMB_WIDTH
+        || resized.height() > WALLPAPER_THUMB_HEIGHT
+    {
+        resized.resize(
+            WALLPAPER_THUMB_WIDTH,
+            WALLPAPER_THUMB_HEIGHT,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        resized
+    };
+    let thumb_jpeg = encode_jpeg_rgb(&thumb_img, WALLPAPER_THUMB_JPEG_QUALITY)?;
+
+    let id = format!("wp_{}", fnv1a_hex(&full_jpeg));
+    let recent_dir = recent_wallpapers_dir(app_data_dir);
+    fs::create_dir_all(&recent_dir).map_err(|e| e.to_string())?;
+    let full_path = recent_dir.join(format!("{}.jpg", id));
+    let thumb_path = recent_dir.join(format!("{}.thumb.jpg", id));
+    fs::write(&full_path, &full_jpeg).map_err(|e| e.to_string())?;
+    fs::write(&thumb_path, &thumb_jpeg).map_err(|e| e.to_string())?;
+
+    // Keep legacy active file synchronized so existing Slint/WebUI fallbacks stay valid.
+    fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
+    remove_old_wallpaper_files(app_data_dir);
+    let legacy_path = app_data_dir.join("newtab-wallpaper.jpg");
+    fs::write(&legacy_path, &full_jpeg).map_err(|e| e.to_string())?;
+
+    let entry = RecentWallpaper {
+        id: id.clone(),
+        path: full_path.to_string_lossy().to_string(),
+    };
+    let mut next: Vec<RecentWallpaper> = Vec::with_capacity(WALLPAPER_MAX_RECENT + 1);
+    next.push(entry.clone());
+    for item in existing {
+        if item.id == id || !is_safe_recent_wallpaper_id(&item.id) {
+            continue;
+        }
+        if let Some(p) = recent_wallpaper_path(app_data_dir, &item.id) {
+            if p.exists() {
+                next.push(RecentWallpaper {
+                    id: item.id.clone(),
+                    path: p.to_string_lossy().to_string(),
+                });
+            }
+        }
+    }
+    if next.len() > WALLPAPER_MAX_RECENT {
+        for evicted in next.drain(WALLPAPER_MAX_RECENT..) {
+            remove_recent_wallpaper_files(app_data_dir, &evicted.id);
+        }
+    }
+    Ok((entry, next))
+}
+
+pub fn save_recent_wallpaper_from_path(
+    src_path: &std::path::Path,
+    app_data_dir: &std::path::Path,
+    existing: &[RecentWallpaper],
+) -> Result<(RecentWallpaper, Vec<RecentWallpaper>), String> {
+    let meta = fs::metadata(src_path).map_err(|e| e.to_string())?;
+    if meta.len() > WALLPAPER_MAX_FILE_BYTES {
+        return Err("Image file exceeds 40 MB limit".to_string());
+    }
+    let bytes = fs::read(src_path).map_err(|e| e.to_string())?;
+    save_recent_wallpaper_bytes(&bytes, app_data_dir, existing)
+}
+
+pub fn activate_recent_wallpaper(
+    id: &str,
+    app_data_dir: &std::path::Path,
+    existing: &[RecentWallpaper],
+) -> Result<PathBuf, String> {
+    if !existing.iter().any(|item| item.id == id) {
+        return Err("Wallpaper not found in recent list".to_string());
+    }
+    let src = recent_wallpaper_path(app_data_dir, id)
+        .ok_or_else(|| "Invalid wallpaper id".to_string())?;
+    if !src.exists() {
+        return Err("Saved wallpaper file is missing".to_string());
+    }
+    fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
+    let legacy_path = app_data_dir.join("newtab-wallpaper.jpg");
+    fs::copy(&src, &legacy_path).map_err(|e| e.to_string())?;
+    Ok(src)
+}
+
+pub fn active_recent_wallpaper_id(settings: &BrowserSettings) -> String {
+    let raw = settings.newtab_bg_image_path.trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    for item in &settings.recent_wallpapers {
+        if raw == item.path.trim()
+            || raw.ends_with(&format!("{}.jpg", item.id))
+        {
+            return item.id.clone();
+        }
+    }
+    String::new()
+}
+
+pub fn remove_recent_wallpaper(
+    id: &str,
+    app_data_dir: &std::path::Path,
+    settings: &mut BrowserSettings,
+) -> bool {
+    if !is_safe_recent_wallpaper_id(id) {
+        return false;
+    }
+    let before = settings.recent_wallpapers.len();
+    let was_active = settings.newtab_bg_preset == "image"
+        && (settings.newtab_bg_image_path.ends_with(&format!("{}.jpg", id))
+            || settings
+                .recent_wallpapers
+                .iter()
+                .any(|item| item.id == id && settings.newtab_bg_image_path == item.path));
+    settings.recent_wallpapers.retain(|item| item.id != id);
+    remove_recent_wallpaper_files(app_data_dir, id);
+    let removed = settings.recent_wallpapers.len() < before;
+    if was_active || settings.recent_wallpapers.is_empty() {
+        remove_old_wallpaper_files(app_data_dir);
+    }
+    if was_active {
+        settings.newtab_bg_preset = "default".to_string();
+        settings.newtab_bg_image_path.clear();
+    }
+    removed || was_active
+}
+
+pub fn prune_and_migrate_recent_wallpapers(
+    app_data_dir: &std::path::Path,
+    settings: &mut BrowserSettings,
+) -> bool {
+    let mut changed = false;
+    let prev_len = settings.recent_wallpapers.len();
+    settings.recent_wallpapers.retain(|item| {
+        is_safe_recent_wallpaper_id(&item.id)
+            && recent_wallpaper_path(app_data_dir, &item.id)
+                .map(|p| p.exists())
+                .unwrap_or(false)
+    });
+    if settings.recent_wallpapers.len() != prev_len {
+        changed = true;
+    }
+    if settings.recent_wallpapers.is_empty() {
+        let legacy = app_data_dir.join("newtab-wallpaper.jpg");
+        if legacy.exists() {
+            if let Ok(bytes) = fs::read(&legacy) {
+                if let Ok((entry, list)) = save_recent_wallpaper_bytes(&bytes, app_data_dir, &[]) {
+                    settings.recent_wallpapers = list;
+                    if settings.newtab_bg_preset == "image" {
+                        settings.newtab_bg_image_path = entry.path;
+                    }
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }
 
 impl BrowserModule for SettingsStoreModule {

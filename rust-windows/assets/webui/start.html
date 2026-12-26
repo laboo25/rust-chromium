@@ -259,35 +259,94 @@
     }
     .nt-quick-chip:hover { border-color: var(--accent); }
 
-    /* Customize Popup Panel — NO search engine selector inside */
+    /* Customize Popup Panel — wider corner-safe floating shell (NO search engine selector inside) */
     .nt-panel {
       position: fixed;
       right: 20px;
       bottom: 66px;
       z-index: 25;
-      width: min(370px, calc(100vw - 40px));
-      max-height: min(560px, calc(100vh - 96px));
-      overflow-y: auto;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
-      padding: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
+      width: min(var(--customize-panel-width), calc(100vw - 40px));
+      max-height: min(var(--customize-panel-max-height), calc(100vh - 96px));
     }
-    .nt-panel-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .nt-panel-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
     .nt-swatch-grid {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
       gap: 8px;
+    }
+    .nt-swatch-grid-4 {
+      grid-template-columns: repeat(4, 1fr);
+    }
+    .nt-recent-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+    }
+    .nt-recent-slot {
+      position: relative;
+      height: 56px;
+      border-radius: 9px;
+      border: 2px solid transparent;
+      background: var(--chrome);
+      overflow: hidden;
+      cursor: pointer;
+      padding: 0;
+      transition: border-color 140ms ease, transform 120ms ease;
+    }
+    .nt-recent-slot:hover { transform: translateY(-1px); border-color: var(--border); }
+    .nt-recent-slot.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+    .nt-recent-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .nt-recent-rm {
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 0;
+      background: rgba(20, 20, 24, 0.78);
+      color: #ffffff;
+      font-size: 12px;
+      line-height: 1;
+      padding: 0;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0.86;
+      transition: background 120ms ease, opacity 120ms ease, transform 120ms ease;
+    }
+    .nt-recent-rm:hover {
+      background: var(--danger);
+      opacity: 1;
+      transform: scale(1.06);
+    }
+    .nt-recent-empty {
+      font-size: var(--fs-xs);
+      color: var(--muted);
+      background: var(--bg);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius-btn);
+      padding: 10px 12px;
+      text-align: center;
+    }
+    .nt-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: var(--space-sm);
+    }
+    .nt-section-head .section-label { margin-bottom: 0; }
+    .nt-recent-count {
+      font-size: var(--fs-2xs);
+      font-weight: 700;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
     }
     .nt-swatch {
       position: relative;
@@ -301,6 +360,7 @@
       overflow: hidden;
       padding: 0;
     }
+    .nt-swatch-compact { height: 50px; }
     .nt-swatch.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
     .nt-swatch-lbl {
       position: absolute;
@@ -358,39 +418,50 @@
       <span>Customize</span>
     </button>
 
-    <!-- Customize Popup: Background images, gradients & custom upload (resized before saving). No search engine option here. -->
-    <aside id="customize-panel" class="nt-panel is-hidden" aria-label="Customize New Tab">
-      <div class="nt-panel-head">
+    <!-- Customize Popup: Corner-safe shell keeps top-right & bottom-right rounded corners intact while inner body scrolls -->
+    <aside id="customize-panel" class="nt-panel scroll-panel-shell is-hidden" aria-label="Customize New Tab">
+      <div class="scroll-panel-head">
         <h2>Customize New Tab</h2>
         <button id="panel-close" class="btn btn-sm" type="button">Close</button>
       </div>
 
-      <div id="panel-msg" class="banner is-hidden" style="font-size:12px;padding:8px 10px;"></div>
+      <div class="scroll-panel-body">
+        <div id="panel-msg" class="banner is-hidden" style="font-size:12px;padding:8px 10px;"></div>
 
-      <div>
-        <div class="section-label">Wallpaper Library</div>
-        <div id="wallpaper-grid" class="nt-swatch-grid"></div>
-      </div>
-
-      <div>
-        <div class="section-label">Gradients &amp; Canvas</div>
-        <div id="gradient-grid" class="nt-swatch-grid"></div>
-      </div>
-
-      <div class="divider-top stack-sm">
-        <div class="section-label" style="margin-bottom:0;">Custom Background Image</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button id="btn-upload-img" class="btn btn-primary btn-sm" type="button">Upload Image</button>
-          <button id="btn-native-pick" class="btn btn-sm" type="button">Browse PC...</button>
-          <button id="btn-clear-img" class="btn btn-danger btn-sm is-hidden" type="button">Remove Image</button>
+        <div>
+          <div class="section-label">Wallpaper Library</div>
+          <div id="wallpaper-grid" class="nt-swatch-grid"></div>
         </div>
-        <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" class="is-hidden" />
-        <div class="nt-upload-note">Images are automatically resized (max 1600×900) before saving to keep memory usage low.</div>
-      </div>
 
-      <div class="divider-top row-between">
-        <span class="muted-note">Speed Dial Shortcuts</span>
-        <button id="btn-reset-shortcuts" class="btn btn-sm" type="button">Reset Defaults</button>
+        <div class="divider-top">
+          <div class="nt-section-head">
+            <div class="section-label">Recent Imported</div>
+            <span id="recent-count" class="nt-recent-count">0 / 5</span>
+          </div>
+          <div id="recent-grid" class="nt-recent-grid"></div>
+          <div id="recent-empty" class="nt-recent-empty is-hidden">Import up to 5 images below to switch between them anytime.</div>
+        </div>
+
+        <div class="divider-top">
+          <div class="section-label">Gradients &amp; Canvas</div>
+          <div id="gradient-grid" class="nt-swatch-grid nt-swatch-grid-4"></div>
+        </div>
+
+        <div class="divider-top stack-sm">
+          <div class="section-label" style="margin-bottom:0;">Custom Background Image</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="btn-upload-img" class="btn btn-primary btn-sm" type="button">Upload Image</button>
+            <button id="btn-native-pick" class="btn btn-sm" type="button">Browse PC...</button>
+            <button id="btn-clear-img" class="btn btn-danger btn-sm is-hidden" type="button">Clear Active</button>
+          </div>
+          <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" class="is-hidden" />
+          <div class="nt-upload-note">Images are automatically resized (max 1600×900) and the latest 5 imports are kept locally.</div>
+        </div>
+
+        <div class="divider-top row-between">
+          <span class="muted-note">Speed Dial Shortcuts</span>
+          <button id="btn-reset-shortcuts" class="btn btn-sm" type="button">Reset Defaults</button>
+        </div>
       </div>
     </aside>
   </div>
@@ -421,12 +492,12 @@
     const CSRF_TOKEN = "{{WEBUI_CSRF_TOKEN}}";
 
     const WALLPAPERS = [
-      { id: "wall_alpine", label: "Alpine Dawn", thumb: "/wallpapers/thumbs/alpine.jpg" },
-      { id: "wall_dunes", label: "Desert Dunes", thumb: "/wallpapers/thumbs/dunes.jpg" },
-      { id: "wall_coast", label: "Coastal Horizon", thumb: "/wallpapers/thumbs/coast.jpg" },
-      { id: "wall_pine", label: "Misty Pine", thumb: "/wallpapers/thumbs/pine.jpg" },
-      { id: "wall_fjord", label: "Nordic Lake", thumb: "/wallpapers/thumbs/fjord.jpg" },
-      { id: "wall_glass", label: "Silk Glass", thumb: "/wallpapers/thumbs/glass.jpg" },
+      { id: "wall_alpine", label: "Alpine Dawn", thumb: "/wallpapers/thumbs/wall_alpine" },
+      { id: "wall_dunes", label: "Desert Dunes", thumb: "/wallpapers/thumbs/wall_dunes" },
+      { id: "wall_coast", label: "Coastal Horizon", thumb: "/wallpapers/thumbs/wall_coast" },
+      { id: "wall_pine", label: "Misty Pine", thumb: "/wallpapers/thumbs/wall_pine" },
+      { id: "wall_fjord", label: "Nordic Lake", thumb: "/wallpapers/thumbs/wall_fjord" },
+      { id: "wall_glass", label: "Silk Glass", thumb: "/wallpapers/thumbs/wall_glass" },
     ];
 
     const GRADIENTS = [
@@ -440,7 +511,17 @@
       { id: "paper", label: "Soft Paper", css: "linear-gradient(135deg, #FAFAFC 0%, #E8F0FF 55%, #F6ECF8 100%)", light: true },
     ];
 
-    let ntState = { bgPreset: "default", hasCustomImage: false, bgImageUrl: "", shortcuts: [], defaultSearchEngine: "duckduckgo" };
+    let ntState = {
+      bgPreset: "default",
+      hasCustomImage: false,
+      activeRecentId: "",
+      recentWallpapers: [],
+      maxRecentWallpapers: 5,
+      bgImageUrl: "",
+      wallpaperEpoch: 0,
+      shortcuts: [],
+      defaultSearchEngine: "duckduckgo",
+    };
 
     function apiFetch(url, opts = {}) {
       const headers = Object.assign({ "X-Kestrel-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
@@ -512,12 +593,56 @@
         wpGrid.appendChild(btn);
       }
 
+      const recents = Array.isArray(ntState.recentWallpapers) ? ntState.recentWallpapers.slice(0, 5) : [];
+      const maxRecent = ntState.maxRecentWallpapers || 5;
+      document.getElementById("recent-count").textContent = recents.length + " / " + maxRecent;
+      const recentGrid = document.getElementById("recent-grid");
+      const recentEmpty = document.getElementById("recent-empty");
+      recentGrid.textContent = "";
+      recentGrid.classList.toggle("is-hidden", recents.length === 0);
+      recentEmpty.classList.toggle("is-hidden", recents.length > 0);
+      for (const item of recents) {
+        const slot = document.createElement("div");
+        const isActive = ntState.bgPreset === "image" && ntState.activeRecentId === item.id;
+        slot.className = "nt-recent-slot" + (isActive ? " active" : "");
+        slot.setAttribute("role", "button");
+        slot.tabIndex = 0;
+        slot.title = "Use this imported wallpaper";
+
+        const img = document.createElement("img");
+        img.className = "nt-recent-img";
+        img.src = item.thumbUrl + "?v=" + (ntState.wallpaperEpoch || 0);
+        img.alt = "Imported wallpaper";
+        img.loading = "lazy";
+
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "nt-recent-rm";
+        rm.textContent = "×";
+        rm.title = "Remove from recent";
+        rm.setAttribute("aria-label", "Remove from recent");
+        rm.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeRecentWallpaper(item.id);
+        });
+
+        slot.addEventListener("click", () => selectRecentWallpaper(item.id));
+        slot.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            selectRecentWallpaper(item.id);
+          }
+        });
+        slot.append(img, rm);
+        recentGrid.appendChild(slot);
+      }
+
       const grGrid = document.getElementById("gradient-grid");
       grGrid.textContent = "";
       for (const g of GRADIENTS) {
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "nt-swatch" + (g.light ? " nt-swatch-light" : "") + (ntState.bgPreset === g.id ? " active" : "");
+        btn.className = "nt-swatch nt-swatch-compact" + (g.light ? " nt-swatch-light" : "") + (ntState.bgPreset === g.id ? " active" : "");
         if (g.css) btn.style.backgroundImage = g.css;
         const lbl = document.createElement("span");
         lbl.className = "nt-swatch-lbl";
@@ -612,6 +737,30 @@
       const data = await res.json();
       if (res.ok && data.state) applyState(data.state);
       else showPanelMsg(data.error || "Could not change background.", true);
+    }
+
+    async function selectRecentWallpaper(id) {
+      const res = await apiFetch("/api/newtab/recent/select", {
+        method: "POST",
+        body: JSON.stringify({ id }),
+      });
+      const data = await res.json();
+      if (res.ok && data.state) applyState(data.state);
+      else showPanelMsg(data.error || "Could not apply recent wallpaper.", true);
+    }
+
+    async function removeRecentWallpaper(id) {
+      const res = await apiFetch("/api/newtab/recent/remove", {
+        method: "POST",
+        body: JSON.stringify({ id }),
+      });
+      const data = await res.json();
+      if (res.ok && data.state) {
+        applyState(data.state);
+        showPanelMsg("Removed from recent wallpapers.");
+      } else {
+        showPanelMsg(data.error || "Could not remove recent wallpaper.", true);
+      }
     }
 
     async function removeShortcut(id) {
