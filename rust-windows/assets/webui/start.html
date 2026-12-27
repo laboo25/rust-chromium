@@ -30,7 +30,7 @@
       opacity: 0;
       transition: opacity 200ms ease;
     }
-    .nt-root.is-rich-bg .nt-scrim { opacity: 1; }
+    .nt-root.is-rich-bg:not(.no-scrim) .nt-scrim { opacity: 1; }
     .nt-stage {
       position: relative;
       z-index: 2;
@@ -374,32 +374,80 @@
     }
     .nt-customize-btn:hover { border-color: var(--accent); color: var(--accent); }
 
-    /* Quick nav links bottom-left */
+    /* Quick nav 3-dot menu bottom-left */
     .nt-quick-links {
       position: fixed;
       left: 20px;
       bottom: 20px;
-      z-index: 10;
-      display: flex;
-      gap: 8px;
+      z-index: 20;
     }
-    .nt-quick-chip {
-      height: 32px;
-      padding: 0 12px;
+    .nt-quick-trigger {
+      width: 36px;
+      height: 36px;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.86);
+      background: rgba(255, 255, 255, 0.90);
       color: var(--text);
-      font-size: 12px;
-      font-weight: 600;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: var(--shadow-tooltip);
       backdrop-filter: blur(12px);
+      transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
     }
-    html.dark .nt-quick-chip {
-      background: rgba(34, 34, 38, 0.86);
-      border-color: rgba(255, 255, 255, 0.12);
+    html.dark .nt-quick-trigger {
+      background: rgba(34, 34, 38, 0.90);
+      border-color: rgba(255, 255, 255, 0.14);
     }
-    .nt-quick-chip:hover { border-color: var(--accent); }
+    .nt-quick-trigger:hover,
+    .nt-quick-trigger[aria-expanded="true"] {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .nt-quick-menu {
+      position: absolute;
+      left: 0;
+      bottom: calc(100% + 8px);
+      z-index: 40;
+      min-width: 176px;
+      padding: 6px;
+      border-radius: var(--radius-popup);
+      background: var(--surface);
+      border: 1px solid var(--border-popover);
+      box-shadow: var(--shadow-popup);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .nt-quick-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 10px;
+      border-radius: var(--radius-menu-item);
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-size: var(--fs-ui);
+      font-weight: 600;
+      font-family: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: background 110ms ease, color 110ms ease;
+    }
+    .nt-quick-item svg {
+      flex: 0 0 auto;
+      opacity: 0.78;
+    }
+    .nt-quick-item:hover {
+      background: var(--chrome);
+    }
+    .nt-quick-item:hover svg {
+      opacity: 1;
+      color: var(--accent);
+    }
 
     /* Customize Popup Panel — wider corner-safe floating shell (NO search engine selector inside) */
     .nt-panel {
@@ -557,11 +605,28 @@
       <div id="shortcut-grid" class="nt-grid"></div>
     </main>
 
-    <div class="nt-quick-links">
-      <button class="nt-quick-chip" data-nav="{{BRAND_SCHEME}}://history">History</button>
-      <button class="nt-quick-chip" data-nav="{{BRAND_SCHEME}}://passwords">Passwords</button>
-      <button class="nt-quick-chip" data-nav="{{BRAND_SCHEME}}://site-data">Site Data</button>
-      <button class="nt-quick-chip" data-nav="{{BRAND_SCHEME}}://settings">Settings</button>
+    <div id="quick-links-wrap" class="nt-quick-links">
+      <div id="quick-menu" class="nt-quick-menu is-hidden" role="menu" aria-label="Quick navigation">
+        <button class="nt-quick-item" type="button" role="menuitem" data-nav="{{BRAND_SCHEME}}://history">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l3 2"></path></svg>
+          <span>History</span>
+        </button>
+        <button class="nt-quick-item" type="button" role="menuitem" data-nav="{{BRAND_SCHEME}}://passwords">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+          <span>Passwords</span>
+        </button>
+        <button class="nt-quick-item" type="button" role="menuitem" data-nav="{{BRAND_SCHEME}}://site-data">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"></path></svg>
+          <span>Site Data</span>
+        </button>
+        <button class="nt-quick-item" type="button" role="menuitem" data-nav="{{BRAND_SCHEME}}://settings">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path></svg>
+          <span>Settings</span>
+        </button>
+      </div>
+      <button id="quick-menu-btn" class="nt-quick-trigger" type="button" title="More links" aria-label="Quick navigation menu" aria-haspopup="menu" aria-expanded="false">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="12" cy="19" r="2"></circle></svg>
+      </button>
     </div>
 
     <button id="customize-btn" class="nt-customize-btn" type="button">
@@ -607,6 +672,17 @@
           </div>
           <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" class="is-hidden" />
           <div class="nt-upload-note">Images are automatically resized (max 1600×900) and the latest 5 imports are kept locally.</div>
+        </div>
+
+        <div class="divider-top row-between">
+          <div>
+            <div class="muted-note" style="color:var(--text);font-weight:500;">Background Dark Overlay</div>
+            <div class="nt-upload-note" style="margin-top:2px;">Dark tint over wallpapers for better text contrast</div>
+          </div>
+          <label class="switch" title="Toggle background dark overlay">
+            <input id="chk-bg-overlay" type="checkbox" checked />
+            <span class="switch-track"></span>
+          </label>
         </div>
 
         <div class="divider-top row-between">
@@ -789,6 +865,7 @@
 
     let ntState = {
       bgPreset: "default",
+      bgOverlay: true,
       hasCustomImage: false,
       activeRecentId: "",
       recentWallpapers: [],
@@ -853,6 +930,9 @@
           root.style.backgroundImage = "";
         }
       }
+      root.classList.toggle("no-scrim", ntState.bgOverlay === false);
+      const overlayChk = document.getElementById("chk-bg-overlay");
+      if (overlayChk) overlayChk.checked = ntState.bgOverlay !== false;
       document.getElementById("btn-clear-img").classList.toggle("is-hidden", !ntState.hasCustomImage);
     }
 
@@ -1083,20 +1163,42 @@
       if (res.ok && data.state) applyState(data.state);
     }
 
+    function setQuickMenuOpen(open) {
+      const menu = document.getElementById("quick-menu");
+      const btn = document.getElementById("quick-menu-btn");
+      if (!menu || !btn) return;
+      menu.classList.toggle("is-hidden", !open);
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
     document.querySelectorAll("[data-nav]").forEach((btn) => {
-      btn.addEventListener("click", () => navPage(btn.getAttribute("data-nav")));
+      btn.addEventListener("click", () => {
+        setQuickMenuOpen(false);
+        navPage(btn.getAttribute("data-nav"));
+      });
+    });
+    document.getElementById("quick-menu-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      setEngineMenuOpen(false);
+      const menu = document.getElementById("quick-menu");
+      setQuickMenuOpen(menu.classList.contains("is-hidden"));
     });
     document.getElementById("engine-btn").addEventListener("click", (e) => {
       e.stopPropagation();
+      setQuickMenuOpen(false);
       const menu = document.getElementById("engine-menu");
       setEngineMenuOpen(menu.classList.contains("is-hidden"));
     });
     document.addEventListener("click", (e) => {
       const wrap = document.getElementById("engine-wrap");
       if (wrap && !wrap.contains(e.target)) setEngineMenuOpen(false);
+      const qwrap = document.getElementById("quick-links-wrap");
+      if (qwrap && !qwrap.contains(e.target)) setQuickMenuOpen(false);
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") setEngineMenuOpen(false);
+      if (e.key === "Escape") {
+        setEngineMenuOpen(false);
+        setQuickMenuOpen(false);
+      }
     });
     document.getElementById("search-form").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -1163,6 +1265,29 @@
       if (res.ok && data.state) {
         applyState(data.state);
         showPanelMsg("Custom image removed.");
+      }
+    });
+    document.getElementById("chk-bg-overlay").addEventListener("change", async (e) => {
+      const next = !!e.target.checked;
+      const prev = ntState.bgOverlay !== false;
+      ntState.bgOverlay = next;
+      applyBackground();
+      try {
+        const res = await apiFetch("/api/settings/update", {
+          method: "POST",
+          body: JSON.stringify({ newtabBgOverlay: next }),
+        });
+        if (!res.ok) {
+          ntState.bgOverlay = prev;
+          applyBackground();
+          showPanelMsg("Could not update overlay setting.", true);
+        } else {
+          showPanelMsg(next ? "Background dark overlay enabled." : "Background dark overlay disabled.");
+        }
+      } catch (err) {
+        ntState.bgOverlay = prev;
+        applyBackground();
+        showPanelMsg("Could not update overlay setting.", true);
       }
     });
     document.getElementById("btn-reset-shortcuts").addEventListener("click", async () => {

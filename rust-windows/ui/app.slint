@@ -78,7 +78,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.108";
+    in-out property <string> app-version: "v0.1.0-alpha.111";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -128,6 +128,7 @@ export component AppWindow inherits Window {
     in-out property <[SpeedDialItemData]> bookmark-dials: [];
     in-out property <[SpeedDialItemData]> bookmark-list-items: [];
     in-out property <string> newtab-bg-preset: "default";
+    in-out property <bool> newtab-bg-overlay: true;
     in-out property <bool> newtab-has-bg-image: false;
     in-out property <image> newtab-bg-image;
     in-out property <int> active-extension-count: 0;
@@ -1944,6 +1945,7 @@ export component AppWindow inherits Window {
                         customize-active: root.active-panel == "customize";
                         background-preset: root.newtab-bg-preset;
                         has-background-image: root.newtab-has-bg-image;
+                        show-bg-overlay: root.newtab-bg-overlay;
                         background-image: root.newtab-bg-image;
                         search-submitted(q, engine) => { root.start-search-requested(q, engine); }
                         search-query-edited(q) => { root.start-search-query-edited(q); }
@@ -2294,6 +2296,7 @@ export component AppWindow inherits Window {
                             show-customize-button: false;
                             background-preset: root.newtab-bg-preset;
                             has-background-image: root.newtab-has-bg-image;
+                            show-bg-overlay: root.newtab-bg-overlay;
                             background-image: root.newtab-bg-image;
                             search-submitted(q, engine) => {
                                 root.split-navigate-requested(q);
@@ -3264,14 +3267,6 @@ export component AppWindow inherits Window {
                                                     font-weight: Theme.weight-semibold;
                                                     vertical-alignment: center;
                                                     overflow: elide;
-                                                }
-
-                                                if grp.collapsed : Text {
-                                                    text: "Collapsed";
-                                                    color: Theme.text-muted;
-                                                    font-size: Theme.font-2xs;
-                                                    font-weight: Theme.weight-medium;
-                                                    vertical-alignment: center;
                                                 }
 
                                                 VerticalLayout {

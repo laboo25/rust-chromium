@@ -443,6 +443,17 @@
           <!-- New Tab Wallpaper -->
           <div class="setting-row">
             <div class="setting-row-meta">
+              <div class="setting-row-title">Home Page Background Overlay</div>
+              <div class="setting-row-desc">Show a dark tint overlay over background images and rich gradients on the New Tab page.</div>
+            </div>
+            <label class="switch">
+              <input id="chk-newtab-overlay" type="checkbox" checked />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-row-meta">
               <div class="setting-row-title">New Tab Appearance</div>
               <div class="setting-row-desc">Choose wallpapers, gradients, recent imports, or shortcuts on the New Tab page.</div>
             </div>
@@ -813,6 +824,7 @@
       document.getElementById("sel-page-zoom").value = String(s.pageZoomDefault || 100);
       document.getElementById("chk-reduce-motion").checked = !!s.reduceMotion;
       document.getElementById("chk-high-contrast").checked = !!s.highContrast;
+      document.getElementById("chk-newtab-overlay").checked = s.newtabBgOverlay !== false;
       document.getElementById("chk-home-btn").checked = !!s.showHomeButton;
 
       document.getElementById("preview-summary").textContent = [
@@ -914,6 +926,9 @@
     });
     document.getElementById("chk-high-contrast").addEventListener("change", (e) => {
       updateSetting({ highContrast: e.target.checked }, e.target.checked ? "High contrast borders enabled." : "High contrast borders disabled.");
+    });
+    document.getElementById("chk-newtab-overlay").addEventListener("change", (e) => {
+      updateSetting({ newtabBgOverlay: e.target.checked }, e.target.checked ? "Home page background overlay enabled." : "Home page background overlay disabled.");
     });
     document.getElementById("btn-reset-appearance").addEventListener("click", async () => {
       const res = await apiFetch("/api/settings/reset-appearance", { method: "POST" });

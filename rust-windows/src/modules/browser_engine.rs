@@ -952,11 +952,9 @@ unsafe extern "system" fn app_on_before_command_line_processing(
         for sw in [
             "disable-extensions",
             "disable-component-extensions-with-background-pages",
-            // Keep D3D11/ANGLE GPU acceleration & WebGL active while preventing Chromium's
-            // independent DirectComposition visual tree from ghosting/blending past Win32
-            // SetWindowRgn cutouts and SW_HIDE transitions on Windows 11 borderless hosts.
-            "disable-direct-composition",
-            "disable-direct-composition-video-overlays",
+            // Keep native Windows 11 DirectComposition active for CEF 131 WS_CHILD swapchains;
+            // disabling it breaks ANGLE/D3D11 presentation and can punch transparent holes
+            // through borderless hosts to windows behind Kestrel.
             // Reduce idle background CPU/network overhead in embedded browser sessions.
             "disable-background-networking",
             "disable-component-update",
@@ -2489,10 +2487,10 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
                             f(host, 1);
                         }
                     } else if this.force_surface_reset {
-                        // Force Chromium's DelegatedFrameHost to tear down & re-acquire a fresh
-                        // swapchain frame after Alt+Tab / occlusion recovery on Windows 11.
+                        // Restore visibility and request a fresh compositor frame without bouncing
+                        // through `was_hidden(1)` (which tears down the live DelegatedFrameHost
+                        // swapchain on Windows 11 and exposes windows behind Kestrel).
                         if let Some(f) = (*host).was_hidden {
-                            f(host, 1);
                             f(host, 0);
                         }
                         if let Some(f) = (*host).was_resized {
@@ -2520,21 +2518,6 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
             if let Some(rel) = (*browser).base.release {
                 rel(&mut (*browser).base);
             }
-        }
-        #[cfg(target_os = "windows")]
-        if effective_visible
-            && (this.visibility_action > 0 || this.force_surface_reset)
-            && is_valid_win32_window(this.child_hwnd)
-        {
-            use windows_sys::Win32::Graphics::Gdi::{
-                RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
-            };
-            RedrawWindow(
-                h,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
-            );
         }
         if did_hide || this.visibility_action > 0 || this.force_surface_reset {
             invalidate_parent_hwnd(parent_hwnd);
@@ -7963,15 +7946,25 @@ fn ensure_parent_clip_children(parent_hwnd: isize) {
         return;
     }
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+        WS_EX_TRANSPARENT,
     };
     unsafe {
         let h = parent_hwnd as windows_sys::Win32::Foundation::HWND;
         let style = GetWindowLongW(h, GWL_STYLE);
+        let ex_style = GetWindowLongW(h, GWL_EXSTYLE);
         let clip_flags = (WS_CLIPCHILDREN | WS_CLIPSIBLINGS) as i32;
+        let mut changed = false;
         if (style & clip_flags) != clip_flags {
             SetWindowLongW(h, GWL_STYLE, style | clip_flags);
+            changed = true;
+        }
+        if (ex_style & (WS_EX_TRANSPARENT as i32)) != 0 {
+            SetWindowLongW(h, GWL_EXSTYLE, ex_style & !(WS_EX_TRANSPARENT as i32));
+            changed = true;
+        }
+        if changed {
             // Commit frame/clipping style change immediately for Windows 11 DWM.
             SetWindowPos(
                 h,
@@ -7982,6 +7975,12 @@ fn ensure_parent_clip_children(parent_hwnd: isize) {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+            trace_log(&format!(
+                "ensure_parent_clip_children updated hwnd={} style=0x{:x} ex_style=0x{:x}",
+                parent_hwnd,
+                style | clip_flags,
+                ex_style & !(WS_EX_TRANSPARENT as i32)
+            ));
         }
     }
 }
@@ -8138,8 +8137,9 @@ fn apply_hwnd_cutouts(
 ) {
     use windows_sys::Win32::Graphics::Gdi::{
         CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RedrawWindow, SetWindowRgn,
-        HGDIOBJ, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RGN_DIFF,
+        HGDIOBJ, RDW_FRAME, RDW_INVALIDATE, RGN_DIFF,
     };
+    let _ = force_repaint;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     if !is_valid_win32_window(child_hwnd) {
         return;
@@ -8211,7 +8211,8 @@ fn apply_hwnd_cutouts(
             }
         }
         if any_cutout {
-            // Always pass bRedraw=1 so Windows 11 DWM rebuilds the child clip surface cleanly.
+            // Pass bRedraw=1 so Win32 updates the clip mask, without forcing synchronous
+            // RDW_ERASE/RDW_UPDATENOW across Chromium's GPU child surfaces.
             if SetWindowRgn(h, cur_rgn, 1) == 0 {
                 DeleteObject(cur_rgn as HGDIOBJ);
                 trace_log("apply_hwnd_cutouts SetWindowRgn failed");
@@ -8220,21 +8221,14 @@ fn apply_hwnd_cutouts(
                     h,
                     std::ptr::null(),
                     std::ptr::null_mut(),
-                    RDW_INVALIDATE | RDW_ALLCHILDREN | if force_repaint { RDW_ERASE | RDW_UPDATENOW } else { 0 },
+                    RDW_INVALIDATE | RDW_FRAME,
                 );
             }
         } else {
             DeleteObject(cur_rgn as HGDIOBJ);
-            let is_vis = is_win32_window_visible(child_hwnd);
-            SetWindowRgn(h, std::ptr::null_mut(), if is_vis { 1 } else { 0 });
-            if is_vis {
-                RedrawWindow(
-                    h,
-                    std::ptr::null(),
-                    std::ptr::null_mut(),
-                    RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
-                );
-            }
+            // Clear region silently (bRedraw=0) and avoid RDW_ERASE over GPU/DirectComposition
+            // surfaces so CEF never flashes raw white rectangles or drops frames.
+            SetWindowRgn(h, std::ptr::null_mut(), 0);
         }
     }
 }

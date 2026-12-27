@@ -2012,6 +2012,7 @@ fn handle_settings_api(
             "doNotTrack": s.do_not_track,
             "blockThirdPartyCookies": s.block_third_party_cookies,
             "hardwareAcceleration": s.hardware_acceleration,
+            "newtabBgOverlay": s.newtab_bg_overlay,
             "startupUrl": s.startup_url,
             "restoreTabsOnStartup": s.restore_tabs_on_startup,
             "downloadDir": effective_download_dir(s).to_string_lossy().to_string(),
@@ -2111,6 +2112,12 @@ fn handle_settings_api(
                 }
                 if let Some(b) = v.get("showHomeButton").and_then(|x| x.as_bool()) {
                     s.show_home_button = b;
+                }
+                if let Some(b) = v.get("newtabBgOverlay").and_then(|x| x.as_bool()) {
+                    if s.newtab_bg_overlay != b {
+                        s.newtab_bg_overlay = b;
+                        dark_mode_changed = true;
+                    }
                 }
                 if let Some(eng) = v.get("defaultSearchEngine").and_then(|x| x.as_str()) {
                     if matches!(eng, "duckduckgo" | "google" | "bing" | "brave" | "ecosia" | "startpage" | "kagi") {
@@ -2364,6 +2371,7 @@ fn handle_newtab_api(
             "darkMode": resolve_effective_dark_mode(&s),
             "defaultSearchEngine": s.default_search_engine,
             "bgPreset": effective_preset,
+            "bgOverlay": s.newtab_bg_overlay,
             "hasCustomImage": effective_preset == "image" && has_custom,
             "activeRecentId": active_recent_id,
             "recentWallpapers": recent_wallpapers,

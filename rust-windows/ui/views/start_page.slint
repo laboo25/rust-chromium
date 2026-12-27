@@ -27,6 +27,7 @@ export component StartPage inherits Rectangle {
     in property <bool> customize-active: false;
     in property <string> background-preset: "default";
     in property <bool> has-background-image: false;
+    in property <bool> show-bg-overlay: true;
     in property <image> background-image;
 
     private property <color> hero-text: Theme.start-hero-text(root.background-preset, root.has-background-image);
@@ -52,7 +53,7 @@ export component StartPage inherits Rectangle {
         image-fit: cover;
     }
 
-    if Theme.is-image-preset(root.background-preset) && root.has-background-image : Rectangle {
+    if Theme.is-image-preset(root.background-preset) && root.has-background-image && root.show-bg-overlay : Rectangle {
         width: 100%;
         height: 100%;
         background: Theme.start-overlay-scrim;

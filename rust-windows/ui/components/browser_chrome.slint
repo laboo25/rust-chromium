@@ -122,8 +122,8 @@ export component BrowserTabItem inherits HorizontalLayout {
         HorizontalLayout {
             padding-top: 3px;
             padding-bottom: 3px;
-            padding-left: tab.group_collapsed ? 0px : 3px;
-            padding-right: tab.group_collapsed ? 4px : 5px;
+            padding-left: 3px;
+            padding-right: 4px;
             alignment: center;
 
             // Modern minimal solid colored group pill
@@ -153,29 +153,8 @@ export component BrowserTabItem inherits HorizontalLayout {
                         overflow: elide;
                     }
 
-                    if tab.group_collapsed : VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            height: 13px;
-                            min-width: 14px;
-                            border-radius: 6.5px;
-                            background: #FFFFFF3D;
-
-                            HorizontalLayout {
-                                padding-left: 4px;
-                                padding-right: 4px;
-                                Text {
-                                    text: tab.group_count;
-                                    color: Theme.text-on-accent;
-                                    font-size: Theme.font-2xs;
-                                    font-weight: Theme.weight-bold;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                    }
-
+                    // Keep identical pill contents in both expanded and collapsed states
+                    // (Chrome/Edge style) so toggling a group never shifts pill width or layout.
                     VerticalLayout {
                         alignment: center;
                         Path {

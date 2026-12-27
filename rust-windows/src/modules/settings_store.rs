@@ -144,6 +144,8 @@ pub struct BrowserSettings {
     pub restore_tabs_on_startup: bool,
     #[serde(default = "default_bg_preset")]
     pub newtab_bg_preset: String,
+    #[serde(default = "default_true")]
+    pub newtab_bg_overlay: bool,
     pub newtab_bg_image_path: String,
     #[serde(default)]
     pub recent_wallpapers: Vec<RecentWallpaper>,
@@ -190,6 +192,7 @@ impl Default for BrowserSettings {
             startup_url: "kestrel://start".to_string(),
             restore_tabs_on_startup: true,
             newtab_bg_preset: default_bg_preset(),
+            newtab_bg_overlay: true,
             newtab_bg_image_path: String::new(),
             recent_wallpapers: Vec::new(),
             newtab_shortcuts: default_newtab_shortcuts(),

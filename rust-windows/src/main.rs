@@ -8062,6 +8062,7 @@ fn sync_ui_from_state(
         settings.newtab_bg_preset.clone()
     };
     ui.set_newtab_bg_preset(SharedString::from(effective_preset));
+    ui.set_newtab_bg_overlay(settings.newtab_bg_overlay);
     ui.set_newtab_has_bg_image(bg_img.is_some());
     ui.set_newtab_bg_image(bg_img.unwrap_or_default());
 
