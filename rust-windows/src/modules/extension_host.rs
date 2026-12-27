@@ -51,6 +51,10 @@ pub struct ContentScriptRule {
     pub run_at: Option<String>,
     #[serde(default)]
     pub all_frames: Option<bool>,
+    #[serde(default)]
+    pub match_about_blank: Option<bool>,
+    #[serde(default)]
+    pub world: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -87,6 +91,10 @@ pub struct ExtensionManifest {
     pub permissions: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     pub host_permissions: Option<Vec<String>>,
+    #[serde(default)]
+    pub optional_permissions: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    pub optional_host_permissions: Option<Vec<String>>,
     #[serde(default)]
     pub action: Option<ExtensionAction>,
     #[serde(default)]
@@ -199,10 +207,17 @@ pub struct LiveExtensionScript {
     pub css_contents: Vec<String>,
     pub js_contents: Vec<String>,
     pub site_access: String,
+    pub allow_incognito: bool,
+    pub allow_file_urls: bool,
+    pub granted_permissions: Vec<String>,
+    pub granted_origins: Vec<String>,
     pub run_at: String,
     pub all_frames: bool,
+    pub match_about_blank: bool,
+    pub world: String,
     pub manifest_name: String,
     pub manifest_version_str: String,
+    pub manifest_raw_json: String,
     pub messages_raw_json: String,
 }
 
@@ -1483,17 +1498,19 @@ impl ExtensionHostModule {
     /// Collects all active content script CSS & JS rules from enabled extensions for instant CEF injection.
     pub fn collect_live_scripts(
         &self,
-        site_access_by_id: &HashMap<String, String>,
+        prefs_by_id: &HashMap<String, crate::modules::settings_store::ExtensionPermissionPrefs>,
     ) -> Vec<LiveExtensionScript> {
         let mut out = Vec::new();
         for ext in self.list_extensions() {
             if !ext.enabled {
                 continue;
             }
-            let site_access = site_access_by_id
-                .get(&ext.id)
-                .cloned()
-                .unwrap_or_else(|| "On all sites".to_string());
+            let prefs = prefs_by_id.get(&ext.id).cloned().unwrap_or_default();
+            let site_access = if prefs.site_access.trim().is_empty() {
+                "On all sites".to_string()
+            } else {
+                prefs.site_access.clone()
+            };
 
             let Some(rules) = ext.manifest.content_scripts.as_ref() else {
                 continue;
@@ -1505,6 +1522,8 @@ impl ExtensionHostModule {
             } else {
                 serde_json::to_string(&raw_msgs).unwrap_or_else(|_| "{}".to_string())
             };
+            let manifest_raw_json = serde_json::to_string(&self.load_manifest_json_for_extension(&ext.id))
+                .unwrap_or_else(|_| "{}".to_string());
             let manifest_name = ext.manifest.name.clone();
             let manifest_version_str = ext.manifest.version.clone();
 
@@ -1548,6 +1567,12 @@ impl ExtensionHostModule {
                         .map(|s| s.trim().to_ascii_lowercase())
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| "document_idle".to_string());
+                    let world = rule
+                        .world
+                        .as_deref()
+                        .map(|s| s.trim().to_ascii_uppercase())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "ISOLATED".to_string());
                     out.push(LiveExtensionScript {
                         ext_id: ext.id.clone(),
                         matches: rule.matches.clone(),
@@ -1555,10 +1580,17 @@ impl ExtensionHostModule {
                         css_contents,
                         js_contents,
                         site_access: site_access.clone(),
+                        allow_incognito: prefs.allow_incognito,
+                        allow_file_urls: prefs.allow_file_urls,
+                        granted_permissions: prefs.granted_permissions.clone(),
+                        granted_origins: prefs.granted_origins.clone(),
                         run_at,
                         all_frames: rule.all_frames.unwrap_or(false),
+                        match_about_blank: rule.match_about_blank.unwrap_or(false),
+                        world,
                         manifest_name: manifest_name.clone(),
                         manifest_version_str: manifest_version_str.clone(),
+                        manifest_raw_json: manifest_raw_json.clone(),
                         messages_raw_json: messages_raw_json.clone(),
                     });
                 }
@@ -1896,6 +1928,11 @@ pub struct ExtensionPolyfillContext<'a> {
     pub messages: &'a serde_json::Map<String, serde_json::Value>,
     pub storage_local: &'a serde_json::Value,
     pub storage_sync: &'a serde_json::Value,
+    pub storage_session: &'a serde_json::Value,
+    pub granted_permissions: &'a [String],
+    pub granted_origins: &'a [String],
+    pub badge_text: &'a str,
+    pub badge_color: &'a str,
     pub active_tab_url: &'a str,
     pub active_tab_title: &'a str,
     pub active_tab_incognito: bool,
@@ -1914,6 +1951,13 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     let messages_json = json_for_inline_script(&serde_json::Value::Object(ctx.messages.clone()));
     let local_json = json_for_inline_script(ctx.storage_local);
     let sync_json = json_for_inline_script(ctx.storage_sync);
+    let session_json = json_for_inline_script(ctx.storage_session);
+    let granted_perms_json = json_for_inline_script(&serde_json::json!(ctx.granted_permissions));
+    let granted_origins_json = json_for_inline_script(&serde_json::json!(ctx.granted_origins));
+    let badge_text_json =
+        json_for_inline_script(&serde_json::Value::String(ctx.badge_text.to_string()));
+    let badge_color_json =
+        json_for_inline_script(&serde_json::Value::String(ctx.badge_color.to_string()));
     let tab_url_json =
         json_for_inline_script(&serde_json::Value::String(ctx.active_tab_url.to_string()));
     let tab_title_json =
@@ -1945,6 +1989,11 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
   var I18N_MESSAGES = {messages_json};
   var INIT_LOCAL = {local_json};
   var INIT_SYNC = {sync_json};
+  var INIT_SESSION = {session_json};
+  var GRANTED_PERMS = Array.isArray({granted_perms_json}) ? {granted_perms_json} : [];
+  var GRANTED_ORIGINS = Array.isArray({granted_origins_json}) ? {granted_origins_json} : [];
+  var INIT_BADGE_TEXT = {badge_text_json};
+  var INIT_BADGE_COLOR = {badge_color_json};
   var OPTIONS_URL = {options_url_json};
   var POPUP_URL = {popup_url_json};
   var API_BASE = {api_base_json};
@@ -2175,6 +2224,20 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
   }}
 
   var storageAreasByName = {{}};
+  var contextMenusApiState = {{}};
+  var contextMenusOnClicked = makeEvent();
+  var permOnAdded = makeEvent();
+  var permOnRemoved = makeEvent();
+  var syncPermissionsFromServer = function(){{}};
+
+  function applyLiveActiveTab(t){{
+    if (!t || typeof t !== 'object') return;
+    if (typeof t.url === 'string') ACTIVE_TAB.url = t.url;
+    if (typeof t.title === 'string') ACTIVE_TAB.title = t.title;
+    if (typeof t.incognito === 'boolean') ACTIVE_TAB.incognito = t.incognito;
+    if (typeof t.favIconUrl === 'string') ACTIVE_TAB.favIconUrl = t.favIconUrl;
+  }}
+
   function handleBusEvent(ev){{
     if (!ev || typeof ev !== 'object') return;
     if (ev.fromClient === CLIENT_ID) return;
@@ -2204,6 +2267,61 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     }} else if (ev.kind === 'storage_change') {{
       var areaObj = storageAreasByName[ev.area];
       if (areaObj && areaObj._applyRemote) areaObj._applyRemote(ev.changes || {{}});
+    }} else if (ev.kind === 'permissions_change') {{
+      if (ev.action === 'add' || ev.added === true) {{
+        var addedPerms = Array.isArray(ev.permissions) ? ev.permissions : [];
+        var addedOrigins = Array.isArray(ev.origins) ? ev.origins : [];
+        addedPerms.forEach(function(p){{ if (GRANTED_PERMS.indexOf(p) === -1) GRANTED_PERMS.push(p); }});
+        addedOrigins.forEach(function(o){{ if (GRANTED_ORIGINS.indexOf(o) === -1) GRANTED_ORIGINS.push(o); }});
+        permOnAdded.dispatch({{ permissions: addedPerms.slice(), origins: addedOrigins.slice() }});
+      }} else if (ev.action === 'remove' || ev.added === false) {{
+        var remPerms = Array.isArray(ev.permissions) ? ev.permissions : [];
+        var remOrigins = Array.isArray(ev.origins) ? ev.origins : [];
+        GRANTED_PERMS = GRANTED_PERMS.filter(function(p){{ return remPerms.indexOf(p) === -1; }});
+        GRANTED_ORIGINS = GRANTED_ORIGINS.filter(function(o){{ return remOrigins.indexOf(o) === -1; }});
+        permOnRemoved.dispatch({{ permissions: remPerms.slice(), origins: remOrigins.slice() }});
+      }} else {{
+        syncPermissionsFromServer();
+      }}
+    }} else if (ev.kind === 'tab_event') {{
+      var tObj = (ev.tab && typeof ev.tab === 'object') ? ev.tab : null;
+      if (tObj) applyLiveActiveTab(tObj);
+      var tabSnap = cloneVal(tObj || ACTIVE_TAB);
+      var tidNum = (tabSnap && typeof tabSnap.id === 'number') ? tabSnap.id : 1;
+      if (ev.event === 'updated') {{
+        var chInfo = ev.changeInfo || {{ status: tabSnap.status || 'complete', url: tabSnap.url || '' }};
+        try {{ c.tabs.onUpdated.dispatch(tidNum, chInfo, tabSnap); }} catch(_e) {{}}
+        if (c.webNavigation && tabSnap.url) {{
+          var navEv = {{ tabId: tidNum, url: tabSnap.url, frameId: 0, timeStamp: Date.now() }};
+          try {{ c.webNavigation.onCommitted.dispatch(navEv); }} catch(_e) {{}}
+          if (chInfo.status === 'complete') {{
+            try {{ c.webNavigation.onCompleted.dispatch(navEv); }} catch(_e) {{}}
+          }}
+        }}
+      }} else if (ev.event === 'activated') {{
+        try {{ c.tabs.onActivated.dispatch({{ tabId: tidNum, windowId: 1 }}); }} catch(_e) {{}}
+      }} else if (ev.event === 'created') {{
+        try {{ c.tabs.onCreated.dispatch(tabSnap); }} catch(_e) {{}}
+      }} else if (ev.event === 'removed') {{
+        try {{ c.tabs.onRemoved.dispatch(tidNum, {{ windowId: 1, isWindowClosing: false }}); }} catch(_e) {{}}
+      }}
+    }} else if (ev.kind === 'context_menu_click') {{
+      var itemId = ev.menuItemId;
+      var itemMeta = contextMenusApiState[itemId];
+      var info = cloneVal(ev.info || {{}});
+      if (itemMeta && (itemMeta.type === 'checkbox' || itemMeta.type === 'radio')) {{
+        info.wasChecked = !!itemMeta.checked;
+        if (itemMeta.type === 'checkbox') {{
+          itemMeta.checked = !itemMeta.checked;
+        }} else {{
+          itemMeta.checked = true;
+        }}
+        info.checked = !!itemMeta.checked;
+      }}
+      var tabInfo = cloneVal(ev.tab || ACTIVE_TAB);
+      if (IS_BG || contextMenusOnClicked.hasListeners()) {{
+        contextMenusOnClicked.dispatch(info, tabInfo);
+      }}
     }}
   }}
 
@@ -2223,6 +2341,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
         .then(function(r){{ return r.ok ? r.json() : null; }})
         .then(function(data){{
           if (data && typeof data.seq === 'number') busSeq = data.seq;
+          if (data && data.activeTab) applyLiveActiveTab(data.activeTab);
           if (data && Array.isArray(data.events)) {{
             data.events.forEach(handleBusEvent);
           }}
@@ -2230,8 +2349,8 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
         .catch(function(){{}})
         .then(function(){{ pollActive = false; }});
     }};
-    setTimeout(pollBus, 50);
-    setInterval(pollBus, IS_BG ? 250 : 350);
+    setTimeout(pollBus, 40);
+    setInterval(pollBus, IS_BG ? 200 : 280);
   }}
 
   function sendBusMessage(message, target, cb, timeoutMs){{
@@ -2246,7 +2365,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
         c.runtime.lastError = null;
         if (typeof cb === 'function') {{ try {{ cb(undefined); }} catch(_e) {{}} }}
         resolve(undefined);
-      }}, timeoutMs || 800);
+      }}, timeoutMs || 4500);
       pendingReplies[reqId] = {{
         resolve: function(resp){{
           if (resolved) return;
@@ -2299,7 +2418,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     }},
     sendMessage: function(){{
       var p = parseSendMessageArgs(Array.prototype.slice.call(arguments));
-      return sendBusMessage(p.msg, IS_BG ? 'any' : 'bg', p.cb, 900);
+      return sendBusMessage(p.msg, IS_BG ? 'any' : 'bg', p.cb, 4500);
     }},
     sendNativeMessage: function(_app, _msg, cb){{ return makePromiseOrCb(undefined, cb); }},
     connect: function(_id, info){{
@@ -2471,7 +2590,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
             }}
           }});
           if (persist && API_BASE && Object.keys(toPersist).length > 0) {{
-            postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, set: toPersist }});
+            postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, set: toPersist, broadcast: true, fromClient: CLIENT_ID }});
           }}
         }}
         if (Object.keys(changes).length > 0) {{
@@ -2494,7 +2613,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
           }}
         }});
         if (persist && API_BASE && arr.length > 0) {{
-          postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, remove: arr }});
+          postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, remove: arr, broadcast: true, fromClient: CLIENT_ID }});
         }}
         if (Object.keys(changes).length > 0) {{
           try {{ areaOnChanged.dispatch(changes, areaName); }} catch(_e) {{}}
@@ -2518,7 +2637,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
             rm.forEach(function(sk){{ localStorage.removeItem(sk); }});
           }} catch(_e) {{}}
           if (API_BASE) {{
-            postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, clear: true }});
+            postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, clear: true, broadcast: true, fromClient: CLIENT_ID }});
           }}
         }}
         if (Object.keys(changes).length > 0) {{
@@ -2543,22 +2662,72 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
   c.storage = {{
     local: makeStorageArea('local', INIT_LOCAL, true),
     sync: makeStorageArea('sync', INIT_SYNC, true),
-    session: makeStorageArea('session', {{}}, false),
+    session: makeStorageArea('session', INIT_SESSION, true),
     managed: makeStorageArea('managed', {{}}, false),
     onChanged: storageOnChanged
   }};
 
   // --- chrome.tabs ---
+  function fetchLiveActiveTab(cb, asArray){{
+    if (!API_BASE) {{
+      var snap = cloneVal(ACTIVE_TAB);
+      return makePromiseOrCb(asArray ? [snap] : snap, cb);
+    }}
+    var p = fetch(API_BASE + '/api/ext/active-tab')
+      .then(function(r){{ return r.ok ? r.json() : null; }})
+      .then(function(data){{
+        if (data && typeof data === 'object') applyLiveActiveTab(data);
+        var res = asArray ? [cloneVal(ACTIVE_TAB)] : cloneVal(ACTIVE_TAB);
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(res); }} catch(_e) {{}} }}
+        return res;
+      }})
+      .catch(function(){{
+        var res = asArray ? [cloneVal(ACTIVE_TAB)] : cloneVal(ACTIVE_TAB);
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(res); }} catch(_e) {{}} }}
+        return res;
+      }});
+    return p;
+  }}
+
+  function runScriptingAction(op, payload, cb, retVal){{
+    var val = retVal === undefined ? [] : retVal;
+    if (!API_BASE) return makePromiseOrCb(val, cb);
+    var p = postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/scripting', Object.assign({{ op: op }}, payload || {{}}))
+      .then(function(){{
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(val); }} catch(_e) {{}} }}
+        return val;
+      }});
+    return p;
+  }}
+
+  function serializeExecScriptDetails(o){{
+    var files = (o && Array.isArray(o.files)) ? o.files.slice() : (o && o.file ? [String(o.file)] : []);
+    var code = '';
+    if (o && typeof o.func === 'function') {{
+      var args = Array.isArray(o.args) ? o.args : [];
+      var argsJson = '[]';
+      try {{ argsJson = JSON.stringify(args); }} catch(_e) {{}}
+      code = '(' + o.func.toString() + ').apply(null,' + argsJson + ');';
+    }} else if (o && typeof o.code === 'string') {{
+      code = o.code;
+    }}
+    return {{ code: code || null, files: files, allFrames: !!(o && (o.allFrames || (o.target && o.target.allFrames))) }};
+  }}
+
   c.tabs = {{
     TAB_ID_NONE: -1,
     query: function(_q, cb){{
       if (typeof _q === 'function') cb = _q;
-      return makePromiseOrCb([cloneVal(ACTIVE_TAB)], cb);
+      return fetchLiveActiveTab(cb, true);
     }},
-    get: function(_id, cb){{ return makePromiseOrCb(cloneVal(ACTIVE_TAB), cb); }},
-    getCurrent: function(cb){{ return makePromiseOrCb(cloneVal(ACTIVE_TAB), cb); }},
+    get: function(_id, cb){{ return fetchLiveActiveTab(cb, false); }},
+    getCurrent: function(cb){{ return fetchLiveActiveTab(cb, false); }},
     create: function(opts, cb){{
-      if (opts && opts.url) openExternalOrTab(opts.url, true);
+      if (opts && opts.url) {{
+        openExternalOrTab(opts.url, true);
+      }} else if (API_BASE) {{
+        postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/tabs-action', {{ op: 'create', active: !(opts && opts.active === false) }});
+      }}
       return makePromiseOrCb(cloneVal(ACTIVE_TAB), cb);
     }},
     update: function(id, opts, cb){{
@@ -2569,12 +2738,16 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     reload: function(_id, _opts, cb){{
       if (typeof _id === 'function') cb = _id;
       else if (typeof _opts === 'function') cb = _opts;
+      if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/tabs-action', {{ op: 'reload' }});
       return makePromiseOrCb(undefined, cb);
     }},
-    remove: function(_ids, cb){{ return makePromiseOrCb(undefined, cb); }},
+    remove: function(_ids, cb){{
+      if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/tabs-action', {{ op: 'remove' }});
+      return makePromiseOrCb(undefined, cb);
+    }},
     getSelected: function(_winId, cb){{
       if (typeof _winId === 'function') cb = _winId;
-      return makePromiseOrCb(cloneVal(ACTIVE_TAB), cb);
+      return fetchLiveActiveTab(cb, false);
     }},
     captureVisibleTab: function(_winId, _opts, cb){{
       if (typeof _winId === 'function') cb = _winId;
@@ -2591,13 +2764,13 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
       var args = Array.prototype.slice.call(arguments);
       var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args.pop() : null;
       var msg = args.length >= 2 ? args[1] : args[0];
-      return sendBusMessage(msg, 'content', cb, 900);
+      return sendBusMessage(msg, 'content', cb, 4500);
     }},
     sendRequest: function(){{
       var args = Array.prototype.slice.call(arguments);
       var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args.pop() : null;
       var msg = args.length >= 2 ? args[1] : args[0];
-      return sendBusMessage(msg, 'content', cb, 900);
+      return sendBusMessage(msg, 'content', cb, 4500);
     }},
     connect: function(_id, info){{
       var portId = CLIENT_ID + '_tp_' + Math.random().toString(36).slice(2);
@@ -2606,8 +2779,23 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
       busEmit({{ kind: 'port_open', target: 'content', portId: portId, name: opts.name || '', sender: {{ id: EXT_ID, url: window.location.href, tab: ACTIVE_TAB }} }});
       return port;
     }},
-    insertCSS: function(_id, _d, cb){{ if (typeof _id === 'function') cb = _id; else if (typeof _d === 'function') cb = _d; return makePromiseOrCb(undefined, cb); }},
-    executeScript: function(_id, _d, cb){{ if (typeof _id === 'function') cb = _id; else if (typeof _d === 'function') cb = _d; return makePromiseOrCb([], cb); }},
+    insertCSS: function(_id, details, cb){{
+      if (typeof _id === 'object' && _id !== null) {{ cb = details; details = _id; }}
+      var files = (details && details.file) ? [String(details.file)] : ((details && Array.isArray(details.files)) ? details.files : []);
+      var css = (details && typeof details.code === 'string') ? details.code : '';
+      return runScriptingAction('insertCSS', {{ css: css || null, files: files }}, cb, undefined);
+    }},
+    removeCSS: function(_id, details, cb){{
+      if (typeof _id === 'object' && _id !== null) {{ cb = details; details = _id; }}
+      var files = (details && details.file) ? [String(details.file)] : ((details && Array.isArray(details.files)) ? details.files : []);
+      var css = (details && typeof details.code === 'string') ? details.code : '';
+      return runScriptingAction('removeCSS', {{ css: css || null, files: files }}, cb, undefined);
+    }},
+    executeScript: function(_id, details, cb){{
+      if (typeof _id === 'object' && _id !== null) {{ cb = details; details = _id; }}
+      var payload = serializeExecScriptDetails(details || {{}});
+      return runScriptingAction('executeScript', payload, cb, [undefined]);
+    }},
     onUpdated: makeEvent(),
     onActivated: makeEvent(),
     onRemoved: makeEvent(),
@@ -2650,17 +2838,39 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
   }};
 
   // --- chrome.action / browserAction / pageAction ---
-  var badgeText = '';
-  var badgeColor = '#007AFF';
+  var badgeText = INIT_BADGE_TEXT || '';
+  var badgeColor = INIT_BADGE_COLOR || '#007AFF';
+  var badgeTextColor = '#FFFFFF';
   var actionApi = {{
-    setBadgeText: function(o, cb){{ if (o && typeof o.text === 'string') badgeText = o.text; return makePromiseOrCb(undefined, cb); }},
+    setBadgeText: function(o, cb){{
+      if (o && typeof o.text === 'string') {{
+        badgeText = o.text;
+        if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/action', {{ badgeText: badgeText }});
+      }}
+      return makePromiseOrCb(undefined, cb);
+    }},
     getBadgeText: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(badgeText, cb); }},
-    setBadgeBackgroundColor: function(o, cb){{ if (o && o.color) badgeColor = o.color; return makePromiseOrCb(undefined, cb); }},
+    setBadgeBackgroundColor: function(o, cb){{
+      if (o && o.color) {{
+        badgeColor = Array.isArray(o.color) ? ('rgb(' + o.color[0] + ',' + o.color[1] + ',' + o.color[2] + ')') : String(o.color);
+        if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/action', {{ badgeColor: badgeColor }});
+      }}
+      return makePromiseOrCb(undefined, cb);
+    }},
     getBadgeBackgroundColor: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(badgeColor, cb); }},
+    setBadgeTextColor: function(o, cb){{ if (o && o.color) badgeTextColor = String(o.color); return makePromiseOrCb(undefined, cb); }},
+    getBadgeTextColor: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(badgeTextColor, cb); }},
+    getUserSettings: function(cb){{ return makePromiseOrCb({{ isOnToolbar: true }}, cb); }},
     setIcon: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
-    setTitle: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    setTitle: function(o, cb){{
+      if (o && typeof o.title === 'string' && API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/action', {{ title: o.title }});
+      return makePromiseOrCb(undefined, cb);
+    }},
     getTitle: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb((MANIFEST && MANIFEST.name) || '', cb); }},
-    setPopup: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    setPopup: function(o, cb){{
+      if (o && typeof o.popup === 'string' && API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/action', {{ popup: o.popup }});
+      return makePromiseOrCb(undefined, cb);
+    }},
     getPopup: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(POPUP_URL || '', cb); }},
     enable: function(_id, cb){{ if (typeof _id === 'function') cb = _id; return makePromiseOrCb(undefined, cb); }},
     disable: function(_id, cb){{ if (typeof _id === 'function') cb = _id; return makePromiseOrCb(undefined, cb); }},
@@ -2670,49 +2880,265 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
   c.browserAction = c.browserAction || actionApi;
   c.pageAction = c.pageAction || actionApi;
 
-  // --- chrome.permissions ---
-  var manifestPerms = (MANIFEST && Array.isArray(MANIFEST.permissions)) ? MANIFEST.permissions.filter(function(p){{ return typeof p === 'string'; }}) : [];
-  var manifestOrigins = (MANIFEST && Array.isArray(MANIFEST.host_permissions)) ? MANIFEST.host_permissions.slice() : [];
-  c.permissions = {{
-    getAll: function(cb){{ return makePromiseOrCb({{ permissions: manifestPerms.slice(), origins: manifestOrigins.slice() }}, cb); }},
-    contains: function(q, cb){{
-      var ok = true;
-      if (q && Array.isArray(q.permissions)) ok = q.permissions.every(function(p){{ return manifestPerms.indexOf(p) !== -1; }});
-      return makePromiseOrCb(ok, cb);
-    }},
-    request: function(_q, cb){{ return makePromiseOrCb(true, cb); }},
-    remove: function(_q, cb){{ return makePromiseOrCb(true, cb); }},
-    onAdded: makeEvent(),
-    onRemoved: makeEvent()
+  // --- chrome.permissions (real MV2/MV3 origin matching & persistence) ---
+  function isUrlPattern(p){{
+    if (typeof p !== 'string') return false;
+    return p === '<all_urls>' || /^(https?|ftp|file|\*):\/\//i.test(p);
+  }}
+  var manifestRawPerms = (MANIFEST && Array.isArray(MANIFEST.permissions)) ? MANIFEST.permissions.filter(function(p){{ return typeof p === 'string'; }}) : [];
+  var manifestPerms = manifestRawPerms.filter(function(p){{ return !isUrlPattern(p); }});
+  var manifestOrigins = manifestRawPerms.filter(isUrlPattern);
+  if (MANIFEST && Array.isArray(MANIFEST.host_permissions)) {{
+    MANIFEST.host_permissions.forEach(function(o){{ if (typeof o === 'string' && manifestOrigins.indexOf(o) === -1) manifestOrigins.push(o); }});
+  }}
+
+  function uniqueMerge(a, b){{
+    var out = [];
+    (a || []).concat(b || []).forEach(function(x){{ if (typeof x === 'string' && x && out.indexOf(x) === -1) out.push(x); }});
+    return out;
+  }}
+  function globPatternMatch(pat, url){{
+    if (!pat || !url) return false;
+    var p = String(pat).trim();
+    var u = String(url).trim();
+    if (p === '<all_urls>' || p === '*://*/*' || p === '*') return /^(https?|ftp|file):/i.test(u);
+    if (p === u) return true;
+    var esc = p.replace(/[.+?^${{}}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+    if (p.indexOf('*://') === 0) esc = 'https?://' + esc.slice(4);
+    try {{ return new RegExp('^' + esc + '$', 'i').test(u); }} catch(_e) {{ return false; }}
+  }}
+  function hasOriginGrant(targetOrigin, originsList){{
+    var t = String(targetOrigin || '').trim();
+    if (!t) return true;
+    for (var i = 0; i < originsList.length; i++) {{
+      var g = String(originsList[i] || '').trim();
+      if (!g) continue;
+      if (g === t || g === '<all_urls>' || g === '*://*/*') return true;
+      if (t === '<all_urls>' || t === '*://*/*') {{
+        if (g === '<all_urls>' || g === '*://*/*') return true;
+      }} else if (globPatternMatch(g, t)) {{
+        return true;
+      }}
+    }}
+    return false;
+  }}
+  function currentPermissions(){{ return uniqueMerge(manifestPerms, GRANTED_PERMS); }}
+  function currentOrigins(){{ return uniqueMerge(manifestOrigins, GRANTED_ORIGINS); }}
+
+  syncPermissionsFromServer = function(){{
+    if (!API_BASE) return Promise.resolve({{ permissions: currentPermissions(), origins: currentOrigins() }});
+    return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/permissions')
+      .then(function(r){{ return r.ok ? r.json() : null; }})
+      .then(function(d){{
+        if (d) {{
+          if (Array.isArray(d.permissions)) GRANTED_PERMS = d.permissions.slice();
+          if (Array.isArray(d.origins)) GRANTED_ORIGINS = d.origins.slice();
+        }}
+        return {{ permissions: currentPermissions(), origins: currentOrigins() }};
+      }})
+      .catch(function(){{ return {{ permissions: currentPermissions(), origins: currentOrigins() }}; }});
   }};
 
-  // --- Common auxiliary WebExtension APIs (non-throwing) ---
+  c.permissions = {{
+    getAll: function(cb){{
+      return makePromiseOrCb({{ permissions: currentPermissions(), origins: currentOrigins() }}, cb);
+    }},
+    contains: function(q, cb){{
+      var allP = currentPermissions();
+      var allO = currentOrigins();
+      var ok = true;
+      if (q && Array.isArray(q.permissions)) {{
+        ok = ok && q.permissions.every(function(p){{ return allP.indexOf(p) !== -1; }});
+      }}
+      if (q && Array.isArray(q.origins)) {{
+        ok = ok && q.origins.every(function(o){{ return hasOriginGrant(o, allO); }});
+      }}
+      return makePromiseOrCb(ok, cb);
+    }},
+    request: function(q, cb){{
+      var reqP = (q && Array.isArray(q.permissions)) ? q.permissions.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+      var reqO = (q && Array.isArray(q.origins)) ? q.origins.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+      GRANTED_PERMS = uniqueMerge(GRANTED_PERMS, reqP);
+      GRANTED_ORIGINS = uniqueMerge(GRANTED_ORIGINS, reqO);
+      var emit = function(){{
+        var evObj = {{ permissions: reqP.slice(), origins: reqO.slice() }};
+        try {{ permOnAdded.dispatch(evObj); }} catch(_e) {{}}
+        busEmit({{ kind: 'permissions_change', action: 'add', permissions: reqP, origins: reqO }});
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(true); }} catch(_e) {{}} }}
+        return true;
+      }};
+      if (API_BASE) {{
+        return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/permissions/request', {{ permissions: reqP, origins: reqO }}).then(emit, emit);
+      }}
+      return Promise.resolve(emit());
+    }},
+    remove: function(q, cb){{
+      var remP = (q && Array.isArray(q.permissions)) ? q.permissions.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+      var remO = (q && Array.isArray(q.origins)) ? q.origins.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+      GRANTED_PERMS = GRANTED_PERMS.filter(function(p){{ return remP.indexOf(p) === -1; }});
+      GRANTED_ORIGINS = GRANTED_ORIGINS.filter(function(o){{ return remO.indexOf(o) === -1; }});
+      var emit = function(){{
+        var evObj = {{ permissions: remP.slice(), origins: remO.slice() }};
+        try {{ permOnRemoved.dispatch(evObj); }} catch(_e) {{}}
+        busEmit({{ kind: 'permissions_change', action: 'remove', permissions: remP, origins: remO }});
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(true); }} catch(_e) {{}} }}
+        return true;
+      }};
+      if (API_BASE) {{
+        return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/permissions/remove', {{ permissions: remP, origins: remO }}).then(emit, emit);
+      }}
+      return Promise.resolve(emit());
+    }},
+    onAdded: permOnAdded,
+    onRemoved: permOnRemoved
+  }};
+
+  // --- Common auxiliary WebExtension APIs (real scripting, contextMenus & alarms) ---
+  var registeredScripts = [];
   c.scripting = c.scripting || {{
-    executeScript: function(_o, cb){{ return makePromiseOrCb([], cb); }},
-    insertCSS: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
-    removeCSS: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
-    registerContentScripts: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
-    unregisterContentScripts: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
-    getRegisteredContentScripts: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb([], cb); }}
+    executeScript: function(o, cb){{
+      var payload = serializeExecScriptDetails(o || {{}});
+      return runScriptingAction('executeScript', payload, cb, [{{ documentId: 'doc-1', frameId: 0, result: undefined }}]);
+    }},
+    insertCSS: function(o, cb){{
+      var files = (o && Array.isArray(o.files)) ? o.files.slice() : [];
+      var css = (o && typeof o.css === 'string') ? o.css : '';
+      return runScriptingAction('insertCSS', {{ css: css || null, files: files }}, cb, undefined);
+    }},
+    removeCSS: function(o, cb){{
+      var files = (o && Array.isArray(o.files)) ? o.files.slice() : [];
+      var css = (o && typeof o.css === 'string') ? o.css : '';
+      return runScriptingAction('removeCSS', {{ css: css || null, files: files }}, cb, undefined);
+    }},
+    registerContentScripts: function(list, cb){{
+      if (Array.isArray(list)) {{
+        list.forEach(function(item){{
+          if (!item || !item.id) return;
+          registeredScripts = registeredScripts.filter(function(s){{ return s.id !== item.id; }});
+          registeredScripts.push(cloneVal(item));
+        }});
+      }}
+      return makePromiseOrCb(undefined, cb);
+    }},
+    unregisterContentScripts: function(filter, cb){{
+      var ids = (filter && Array.isArray(filter.ids)) ? filter.ids : null;
+      registeredScripts = ids ? registeredScripts.filter(function(s){{ return ids.indexOf(s.id) === -1; }}) : [];
+      return makePromiseOrCb(undefined, cb);
+    }},
+    getRegisteredContentScripts: function(filter, cb){{
+      if (typeof filter === 'function') {{ cb = filter; filter = null; }}
+      var out = registeredScripts.slice();
+      if (filter && Array.isArray(filter.ids)) out = out.filter(function(s){{ return filter.ids.indexOf(s.id) !== -1; }});
+      return makePromiseOrCb(out, cb);
+    }}
   }};
   c.commands = c.commands || {{
     getAll: function(cb){{ return makePromiseOrCb([], cb); }},
     onCommand: makeEvent()
   }};
-  c.contextMenus = c.contextMenus || {{
-    create: function(_p, cb){{ if (typeof cb === 'function') cb(); return 'ctx-1'; }},
-    update: function(_id, _p, cb){{ return makePromiseOrCb(undefined, cb); }},
-    remove: function(_id, cb){{ return makePromiseOrCb(undefined, cb); }},
-    removeAll: function(cb){{ return makePromiseOrCb(undefined, cb); }},
-    onClicked: makeEvent()
+  var ctxMenuSeq = 0;
+  c.contextMenus = {{
+    ACTION_MENU_TOP_LEVEL_LIMIT: 6,
+    create: function(props, cb){{
+      props = props || {{}};
+      var id = props.id != null ? String(props.id) : ('kctx_' + (++ctxMenuSeq));
+      var item = {{
+        id: id,
+        title: typeof props.title === 'string' ? props.title : '',
+        type: typeof props.type === 'string' ? props.type : 'normal',
+        contexts: Array.isArray(props.contexts) && props.contexts.length ? props.contexts.slice() : ['page'],
+        documentUrlPatterns: Array.isArray(props.documentUrlPatterns) ? props.documentUrlPatterns.slice() : [],
+        targetUrlPatterns: Array.isArray(props.targetUrlPatterns) ? props.targetUrlPatterns.slice() : [],
+        enabled: props.enabled !== false,
+        checked: !!props.checked,
+        parentId: props.parentId != null ? String(props.parentId) : null
+      }};
+      contextMenusApiState[id] = item;
+      if (API_BASE) {{
+        postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/context-menus/create', item);
+      }}
+      if (typeof cb === 'function') {{
+        Promise.resolve().then(function(){{ c.runtime.lastError = null; try {{ cb(); }} catch(_e) {{}} }});
+      }}
+      return id;
+    }},
+    update: function(id, props, cb){{
+      var key = String(id);
+      props = props || {{}};
+      if (contextMenusApiState[key]) {{
+        Object.keys(props).forEach(function(k){{ contextMenusApiState[key][k] = cloneVal(props[k]); }});
+      }}
+      if (API_BASE) {{
+        postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/context-menus/update', Object.assign({{ id: key }}, props));
+      }}
+      return makePromiseOrCb(undefined, cb);
+    }},
+    remove: function(id, cb){{
+      var key = String(id);
+      delete contextMenusApiState[key];
+      if (API_BASE) {{
+        postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/context-menus/remove', {{ id: key }});
+      }}
+      return makePromiseOrCb(undefined, cb);
+    }},
+    removeAll: function(cb){{
+      contextMenusApiState = {{}};
+      if (API_BASE) {{
+        postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/context-menus/remove-all', {{}});
+      }}
+      return makePromiseOrCb(undefined, cb);
+    }},
+    onClicked: contextMenusOnClicked
   }};
+  var alarmMap = {{}};
+  var alarmTimers = {{}};
+  var alarmOnAlarm = makeEvent();
+  function clearAlarmTimer(name){{
+    if (alarmTimers[name]) {{
+      clearTimeout(alarmTimers[name]);
+      clearInterval(alarmTimers[name]);
+      delete alarmTimers[name];
+    }}
+  }}
   c.alarms = c.alarms || {{
-    create: function(){{}},
-    get: function(_n, cb){{ if (typeof _n === 'function') cb = _n; return makePromiseOrCb(undefined, cb); }},
-    getAll: function(cb){{ return makePromiseOrCb([], cb); }},
-    clear: function(_n, cb){{ if (typeof _n === 'function') cb = _n; return makePromiseOrCb(false, cb); }},
-    clearAll: function(cb){{ return makePromiseOrCb(false, cb); }},
-    onAlarm: makeEvent()
+    create: function(name, info){{
+      if (typeof name === 'object' && name !== null) {{ info = name; name = ''; }}
+      name = String(name || '');
+      info = info || {{}};
+      clearAlarmTimer(name);
+      var now = Date.now();
+      var delayMs = typeof info.when === 'number'
+        ? Math.max(0, info.when - now)
+        : (typeof info.delayInMinutes === 'number' ? Math.max(0, info.delayInMinutes * 60000) : (typeof info.periodInMinutes === 'number' ? info.periodInMinutes * 60000 : 60000));
+      var alarm = {{ name: name, scheduledTime: now + delayMs }};
+      if (typeof info.periodInMinutes === 'number' && info.periodInMinutes > 0) alarm.periodInMinutes = info.periodInMinutes;
+      alarmMap[name] = alarm;
+      var fire = function(){{
+        var cur = alarmMap[name];
+        if (!cur) return;
+        if (cur.periodInMinutes) {{
+          cur.scheduledTime = Date.now() + cur.periodInMinutes * 60000;
+        }} else {{
+          delete alarmMap[name];
+          clearAlarmTimer(name);
+        }}
+        try {{ alarmOnAlarm.dispatch(cloneVal(cur)); }} catch(_e) {{}}
+      }};
+      if (delayMs <= 2147483000) {{
+        alarmTimers[name] = setTimeout(function(){{
+          fire();
+          if (alarmMap[name] && alarmMap[name].periodInMinutes) {{
+            var pMs = Math.max(1000, Math.min(2147483000, alarmMap[name].periodInMinutes * 60000));
+            alarmTimers[name] = setInterval(fire, pMs);
+          }}
+        }}, delayMs);
+      }}
+    }},
+    get: function(n, cb){{ if (typeof n === 'function') {{ cb = n; n = ''; }} return makePromiseOrCb(alarmMap[String(n || '')] ? cloneVal(alarmMap[String(n || '')]) : undefined, cb); }},
+    getAll: function(cb){{ return makePromiseOrCb(Object.keys(alarmMap).map(function(k){{ return cloneVal(alarmMap[k]); }}), cb); }},
+    clear: function(n, cb){{ if (typeof n === 'function') {{ cb = n; n = ''; }} var k = String(n || ''); var had = !!alarmMap[k]; clearAlarmTimer(k); delete alarmMap[k]; return makePromiseOrCb(had, cb); }},
+    clearAll: function(cb){{ Object.keys(alarmTimers).forEach(clearAlarmTimer); alarmMap = {{}}; return makePromiseOrCb(true, cb); }},
+    onAlarm: alarmOnAlarm
   }};
   c.notifications = c.notifications || {{
     create: function(_id, _o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb('n-1', cb); }},
@@ -2735,7 +3161,17 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
         optionsUrl: OPTIONS_URL || ''
       }}, cb);
     }},
-    getAll: function(cb){{ return makePromiseOrCb([], cb); }},
+    getAll: function(cb){{
+      if (!API_BASE) return makePromiseOrCb([], cb);
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/management')
+        .then(function(r){{ return r.ok ? r.json() : []; }})
+        .catch(function(){{ return []; }})
+        .then(function(list){{
+          var out = Array.isArray(list) ? list : [];
+          if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(out); }} catch(_e) {{}} }}
+          return out;
+        }});
+    }},
     onEnabled: makeEvent(),
     onDisabled: makeEvent()
   }};
@@ -2764,16 +3200,66 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     onChanged: makeEvent()
   }};
   c.downloads = c.downloads || {{
-    download: function(_o, cb){{ return makePromiseOrCb(0, cb); }},
-    search: function(_q, cb){{ return makePromiseOrCb([], cb); }},
+    download: function(o, cb){{
+      if (o && o.url) openExternalOrTab(String(o.url), false);
+      return makePromiseOrCb(0, cb);
+    }},
+    search: function(q, cb){{
+      if (typeof q === 'function') {{ cb = q; q = {{}}; }}
+      if (!API_BASE) return makePromiseOrCb([], cb);
+      var term = (q && q.query && q.query[0]) ? encodeURIComponent(String(q.query[0])) : '';
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/downloads?q=' + term)
+        .then(function(r){{ return r.ok ? r.json() : []; }})
+        .catch(function(){{ return []; }})
+        .then(function(list){{
+          var out = Array.isArray(list) ? list : [];
+          if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(out); }} catch(_e) {{}} }}
+          return out;
+        }});
+    }},
     onChanged: makeEvent()
   }};
   c.history = c.history || {{
-    search: function(_q, cb){{ return makePromiseOrCb([], cb); }}
+    search: function(q, cb){{
+      if (typeof q === 'function') {{ cb = q; q = {{}}; }}
+      if (!API_BASE) return makePromiseOrCb([], cb);
+      var term = (q && q.text) ? encodeURIComponent(String(q.text)) : '';
+      var maxR = (q && typeof q.maxResults === 'number') ? q.maxResults : 50;
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/history?q=' + term + '&max=' + maxR)
+        .then(function(r){{ return r.ok ? r.json() : []; }})
+        .catch(function(){{ return []; }})
+        .then(function(list){{
+          var out = Array.isArray(list) ? list : [];
+          if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(out); }} catch(_e) {{}} }}
+          return out;
+        }});
+    }}
   }};
   c.bookmarks = c.bookmarks || {{
-    getTree: function(cb){{ return makePromiseOrCb([], cb); }},
-    search: function(_q, cb){{ return makePromiseOrCb([], cb); }}
+    getTree: function(cb){{
+      if (!API_BASE) return makePromiseOrCb([], cb);
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/bookmarks')
+        .then(function(r){{ return r.ok ? r.json() : []; }})
+        .catch(function(){{ return []; }})
+        .then(function(list){{
+          var out = Array.isArray(list) ? list : [];
+          if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(out); }} catch(_e) {{}} }}
+          return out;
+        }});
+    }},
+    search: function(q, cb){{
+      if (typeof q === 'function') {{ cb = q; q = ''; }}
+      if (!API_BASE) return makePromiseOrCb([], cb);
+      var term = typeof q === 'string' ? q : ((q && (q.query || q.url || q.title)) || '');
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/bookmarks?q=' + encodeURIComponent(String(term)))
+        .then(function(r){{ return r.ok ? r.json() : []; }})
+        .catch(function(){{ return []; }})
+        .then(function(list){{
+          var out = Array.isArray(list) ? list : [];
+          if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(out); }} catch(_e) {{}} }}
+          return out;
+        }});
+    }}
   }};
   c.action.getUserSettings = c.action.getUserSettings || function(cb){{ return makePromiseOrCb({{ isOnToolbar: true }}, cb); }};
   c.action.setBadgeTextColor = c.action.setBadgeTextColor || function(_o, cb){{ return makePromiseOrCb(undefined, cb); }};
@@ -2989,6 +3475,11 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
         messages_json = messages_json,
         local_json = local_json,
         sync_json = sync_json,
+        session_json = session_json,
+        granted_perms_json = granted_perms_json,
+        granted_origins_json = granted_origins_json,
+        badge_text_json = badge_text_json,
+        badge_color_json = badge_color_json,
         tab_url_json = tab_url_json,
         tab_title_json = tab_title_json,
         tab_incog_js = tab_incog_js,
@@ -3166,8 +3657,9 @@ pub fn sha256_chunks(chunks: &[&[u8]]) -> [u8; 32] {
             }
         }
         while idx + 64 <= chunk.len() {
-            let block: &[u8; 64] = chunk[idx..idx + 64].try_into().unwrap();
-            sha256_compress(&mut state, block);
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&chunk[idx..idx + 64]);
+            sha256_compress(&mut state, &block);
             idx += 64;
         }
         if idx < chunk.len() {

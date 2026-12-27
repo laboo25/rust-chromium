@@ -16,6 +16,10 @@ pub struct ExtensionPermissionPrefs {
     pub allow_incognito: bool,
     pub allow_file_urls: bool,
     pub site_access: String,
+    #[serde(default)]
+    pub granted_permissions: Vec<String>,
+    #[serde(default)]
+    pub granted_origins: Vec<String>,
 }
 
 impl Default for ExtensionPermissionPrefs {
@@ -24,6 +28,8 @@ impl Default for ExtensionPermissionPrefs {
             allow_incognito: false,
             allow_file_urls: false,
             site_access: "On all sites".to_string(),
+            granted_permissions: Vec::new(),
+            granted_origins: Vec::new(),
         }
     }
 }

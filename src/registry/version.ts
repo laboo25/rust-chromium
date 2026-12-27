@@ -1,5 +1,5 @@
-export const APP_VERSION = '0.1.0-alpha.111';
-export const NEXT_BETA_VERSION = '0.2.0-beta.1';
+export const APP_VERSION = '0.2.1';
+export const NEXT_BETA_VERSION = '0.3.0';
 export const APP_NAME = 'Kestrel';
 export const APP_DISPLAY_NAME = 'Kestrel Browser';
 export const INTERNAL_SCHEME = 'kestrel';
@@ -17,5 +17,7 @@ export function isInternalUrl(url: string): boolean {
   );
 }
 
+export const GITHUB_SETUP_NAME = `kestrel-browser-setup-windows-x64-v${APP_VERSION}.exe`;
 export const GITHUB_ARTIFACT_NAME = `kestrel-browser-windows-x64-v${APP_VERSION}.zip`;
+export const GITHUB_CHECKSUM_NAME = `kestrel-browser-windows-x64-v${APP_VERSION}.sha256.txt`;
 export const MAIN_PROJECT_ROOT = 'rust-windows/';

@@ -27,6 +27,8 @@ import {
   APP_NAME,
   APP_VERSION,
   GITHUB_ARTIFACT_NAME,
+  GITHUB_CHECKSUM_NAME,
+  GITHUB_SETUP_NAME,
   MAIN_PROJECT_ROOT,
   internalUrl,
   isInternalUrl,
@@ -466,7 +468,9 @@ export default function App() {
                 <p className="text-xs text-ink-secondary">
                   Main project root: <span className="font-mono">{MAIN_PROJECT_ROOT}</span> ·
                   Workflow: <span className="font-mono">.github/workflows/release-rust-windows.yml</span> ·
-                  Release archive: <span className="font-mono">{GITHUB_ARTIFACT_NAME}</span>
+                  Setup EXE: <span className="font-mono">{GITHUB_SETUP_NAME}</span> ·
+                  Portable ZIP: <span className="font-mono">{GITHUB_ARTIFACT_NAME}</span> ·
+                  Checksums: <span className="font-mono">{GITHUB_CHECKSUM_NAME}</span>
                 </p>
               </div>
               <button

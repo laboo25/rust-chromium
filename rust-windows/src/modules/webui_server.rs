@@ -68,6 +68,17 @@ pub enum WebUiAction {
     UiDirty { persist_session: bool },
     ResizeExtPopup { ext_id: String, width: f32, height: f32 },
     CloseExtPopup,
+    ExtPermissionsChanged { ext_id: String, added: bool },
+    ExtTabsAction { ext_id: String, op: String, active: bool },
+    ExtScripting {
+        ext_id: String,
+        op: String,
+        code: Option<String>,
+        files: Vec<String>,
+        css: Option<String>,
+        all_frames: bool,
+    },
+    ExtBadgeChanged { ext_id: String },
     ClearSiteData {
         hosts: Vec<String>,
         clear_cookies: bool,
@@ -230,16 +241,259 @@ struct ExtBusEvent {
     created_ms: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ExtActionState {
+    pub badge_text: String,
+    pub badge_color: String,
+    pub title: String,
+    pub popup: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtContextMenuItem {
+    pub ext_id: String,
+    pub ext_name: String,
+    pub id: String,
+    pub title: String,
+    pub item_type: String,
+    pub contexts: Vec<String>,
+    pub document_url_patterns: Vec<String>,
+    pub target_url_patterns: Vec<String>,
+    pub enabled: bool,
+    pub checked: bool,
+    pub parent_id: Option<String>,
+    pub order: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtContextMenuMatch {
+    pub ext_id: String,
+    pub item_id: String,
+    pub ext_name: String,
+    pub title: String,
+    pub item_type: String,
+    pub checked: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContextMenuQuery<'a> {
+    pub page_url: &'a str,
+    pub link_url: &'a str,
+    pub src_url: &'a str,
+    pub selection_text: &'a str,
+    pub is_editable: bool,
+    pub is_image: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtPermissionsReq {
+    #[serde(default)]
+    permissions: Vec<String>,
+    #[serde(default)]
+    origins: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtTabsActionReq {
+    #[serde(default)]
+    op: String,
+    #[serde(default = "default_true_bool")]
+    active: bool,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtScriptingReq {
+    #[serde(default)]
+    op: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default)]
+    css: Option<String>,
+    #[serde(default)]
+    all_frames: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtActionUpdateReq {
+    #[serde(default)]
+    badge_text: Option<String>,
+    #[serde(default)]
+    badge_color: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    popup: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtCtxMenuCreateReq {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    r#type: String,
+    #[serde(default)]
+    contexts: Vec<String>,
+    #[serde(default)]
+    document_url_patterns: Vec<String>,
+    #[serde(default)]
+    target_url_patterns: Vec<String>,
+    #[serde(default = "default_true_bool")]
+    enabled: bool,
+    #[serde(default)]
+    checked: bool,
+    #[serde(default)]
+    parent_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtCtxMenuUpdateReq {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    r#type: Option<String>,
+    #[serde(default)]
+    contexts: Option<Vec<String>>,
+    #[serde(default)]
+    document_url_patterns: Option<Vec<String>>,
+    #[serde(default)]
+    target_url_patterns: Option<Vec<String>>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    checked: Option<bool>,
+    #[serde(default)]
+    parent_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtCtxMenuRemoveReq {
+    #[serde(default)]
+    id: String,
+}
+
+fn url_matches_ext_pattern(pattern: &str, url: &str) -> bool {
+    let p = pattern.trim();
+    if p.is_empty() {
+        return false;
+    }
+    if p == "<all_urls>" {
+        return url.starts_with("http://")
+            || url.starts_with("https://")
+            || url.starts_with("file://")
+            || url.starts_with("ftp://");
+    }
+    let Some((p_scheme, p_rest)) = p.split_once("://") else {
+        return false;
+    };
+    let Some((u_scheme, u_rest)) = url.split_once("://") else {
+        return false;
+    };
+    if p_scheme != "*" && !p_scheme.eq_ignore_ascii_case(u_scheme) {
+        return false;
+    }
+    let (p_host, p_path) = match p_rest.find('/') {
+        Some(idx) => (&p_rest[..idx], &p_rest[idx..]),
+        None => (p_rest, "/*"),
+    };
+    let (u_host_port, u_path) = match u_rest.find('/') {
+        Some(idx) => (&u_rest[..idx], &u_rest[idx..]),
+        None => (u_rest, "/"),
+    };
+    let u_host = u_host_port.split(':').next().unwrap_or(u_host_port).to_ascii_lowercase();
+    let p_host_low = p_host.split(':').next().unwrap_or(p_host).to_ascii_lowercase();
+    let host_ok = if p_host_low == "*" || p_host_low.is_empty() {
+        true
+    } else if let Some(suffix) = p_host_low.strip_prefix("*.") {
+        u_host == suffix || u_host.ends_with(&format!(".{}", suffix))
+    } else {
+        u_host == p_host_low
+    };
+    if !host_ok {
+        return false;
+    }
+    wildcard_match_simple(p_path, u_path)
+}
+
+fn wildcard_match_simple(pattern: &str, text: &str) -> bool {
+    if pattern == "*" || pattern == "/*" {
+        return true;
+    }
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return text == pattern;
+    }
+    let mut pos = 0usize;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if i == 0 {
+            if !text.starts_with(part) {
+                return false;
+            }
+            pos = part.len();
+        } else if i == parts.len() - 1 && !pattern.ends_with('*') {
+            if !text[pos..].ends_with(part) {
+                return false;
+            }
+            return true;
+        } else if let Some(found) = text[pos..].find(part) {
+            pos += found + part.len();
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_url_pattern_string(s: &str) -> bool {
+    let t = s.trim();
+    t == "<all_urls>"
+        || t.starts_with("http://")
+        || t.starts_with("https://")
+        || t.starts_with("*://")
+        || t.starts_with("file://")
+        || t.starts_with("ftp://")
+        || t.starts_with("ws://")
+        || t.starts_with("wss://")
+}
+
 struct ExtMessageHub {
     next_seq: u64,
+    next_ctx_order: u64,
     by_ext: HashMap<String, VecDeque<ExtBusEvent>>,
+    session_storage: HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    action_state: HashMap<String, ExtActionState>,
+    context_menus: HashMap<String, Vec<ExtContextMenuItem>>,
 }
 
 impl ExtMessageHub {
     fn new() -> Self {
         Self {
             next_seq: 0,
+            next_ctx_order: 0,
             by_ext: HashMap::new(),
+            session_storage: HashMap::new(),
+            action_state: HashMap::new(),
+            context_menus: HashMap::new(),
         }
     }
 
@@ -248,6 +502,288 @@ impl ExtMessageHub {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0)
+    }
+
+    fn get_session(&self, ext_id: &str) -> serde_json::Value {
+        let map = self
+            .session_storage
+            .get(ext_id)
+            .cloned()
+            .unwrap_or_default();
+        serde_json::Value::Object(map)
+    }
+
+    fn update_session(
+        &mut self,
+        ext_id: &str,
+        req: &ExtStorageUpdateReq,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let map = self
+            .session_storage
+            .entry(ext_id.to_string())
+            .or_default();
+        let mut changes = serde_json::Map::new();
+        if req.clear {
+            for (k, old_v) in map.iter() {
+                let mut ch = serde_json::Map::new();
+                ch.insert("oldValue".to_string(), old_v.clone());
+                changes.insert(k.clone(), serde_json::Value::Object(ch));
+            }
+            map.clear();
+        }
+        if let Some(ref rem) = req.remove {
+            for k in rem {
+                if let Some(old_v) = map.remove(k) {
+                    let mut ch = serde_json::Map::new();
+                    ch.insert("oldValue".to_string(), old_v);
+                    changes.insert(k.clone(), serde_json::Value::Object(ch));
+                }
+            }
+        }
+        if let Some(ref set_map) = req.set {
+            for (k, v) in set_map {
+                let old_opt = map.insert(k.clone(), v.clone());
+                let mut ch = serde_json::Map::new();
+                if let Some(old_v) = old_opt {
+                    ch.insert("oldValue".to_string(), old_v);
+                }
+                ch.insert("newValue".to_string(), v.clone());
+                changes.insert(k.clone(), serde_json::Value::Object(ch));
+            }
+        }
+        changes
+    }
+
+    fn get_action_state(&self, ext_id: &str) -> ExtActionState {
+        self.action_state.get(ext_id).cloned().unwrap_or_default()
+    }
+
+    fn upsert_context_menu(
+        &mut self,
+        ext_id: &str,
+        ext_name: &str,
+        req: &ExtCtxMenuCreateReq,
+    ) {
+        if req.id.is_empty() {
+            return;
+        }
+        self.next_ctx_order = self.next_ctx_order.saturating_add(1);
+        let order = self.next_ctx_order;
+        let item_type = if req.r#type.is_empty() {
+            "normal".to_string()
+        } else {
+            req.r#type.clone()
+        };
+        let contexts = if req.contexts.is_empty() {
+            vec!["page".to_string()]
+        } else {
+            req.contexts.clone()
+        };
+        let list = self.context_menus.entry(ext_id.to_string()).or_default();
+        if let Some(existing) = list.iter_mut().find(|it| it.id == req.id) {
+            existing.ext_name = ext_name.to_string();
+            existing.title = req.title.clone();
+            existing.item_type = item_type;
+            existing.contexts = contexts;
+            existing.document_url_patterns = req.document_url_patterns.clone();
+            existing.target_url_patterns = req.target_url_patterns.clone();
+            existing.enabled = req.enabled;
+            existing.checked = req.checked;
+            existing.parent_id = req.parent_id.clone();
+        } else {
+            if list.len() >= 48 {
+                list.remove(0);
+            }
+            list.push(ExtContextMenuItem {
+                ext_id: ext_id.to_string(),
+                ext_name: ext_name.to_string(),
+                id: req.id.clone(),
+                title: req.title.clone(),
+                item_type,
+                contexts,
+                document_url_patterns: req.document_url_patterns.clone(),
+                target_url_patterns: req.target_url_patterns.clone(),
+                enabled: req.enabled,
+                checked: req.checked,
+                parent_id: req.parent_id.clone(),
+                order,
+            });
+        }
+    }
+
+    fn update_context_menu(&mut self, ext_id: &str, req: &ExtCtxMenuUpdateReq) {
+        let Some(list) = self.context_menus.get_mut(ext_id) else {
+            return;
+        };
+        let Some(item) = list.iter_mut().find(|it| it.id == req.id) else {
+            return;
+        };
+        if let Some(ref t) = req.title {
+            item.title = t.clone();
+        }
+        if let Some(ref ty) = req.r#type {
+            if !ty.is_empty() {
+                item.item_type = ty.clone();
+            }
+        }
+        if let Some(ref ctxs) = req.contexts {
+            if !ctxs.is_empty() {
+                item.contexts = ctxs.clone();
+            }
+        }
+        if let Some(ref p) = req.document_url_patterns {
+            item.document_url_patterns = p.clone();
+        }
+        if let Some(ref p) = req.target_url_patterns {
+            item.target_url_patterns = p.clone();
+        }
+        if let Some(en) = req.enabled {
+            item.enabled = en;
+        }
+        if let Some(ch) = req.checked {
+            item.checked = ch;
+        }
+        if req.parent_id.is_some() {
+            item.parent_id = req.parent_id.clone();
+        }
+    }
+
+    fn remove_context_menu(&mut self, ext_id: &str, item_id: &str) {
+        if let Some(list) = self.context_menus.get_mut(ext_id) {
+            list.retain(|it| it.id != item_id && it.parent_id.as_deref() != Some(item_id));
+        }
+    }
+
+    fn clear_context_menus(&mut self, ext_id: &str) {
+        self.context_menus.remove(ext_id);
+    }
+
+    fn matching_context_menus(&self, q: &ContextMenuQuery<'_>) -> Vec<ExtContextMenuMatch> {
+        let has_link = !q.link_url.trim().is_empty();
+        let has_image = q.is_image && !q.src_url.trim().is_empty();
+        let has_selection = !q.selection_text.trim().is_empty();
+        let target_url = if has_image {
+            q.src_url
+        } else if has_link {
+            q.link_url
+        } else {
+            ""
+        };
+        let sel_preview = {
+            let collapsed = q.selection_text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if collapsed.chars().count() > 24 {
+                format!("{}…", collapsed.chars().take(24).collect::<String>())
+            } else {
+                collapsed
+            }
+        };
+
+        let mut items: Vec<&ExtContextMenuItem> = Vec::new();
+        for list in self.context_menus.values() {
+            for item in list {
+                let ctx_ok = item.contexts.iter().any(|c| match c.as_str() {
+                    "all" => true,
+                    "page" | "frame" => true,
+                    "link" => has_link,
+                    "image" => has_image,
+                    "selection" => has_selection,
+                    "editable" => q.is_editable,
+                    _ => false,
+                });
+                if !ctx_ok {
+                    continue;
+                }
+                if !item.document_url_patterns.is_empty()
+                    && !item
+                        .document_url_patterns
+                        .iter()
+                        .any(|pat| url_matches_ext_pattern(pat, q.page_url))
+                {
+                    continue;
+                }
+                if !item.target_url_patterns.is_empty()
+                    && (target_url.is_empty()
+                        || !item
+                            .target_url_patterns
+                            .iter()
+                            .any(|pat| url_matches_ext_pattern(pat, target_url)))
+                {
+                    continue;
+                }
+                items.push(item);
+            }
+        }
+        items.sort_by_key(|it| it.order);
+        items
+            .into_iter()
+            .take(16)
+            .map(|it| {
+                let display_title = if it.item_type == "separator" {
+                    String::new()
+                } else {
+                    it.title.replace("%s", &sel_preview)
+                };
+                ExtContextMenuMatch {
+                    ext_id: it.ext_id.clone(),
+                    item_id: it.id.clone(),
+                    ext_name: it.ext_name.clone(),
+                    title: display_title,
+                    item_type: it.item_type.clone(),
+                    checked: it.checked,
+                    enabled: it.enabled,
+                }
+            })
+            .collect()
+    }
+
+    fn dispatch_context_menu_click(
+        &mut self,
+        ext_id: &str,
+        item_id: &str,
+        mut info: serde_json::Value,
+        tab: serde_json::Value,
+    ) {
+        let mut checked_opt: Option<(bool, bool)> = None;
+        let mut parent_for_radio: Option<Option<String>> = None;
+        if let Some(list) = self.context_menus.get_mut(ext_id) {
+            if let Some(it) = list.iter_mut().find(|x| x.id == item_id) {
+                let was_checked = it.checked;
+                if it.item_type == "checkbox" {
+                    it.checked = !it.checked;
+                    checked_opt = Some((it.checked, was_checked));
+                } else if it.item_type == "radio" {
+                    parent_for_radio = Some(it.parent_id.clone());
+                    it.checked = true;
+                    checked_opt = Some((true, was_checked));
+                }
+            }
+            if let Some(parent_ref) = parent_for_radio {
+                for other in list.iter_mut() {
+                    if other.id != item_id
+                        && other.item_type == "radio"
+                        && other.parent_id == parent_ref
+                    {
+                        other.checked = false;
+                    }
+                }
+            }
+        }
+        if let Some(obj) = info.as_object_mut() {
+            obj.insert("menuItemId".to_string(), serde_json::json!(item_id));
+            if let Some((checked, was_checked)) = checked_opt {
+                obj.insert("checked".to_string(), serde_json::json!(checked));
+                obj.insert("wasChecked".to_string(), serde_json::json!(was_checked));
+            }
+        }
+        self.publish(
+            ext_id,
+            serde_json::json!({
+                "kind": "context_menu_click",
+                "menuItemId": item_id,
+                "info": info,
+                "tab": tab,
+            }),
+        );
     }
 
     fn publish(&mut self, ext_id: &str, payload: serde_json::Value) -> u64 {
@@ -338,6 +874,38 @@ impl ExtMessageHub {
             out.push(ev.payload.clone());
         }
         (latest, out)
+    }
+}
+
+fn build_live_active_tab_json(tm: &TabManagerModule) -> serde_json::Value {
+    if let Some(tab) = tm.active_tab() {
+        serde_json::json!({
+            "id": 1,
+            "windowId": 1,
+            "index": 0,
+            "active": true,
+            "highlighted": true,
+            "pinned": tab.is_pinned,
+            "incognito": tab.is_incognito,
+            "url": tab.url,
+            "title": tab.title,
+            "status": if tab.is_loading { "loading" } else { "complete" },
+            "favIconUrl": ""
+        })
+    } else {
+        serde_json::json!({
+            "id": 1,
+            "windowId": 1,
+            "index": 0,
+            "active": true,
+            "highlighted": true,
+            "pinned": false,
+            "incognito": false,
+            "url": "",
+            "title": "",
+            "status": "complete",
+            "favIconUrl": ""
+        })
     }
 }
 
@@ -436,6 +1004,7 @@ pub struct WebUiServerModule {
     listener_addr: String,
     shutdown: Arc<AtomicBool>,
     actions: Arc<Mutex<Vec<WebUiAction>>>,
+    ext_bus: Arc<Mutex<ExtMessageHub>>,
     hs: Arc<HistoryStoreModule>,
     ps: Arc<PasswordStoreModule>,
     bs: Arc<BookmarkStoreModule>,
@@ -564,6 +1133,7 @@ impl WebUiServerModule {
             listener_addr,
             shutdown,
             actions,
+            ext_bus,
             hs,
             ps,
             bs,
@@ -581,6 +1151,80 @@ impl WebUiServerModule {
             .lock()
             .map(|mut q| q.drain(..).collect())
             .unwrap_or_default()
+    }
+
+    pub fn matching_context_menu_items(&self, q: &ContextMenuQuery<'_>) -> Vec<ExtContextMenuMatch> {
+        self.ext_bus
+            .lock()
+            .map(|hub| hub.matching_context_menus(q))
+            .unwrap_or_default()
+    }
+
+    pub fn dispatch_context_menu_click(
+        &self,
+        ext_id: &str,
+        item_id: &str,
+        info: serde_json::Value,
+        tab: serde_json::Value,
+    ) {
+        if let Ok(mut hub) = self.ext_bus.lock() {
+            hub.dispatch_context_menu_click(ext_id, item_id, info, tab);
+        }
+    }
+
+    pub fn clear_extension_context_menus(&self, ext_id: &str) {
+        if let Ok(mut hub) = self.ext_bus.lock() {
+            hub.clear_context_menus(ext_id);
+        }
+    }
+
+    pub fn extension_badge_state(&self, ext_id: &str) -> ExtActionState {
+        self.ext_bus
+            .lock()
+            .map(|hub| hub.get_action_state(ext_id))
+            .unwrap_or_default()
+    }
+
+    pub fn broadcast_all_tab_event(
+        &self,
+        event: &str,
+        url: &str,
+        title: &str,
+        status: &str,
+        incognito: bool,
+    ) {
+        let ext_ids: Vec<String> = self
+            .eh
+            .list_extensions()
+            .into_iter()
+            .filter(|e| e.enabled)
+            .map(|e| e.id)
+            .collect();
+        if ext_ids.is_empty() {
+            return;
+        }
+        let payload = serde_json::json!({
+            "kind": "tab_event",
+            "event": event,
+            "changeInfo": { "status": status, "url": url, "title": title },
+            "tab": {
+                "id": 1,
+                "index": 0,
+                "windowId": 1,
+                "active": true,
+                "highlighted": true,
+                "selected": true,
+                "incognito": incognito,
+                "status": status,
+                "url": url,
+                "title": title,
+            }
+        });
+        if let Ok(mut hub) = self.ext_bus.lock() {
+            for id in ext_ids {
+                hub.publish(&id, payload.clone());
+            }
+        }
     }
 }
 
@@ -699,11 +1343,17 @@ fn handle_connection(
         }
         if let Some(raw_ext_id) = path.strip_prefix("/ext-bg/") {
             let ext_id = url_decode(raw_ext_id.trim_end_matches('/'));
-            if let Some(html) = build_ext_bg_page_html(eh, tm, ext_storage_dir, storage_lock, &ext_id) {
+            if let Some(html) = build_ext_bg_page_html(eh, tm, ss, ext_bus, ext_storage_dir, storage_lock, &ext_id) {
                 write_response(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes());
                 return;
             }
             write_response(&mut stream, "404 Not Found", "text/plain", b"No background worker for extension");
+            return;
+        }
+        if path == "/api/ext/active-tab" {
+            let json = serde_json::to_vec(&build_live_active_tab_json(tm))
+                .unwrap_or_else(|_| br#"{}"#.to_vec());
+            write_response(&mut stream, "200 OK", "application/json", &json);
             return;
         }
         if path == "/api/ext/bg-status" {
@@ -732,6 +1382,8 @@ fn handle_connection(
                     &mut stream,
                     eh,
                     tm,
+                    ss,
+                    ext_bus,
                     ext_storage_dir,
                     storage_lock,
                     &ext_id,
@@ -746,15 +1398,19 @@ fn handle_connection(
         }
     }
 
-    // Persistent per-extension chrome.storage API (GET & POST)
+    // Persistent per-extension chrome.storage API (GET & POST: local, sync, session)
     if method == "GET" && path.starts_with("/api/ext/") && path.ends_with("/storage") {
         let mid = path
             .trim_start_matches("/api/ext/")
             .trim_end_matches("/storage");
         let ext_id = url_decode(mid);
         let (local, sync) = read_ext_storage_file(ext_storage_dir, storage_lock, &ext_id);
-        let json = serde_json::to_vec(&serde_json::json!({ "local": local, "sync": sync }))
-            .unwrap_or_else(|_| br#"{"local":{},"sync":{}}"#.to_vec());
+        let session = ext_bus
+            .lock()
+            .map(|hub| hub.get_session(&ext_id))
+            .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
+        let json = serde_json::to_vec(&serde_json::json!({ "local": local, "sync": sync, "session": session }))
+            .unwrap_or_else(|_| br#"{"local":{},"sync":{},"session":{}}"#.to_vec());
         write_response(&mut stream, "200 OK", "application/json", &json);
         return;
     }
@@ -764,10 +1420,13 @@ fn handle_connection(
             .trim_end_matches("/storage");
         let ext_id = url_decode(mid);
         if let Ok(req) = serde_json::from_slice::<ExtStorageUpdateReq>(body) {
-            if let Some((area_key, changes)) =
+            let change_opt = if req.area == "session" {
+                ext_bus.lock().ok().map(|mut hub| ("session", hub.update_session(&ext_id, &req)))
+            } else {
                 update_ext_storage_file(ext_storage_dir, storage_lock, &ext_id, &req)
-            {
-                if req.broadcast && !changes.is_empty() {
+            };
+            if let Some((area_key, changes)) = change_opt {
+                if !changes.is_empty() {
                     if let Ok(mut hub) = ext_bus.lock() {
                         hub.publish(
                             &ext_id,
@@ -784,6 +1443,384 @@ fn handle_connection(
         }
         write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
         return;
+    }
+
+    // Extension optional permissions persistence (GET, request, remove)
+    if method == "GET" && path.starts_with("/api/ext/") && path.ends_with("/permissions") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/permissions");
+        let ext_id = url_decode(mid);
+        let prefs = ss.get().extension_prefs.get(&ext_id).cloned().unwrap_or_default();
+        let json = serde_json::to_vec(&serde_json::json!({
+            "permissions": prefs.granted_permissions,
+            "origins": prefs.granted_origins,
+        }))
+        .unwrap_or_else(|_| br#"{"permissions":[],"origins":[]}"#.to_vec());
+        write_response(&mut stream, "200 OK", "application/json", &json);
+        return;
+    }
+    if method == "POST"
+        && path.starts_with("/api/ext/")
+        && (path.ends_with("/permissions/request") || path.ends_with("/permissions/remove"))
+    {
+        let is_request = path.ends_with("/permissions/request");
+        let suffix = if is_request {
+            "/permissions/request"
+        } else {
+            "/permissions/remove"
+        };
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches(suffix);
+        let ext_id = url_decode(mid);
+        if let Ok(req) = serde_json::from_slice::<ExtPermissionsReq>(body) {
+            let mut add_perms = Vec::new();
+            let mut add_origins = req.origins.clone();
+            for p in &req.permissions {
+                if is_url_pattern_string(p) {
+                    add_origins.push(p.clone());
+                } else {
+                    add_perms.push(p.clone());
+                }
+            }
+            let (final_perms, final_origins) = {
+                let mut out_p = Vec::new();
+                let mut out_o = Vec::new();
+                ss.update(|s| {
+                    let entry = s.extension_prefs.entry(ext_id.clone()).or_default();
+                    if is_request {
+                        for p in &add_perms {
+                            if !entry.granted_permissions.iter().any(|x| x == p) {
+                                entry.granted_permissions.push(p.clone());
+                            }
+                        }
+                        for o in &add_origins {
+                            if !entry.granted_origins.iter().any(|x| x == o) {
+                                entry.granted_origins.push(o.clone());
+                            }
+                        }
+                        if !add_origins.is_empty() {
+                            entry.site_access = "On all sites".to_string();
+                        }
+                    } else {
+                        entry.granted_permissions.retain(|x| !add_perms.iter().any(|r| r == x));
+                        entry.granted_origins.retain(|x| !add_origins.iter().any(|r| r == x));
+                    }
+                    out_p = entry.granted_permissions.clone();
+                    out_o = entry.granted_origins.clone();
+                });
+                (out_p, out_o)
+            };
+            if let Ok(mut hub) = ext_bus.lock() {
+                hub.publish(
+                    &ext_id,
+                    serde_json::json!({
+                        "kind": "permissions_change",
+                        "action": if is_request { "add" } else { "remove" },
+                        "added": is_request,
+                        "permissions": add_perms,
+                        "origins": add_origins,
+                    }),
+                );
+            }
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::ExtPermissionsChanged {
+                    ext_id: ext_id.clone(),
+                    added: is_request,
+                });
+            }
+            let json = serde_json::to_vec(&serde_json::json!({
+                "ok": true,
+                "granted": is_request,
+                "removed": !is_request,
+                "permissions": final_perms,
+                "origins": final_origins,
+            }))
+            .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_response(&mut stream, "200 OK", "application/json", &json);
+            return;
+        }
+        write_response(&mut stream, "400 Bad Request", "application/json", br#"{"ok":false}"#);
+        return;
+    }
+
+    // Live extension read APIs backed by real Kestrel stores (bookmarks, history, downloads, management)
+    if method == "GET" && path.starts_with("/api/ext/") {
+        let query_param = |key: &str| -> String {
+            query_str
+                .split('&')
+                .find_map(|pair| {
+                    let (k, v) = pair.split_once('=')?;
+                    if k == key {
+                        Some(url_decode(v))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default()
+        };
+        if path.ends_with("/bookmarks") {
+            let q = query_param("q").trim().to_ascii_lowercase();
+            let list: Vec<serde_json::Value> = bs
+                .list()
+                .into_iter()
+                .enumerate()
+                .filter(|(_, b)| {
+                    q.is_empty()
+                        || b.title.to_ascii_lowercase().contains(&q)
+                        || b.url.to_ascii_lowercase().contains(&q)
+                })
+                .take(200)
+                .map(|(idx, b)| {
+                    serde_json::json!({
+                        "id": format!("bm_{}", idx + 1),
+                        "parentId": "1",
+                        "index": idx,
+                        "title": b.title,
+                        "url": b.url,
+                        "dateAdded": b.created_at_unix.saturating_mul(1000),
+                    })
+                })
+                .collect();
+            let body_json = if q.is_empty() {
+                serde_json::json!([{
+                    "id": "0",
+                    "title": "",
+                    "children": [{
+                        "id": "1",
+                        "parentId": "0",
+                        "index": 0,
+                        "title": "Bookmarks Bar",
+                        "children": list,
+                    }]
+                }])
+            } else {
+                serde_json::Value::Array(list)
+            };
+            let json = serde_json::to_vec(&body_json).unwrap_or_else(|_| b"[]".to_vec());
+            write_response(&mut stream, "200 OK", "application/json", &json);
+            return;
+        }
+        if path.ends_with("/history") {
+            let q = query_param("q").trim().to_ascii_lowercase();
+            let max_items = query_param("max")
+                .parse::<usize>()
+                .unwrap_or(50)
+                .clamp(1, 200);
+            let list: Vec<serde_json::Value> = hs
+                .list()
+                .into_iter()
+                .filter(|h| {
+                    q.is_empty()
+                        || h.title.to_ascii_lowercase().contains(&q)
+                        || h.url.to_ascii_lowercase().contains(&q)
+                })
+                .take(max_items)
+                .map(|h| {
+                    serde_json::json!({
+                        "id": h.id,
+                        "url": h.url,
+                        "title": h.title,
+                        "lastVisitTime": h.visited_at_unix.saturating_mul(1000),
+                        "visitCount": h.visit_count,
+                    })
+                })
+                .collect();
+            let json = serde_json::to_vec(&list).unwrap_or_else(|_| b"[]".to_vec());
+            write_response(&mut stream, "200 OK", "application/json", &json);
+            return;
+        }
+        if path.ends_with("/downloads") {
+            let q = query_param("q").trim().to_ascii_lowercase();
+            let list: Vec<serde_json::Value> = ds
+                .list()
+                .into_iter()
+                .filter(|d| {
+                    q.is_empty()
+                        || d.filename.to_ascii_lowercase().contains(&q)
+                        || d.url.to_ascii_lowercase().contains(&q)
+                })
+                .take(100)
+                .map(|d| {
+                    let state = match d.status.as_str() {
+                        "completed" => "complete",
+                        "canceled" | "interrupted" => "interrupted",
+                        _ => "in_progress",
+                    };
+                    serde_json::json!({
+                        "id": d.cef_id.unwrap_or(1),
+                        "url": d.url,
+                        "filename": d.save_path,
+                        "mime": d.mime_type,
+                        "state": state,
+                        "bytesReceived": d.received_bytes.max(0),
+                        "totalBytes": d.total_bytes,
+                        "exists": state == "complete",
+                    })
+                })
+                .collect();
+            let json = serde_json::to_vec(&list).unwrap_or_else(|_| b"[]".to_vec());
+            write_response(&mut stream, "200 OK", "application/json", &json);
+            return;
+        }
+        if path.ends_with("/management") {
+            let list: Vec<serde_json::Value> = eh
+                .list_extensions()
+                .into_iter()
+                .map(|e| {
+                    serde_json::json!({
+                        "id": e.id,
+                        "name": e.manifest.name,
+                        "version": e.manifest.version,
+                        "description": e.manifest.description.clone().unwrap_or_default(),
+                        "enabled": e.enabled,
+                        "installType": if e.from_store { "normal" } else { "development" },
+                        "type": "extension",
+                        "permissions": e.manifest.permission_names(),
+                        "hostPermissions": e.manifest.host_permissions.clone().unwrap_or_default(),
+                    })
+                })
+                .collect();
+            let json = serde_json::to_vec(&list).unwrap_or_else(|_| b"[]".to_vec());
+            write_response(&mut stream, "200 OK", "application/json", &json);
+            return;
+        }
+    }
+
+    // Extension tabs actions (create / reload / remove)
+    if method == "POST" && path.starts_with("/api/ext/") && path.ends_with("/tabs-action") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/tabs-action");
+        let ext_id = url_decode(mid);
+        if let Ok(req) = serde_json::from_slice::<ExtTabsActionReq>(body) {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::ExtTabsAction {
+                    ext_id,
+                    op: req.op,
+                    active: req.active,
+                });
+            }
+        }
+        write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        return;
+    }
+
+    // Extension chrome.scripting / tabs.executeScript / insertCSS / removeCSS
+    if method == "POST" && path.starts_with("/api/ext/") && path.ends_with("/scripting") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/scripting");
+        let ext_id = url_decode(mid);
+        if let Ok(req) = serde_json::from_slice::<ExtScriptingReq>(body) {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::ExtScripting {
+                    ext_id,
+                    op: req.op,
+                    code: req.code,
+                    files: req.files,
+                    css: req.css,
+                    all_frames: req.all_frames,
+                });
+            }
+        }
+        write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        return;
+    }
+
+    // Extension chrome.action / browserAction badge/title/popup state
+    if method == "GET" && path.starts_with("/api/ext/") && path.ends_with("/action") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/action");
+        let ext_id = url_decode(mid);
+        let st = ext_bus
+            .lock()
+            .map(|hub| hub.get_action_state(&ext_id))
+            .unwrap_or_default();
+        let json = serde_json::to_vec(&serde_json::json!({
+            "badgeText": st.badge_text,
+            "badgeColor": st.badge_color,
+            "title": st.title,
+            "popup": st.popup,
+        }))
+        .unwrap_or_else(|_| br#"{}"#.to_vec());
+        write_response(&mut stream, "200 OK", "application/json", &json);
+        return;
+    }
+    if method == "POST" && path.starts_with("/api/ext/") && path.ends_with("/action") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/action");
+        let ext_id = url_decode(mid);
+        if let Ok(req) = serde_json::from_slice::<ExtActionUpdateReq>(body) {
+            if let Ok(mut hub) = ext_bus.lock() {
+                let st = hub.action_state.entry(ext_id.clone()).or_default();
+                if let Some(bt) = req.badge_text {
+                    st.badge_text = bt;
+                }
+                if let Some(bc) = req.badge_color {
+                    st.badge_color = bc;
+                }
+                if let Some(t) = req.title {
+                    st.title = t;
+                }
+                if let Some(p) = req.popup {
+                    st.popup = p;
+                }
+            }
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::ExtBadgeChanged { ext_id });
+            }
+        }
+        write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        return;
+    }
+
+    // Extension chrome.contextMenus registration endpoints
+    if method == "POST" && path.starts_with("/api/ext/") && path.contains("/context-menus/") {
+        if let Some((mid, op)) = path
+            .trim_start_matches("/api/ext/")
+            .split_once("/context-menus/")
+        {
+            let ext_id = url_decode(mid);
+            let ext_name = eh
+                .get_extension(&ext_id)
+                .map(|e| e.manifest.name)
+                .unwrap_or_else(|| "Extension".to_string());
+            match op {
+                "create" => {
+                    if let Ok(req) = serde_json::from_slice::<ExtCtxMenuCreateReq>(body) {
+                        if let Ok(mut hub) = ext_bus.lock() {
+                            hub.upsert_context_menu(&ext_id, &ext_name, &req);
+                        }
+                    }
+                }
+                "update" => {
+                    if let Ok(req) = serde_json::from_slice::<ExtCtxMenuUpdateReq>(body) {
+                        if let Ok(mut hub) = ext_bus.lock() {
+                            hub.update_context_menu(&ext_id, &req);
+                        }
+                    }
+                }
+                "remove" => {
+                    if let Ok(req) = serde_json::from_slice::<ExtCtxMenuRemoveReq>(body) {
+                        if let Ok(mut hub) = ext_bus.lock() {
+                            hub.remove_context_menu(&ext_id, &req.id);
+                        }
+                    }
+                }
+                "remove-all" => {
+                    if let Ok(mut hub) = ext_bus.lock() {
+                        hub.clear_context_menus(&ext_id);
+                    }
+                }
+                _ => {}
+            }
+            write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+            return;
+        }
     }
 
     // Cross-context extension message bus relay (send / reply / poll)
@@ -832,8 +1869,13 @@ fn handle_connection(
         } else {
             (since, Vec::new())
         };
-        let json = serde_json::to_vec(&serde_json::json!({ "seq": seq, "events": events }))
-            .unwrap_or_else(|_| br#"{"seq":0,"events":[]}"#.to_vec());
+        let active_tab = build_live_active_tab_json(tm);
+        let json = serde_json::to_vec(&serde_json::json!({
+            "seq": seq,
+            "events": events,
+            "activeTab": active_tab,
+        }))
+        .unwrap_or_else(|_| br#"{"seq":0,"events":[]}"#.to_vec());
         write_response(&mut stream, "200 OK", "application/json", &json);
         return;
     }
@@ -1162,6 +2204,8 @@ fn serve_extension_file(
     stream: &mut TcpStream,
     eh: &ExtensionHostModule,
     tm: &TabManagerModule,
+    ss: &SettingsStoreModule,
+    ext_bus: &Mutex<ExtMessageHub>,
     ext_storage_dir: &Path,
     storage_lock: &Mutex<()>,
     ext_id: &str,
@@ -1224,6 +2268,17 @@ fn serve_extension_file(
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
 
+        let (storage_session, badge_state) = ext_bus
+            .lock()
+            .map(|hub| (hub.get_session(ext_id), hub.get_action_state(ext_id)))
+            .unwrap_or_else(|_| (serde_json::Value::Object(serde_json::Map::new()), ExtActionState::default()));
+        let ext_prefs = ss
+            .get()
+            .extension_prefs
+            .get(ext_id)
+            .cloned()
+            .unwrap_or_default();
+
         let polyfill = build_extension_polyfill_js(&ExtensionPolyfillContext {
             ext_id,
             ext_base_url: &ext_base,
@@ -1231,6 +2286,11 @@ fn serve_extension_file(
             messages: &messages,
             storage_local: &storage_local,
             storage_sync: &storage_sync,
+            storage_session: &storage_session,
+            granted_permissions: &ext_prefs.granted_permissions,
+            granted_origins: &ext_prefs.granted_origins,
+            badge_text: &badge_state.badge_text,
+            badge_color: &badge_state.badge_color,
             active_tab_url: active_url,
             active_tab_title: active_title,
             active_tab_incognito: active_incog,
@@ -1273,7 +2333,7 @@ fn build_ext_bg_host_html(eh: &ExtensionHostModule) -> String {
     for (ext_id, _name, _spec) in workers {
         let enc_id = encode_path_segment(&ext_id);
         frames.push_str(&format!(
-            "<iframe src=\"/ext-bg/{}\" sandbox=\"allow-scripts allow-same-origin\" style=\"width:1px;height:1px;border:0;\"></iframe>\n",
+            "<iframe src=\"/ext-bg/{}\" sandbox=\"allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals\" style=\"width:1px;height:1px;border:0;\"></iframe>\n",
             enc_id
         ));
     }
@@ -1286,6 +2346,8 @@ fn build_ext_bg_host_html(eh: &ExtensionHostModule) -> String {
 fn build_ext_bg_page_html(
     eh: &ExtensionHostModule,
     tm: &TabManagerModule,
+    ss: &SettingsStoreModule,
+    ext_bus: &Mutex<ExtMessageHub>,
     ext_storage_dir: &Path,
     storage_lock: &Mutex<()>,
     ext_id: &str,
@@ -1298,6 +2360,16 @@ fn build_ext_bg_page_html(
     let messages = eh.load_messages_for_extension(ext_id);
     let (storage_local, storage_sync) =
         read_ext_storage_file(ext_storage_dir, storage_lock, ext_id);
+    let (storage_session, badge_state) = ext_bus
+        .lock()
+        .map(|hub| (hub.get_session(ext_id), hub.get_action_state(ext_id)))
+        .unwrap_or_else(|_| (serde_json::Value::Object(serde_json::Map::new()), ExtActionState::default()));
+    let ext_prefs = ss
+        .get()
+        .extension_prefs
+        .get(ext_id)
+        .cloned()
+        .unwrap_or_default();
     let active_tab = tm.active_tab();
     let active_url = active_tab.as_ref().map(|t| t.url.as_str()).unwrap_or("");
     let active_title = active_tab.as_ref().map(|t| t.title.as_str()).unwrap_or("");
@@ -1316,6 +2388,11 @@ fn build_ext_bg_page_html(
         messages: &messages,
         storage_local: &storage_local,
         storage_sync: &storage_sync,
+        storage_session: &storage_session,
+        granted_permissions: &ext_prefs.granted_permissions,
+        granted_origins: &ext_prefs.granted_origins,
+        badge_text: &badge_state.badge_text,
+        badge_color: &badge_state.badge_color,
         active_tab_url: active_url,
         active_tab_title: active_title,
         active_tab_incognito: active_incog,
@@ -1579,7 +2656,7 @@ fn encode_path_segment(seg: &str) -> String {
 
 fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
     let header = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Access-Control-Request-Private-Network\r\nAccess-Control-Allow-Private-Network: true\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         status,
         content_type,
         body.len()

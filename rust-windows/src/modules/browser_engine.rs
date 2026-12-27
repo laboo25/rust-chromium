@@ -2248,6 +2248,7 @@ struct KestrelHwndCutoutTask {
     visibility_action: i8,
     notify_moved: bool,
     force_surface_reset: bool,
+    resized: bool,
 }
 
 impl KestrelHwndCutoutTask {
@@ -2267,6 +2268,7 @@ impl KestrelHwndCutoutTask {
         visibility_action: i8,
         notify_moved: bool,
         force_surface_reset: bool,
+        resized: bool,
     ) -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefTask {
@@ -2294,6 +2296,7 @@ impl KestrelHwndCutoutTask {
             visibility_action,
             notify_moved,
             force_surface_reset,
+            resized,
         }))
     }
 }
@@ -2449,7 +2452,7 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
                 insert_after,
                 this.child_x,
                 this.child_y,
-                this.child_w.max(200),
+                this.child_w.max(180),
                 this.child_h.max(160),
                 flags,
             );
@@ -2459,7 +2462,13 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
         }
     }
 
-    if this.visibility_action != 0 || this.notify_moved || this.force_surface_reset || did_hide {
+    if this.visibility_action != 0
+        || this.notify_moved
+        || this.force_surface_reset
+        || this.resized
+        || did_hide
+        || (effective_visible && this.update_region)
+    {
         let browser_ptr = shared_state().lock().ok().and_then(|s| {
             let entry = s.tabs.get(&this.tab_id)?;
             let b = entry.browser_ptr as *mut CefBrowser;
@@ -2509,6 +2518,21 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
                         if let Some(f) = (*host).invalidate {
                             f(host, 0); // PET_VIEW
                         }
+                    } else if this.resized {
+                        // Notify Chromium immediately when split-screen toggles or window resizes
+                        // alter pane width/height so CSS @media queries and JS resize events reflow.
+                        if let Some(f) = (*host).was_resized {
+                            f(host);
+                        }
+                        if let Some(f) = (*host).invalidate {
+                            f(host, 0); // PET_VIEW
+                        }
+                    } else if this.update_region {
+                        // Force Chromium's compositor to repaint newly uncovered pixels when a
+                        // floating context menu moves or closes so old menu frames never ghost.
+                        if let Some(f) = (*host).invalidate {
+                            f(host, 0); // PET_VIEW
+                        }
                     }
                     if let Some(rel) = (*host).base.release {
                         rel(&mut (*host).base);
@@ -2519,7 +2543,12 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
                 rel(&mut (*browser).base);
             }
         }
-        if did_hide || this.visibility_action > 0 || this.force_surface_reset {
+        if did_hide
+            || this.visibility_action > 0
+            || this.force_surface_reset
+            || this.resized
+            || this.update_region
+        {
             invalidate_parent_hwnd(parent_hwnd);
         }
     }
@@ -2535,9 +2564,6 @@ unsafe extern "system" fn lh_on_load_start(
         return;
     }
     let is_main = (*frame).is_main.map(|f| f(frame) != 0).unwrap_or(false);
-    if !is_main {
-        return;
-    }
     let frame_url = (*frame)
         .get_url
         .map(|f| consume_cef_userfree_string(f(frame)))
@@ -2616,9 +2642,14 @@ unsafe extern "system" fn lh_on_load_start(
         dismiss_and_release_permission_callback(kind, cb_ptr);
     }
 
-    if (tab_id == "__ext_popup__" && !frame_url.starts_with("http://127.0.0.1:"))
-        || frame_url.starts_with("file:///")
-    {
+    let is_incog = shared_state()
+        .lock()
+        .map(|s| s.incognito_tab_ids.contains(&tab_id))
+        .unwrap_or(false);
+    let is_file_url = frame_url_low.starts_with("file:///");
+    let is_about_blank = frame_url_low == "about:blank" || frame_url_low == "about:srcdoc";
+
+    if tab_id == "__ext_popup__" && !frame_url.starts_with("http://127.0.0.1:") {
         let shim = build_chrome_api_shim(&active_url, &active_title);
         let code_s = OwnedCefString::from_str(&shim);
         let src_s = OwnedCefString::from_str("kestrel://extension-shim");
@@ -2633,29 +2664,34 @@ unsafe extern "system" fn lh_on_load_start(
         return;
     }
 
-    if !frame_url.starts_with("http://") && !frame_url.starts_with("https://") {
+    let is_http = frame_url.starts_with("http://") || frame_url.starts_with("https://");
+    if !is_http && !is_file_url && !is_about_blank {
         return;
     }
 
-    if is_webstore_page(&frame_url) {
+    if is_http && is_main && is_webstore_page(&frame_url) {
         let bridge_js = build_webstore_bridge_js(&installed_ids);
         let code_s = OwnedCefString::from_str(&bridge_js);
         let src_s = OwnedCefString::from_str("kestrel://webstore-bridge");
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 
-    for rule in scripts
-        .iter()
-        .filter(|r| {
-            r.site_access != "On click"
-                && r.run_at == "document_start"
-                && rule_matches_url(r, &frame_url)
-        })
-    {
-        let payload = build_extension_inject_js(rule, &frame_url, "");
+    let mut injected_any = false;
+    for rule in scripts.iter().filter(|r| {
+        rule_allowed_for_context(r, &frame_url, is_incog, is_file_url, is_about_blank, is_main)
+            && r.run_at == "document_start"
+    }) {
+        injected_any = true;
+        let payload = build_extension_inject_js(rule, &frame_url, &active_title, is_incog);
         let code_s = OwnedCefString::from_str(&payload);
         let src_url = format!("kestrel://extension/{}/document_start", rule.ext_id);
         let src_s = OwnedCefString::from_str(&src_url);
+        exec_js(frame, &code_s.raw, &src_s.raw, 0);
+    }
+    if is_file_url && !injected_any {
+        let shim = build_chrome_api_shim(&active_url, &active_title);
+        let code_s = OwnedCefString::from_str(&shim);
+        let src_s = OwnedCefString::from_str("kestrel://extension-shim");
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 }
@@ -2670,32 +2706,36 @@ unsafe extern "system" fn lh_on_load_end(
         return;
     }
     let is_main = (*frame).is_main.map(|f| f(frame) != 0).unwrap_or(false);
-    if !is_main {
-        return;
-    }
     let bptr = browser as usize;
     let bid = cef_browser_id(browser);
     let (tab_id, scripts, installed_ids, active_url, active_title) = match shared_state().lock() {
         Ok(mut s) => {
             let tid = lookup_tab_id(&s, bid, bptr).unwrap_or_default();
-            if !tid.is_empty() {
+            if is_main && !tid.is_empty() {
                 if let Some(entry) = s.tabs.get_mut(&tid) {
                     entry.is_loading = Some(false);
                     entry.loading_progress = Some(1.0);
                 }
             }
+            let tab_title = s
+                .tabs
+                .get(&tid)
+                .and_then(|e| e.title.clone())
+                .unwrap_or_else(|| s.active_tab_title.clone());
             (
                 tid,
                 s.live_scripts.clone(),
                 s.installed_ext_ids.clone(),
                 s.active_tab_url.clone(),
-                s.active_tab_title.clone(),
+                tab_title,
             )
         }
         Err(_) => return,
     };
-    sync_browser_zoom_on_ui(browser);
-    sync_browser_nav_history_on_ui(browser);
+    if is_main {
+        sync_browser_zoom_on_ui(browser);
+        sync_browser_nav_history_on_ui(browser);
+    }
     let frame_url = (*frame)
         .get_url
         .map(|f| consume_cef_userfree_string(f(frame)))
@@ -2707,9 +2747,16 @@ unsafe extern "system" fn lh_on_load_end(
         return;
     };
 
-    if (tab_id == "__ext_popup__" && !frame_url.starts_with("http://127.0.0.1:"))
-        || frame_url.starts_with("file:///")
-    {
+    let is_incog = shared_state()
+        .lock()
+        .map(|s| s.incognito_tab_ids.contains(&tab_id))
+        .unwrap_or(false);
+    let frame_url_low = frame_url.trim().to_ascii_lowercase();
+    let is_file_url = frame_url_low.starts_with("file:///");
+    let is_about_blank = frame_url_low == "about:blank" || frame_url_low == "about:srcdoc";
+    let is_http = frame_url.starts_with("http://") || frame_url.starts_with("https://");
+
+    if is_main && tab_id == "__ext_popup__" && !frame_url.starts_with("http://127.0.0.1:") {
         let shim = build_chrome_api_shim(&active_url, &active_title);
         let code_s = OwnedCefString::from_str(&shim);
         let src_s = OwnedCefString::from_str("kestrel://extension-shim");
@@ -2717,17 +2764,18 @@ unsafe extern "system" fn lh_on_load_end(
         return;
     }
 
-    if !frame_url.starts_with("http://") && !frame_url.starts_with("https://") {
+    if !is_http && !is_file_url && !is_about_blank {
         return;
     }
 
-    if is_webstore_page(&frame_url) {
+    if is_http && is_main && is_webstore_page(&frame_url) {
         let bridge_js = build_webstore_bridge_js(&installed_ids);
         let code_s = OwnedCefString::from_str(&bridge_js);
         let src_s = OwnedCefString::from_str("kestrel://webstore-bridge");
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 
+    let mut injected_any = false;
     if tab_id != "__ext_popup__"
         && tab_id != "__ext_bg__"
         && !crate::modules::webui_server::is_webui_http_url(&frame_url)
@@ -2735,22 +2783,35 @@ unsafe extern "system" fn lh_on_load_end(
         let matching: Vec<&LiveExtensionScript> = scripts
             .iter()
             .filter(|r| {
-                r.site_access != "On click"
-                    && r.run_at != "document_start"
-                    && rule_matches_url(r, &frame_url)
+                rule_allowed_for_context(
+                    r,
+                    &frame_url,
+                    is_incog,
+                    is_file_url,
+                    is_about_blank,
+                    is_main,
+                ) && r.run_at != "document_start"
             })
             .collect();
         for rule in matching {
-            let payload = build_extension_inject_js(rule, &frame_url, "");
+            injected_any = true;
+            let payload = build_extension_inject_js(rule, &frame_url, &active_title, is_incog);
             let code_s = OwnedCefString::from_str(&payload);
             let src_url = format!("kestrel://extension/{}", rule.ext_id);
             let src_s = OwnedCefString::from_str(&src_url);
             exec_js(frame, &code_s.raw, &src_s.raw, 0);
         }
     }
+    if is_main && is_file_url && !injected_any {
+        let shim = build_chrome_api_shim(&active_url, &active_title);
+        let code_s = OwnedCefString::from_str(&shim);
+        let src_s = OwnedCefString::from_str("kestrel://extension-shim");
+        exec_js(frame, &code_s.raw, &src_s.raw, 0);
+    }
 
     // Built-in Password Manager Autofill & Save-Login Capture (main frame only, never on WebUI/extension hosts)
-    if tab_id != "__ext_popup__"
+    if is_main
+        && tab_id != "__ext_popup__"
         && tab_id != "__ext_bg__"
         && !crate::modules::webui_server::is_extension_http_url(&frame_url)
         && !crate::modules::webui_server::is_webui_http_url(&frame_url)
@@ -2895,6 +2956,47 @@ fn rule_matches_url(rule: &LiveExtensionScript, url: &str) -> bool {
         .any(|ex| url_matches_pattern(url, ex))
 }
 
+fn rule_allowed_for_context(
+    rule: &LiveExtensionScript,
+    frame_url: &str,
+    is_incognito: bool,
+    is_file_url: bool,
+    is_about_blank: bool,
+    is_main: bool,
+) -> bool {
+    if !is_main && !rule.all_frames {
+        return false;
+    }
+    if is_incognito && !rule.allow_incognito {
+        return false;
+    }
+    if is_file_url && !rule.allow_file_urls {
+        return false;
+    }
+    if is_about_blank && !rule.match_about_blank {
+        return false;
+    }
+    match rule.site_access.as_str() {
+        "On click" => return false,
+        "On specific sites" => {
+            if !is_about_blank
+                && !rule
+                    .granted_origins
+                    .iter()
+                    .any(|pat| url_matches_pattern(frame_url, pat))
+            {
+                return false;
+            }
+        }
+        _ => {}
+    }
+    if is_about_blank {
+        true
+    } else {
+        rule_matches_url(rule, frame_url)
+    }
+}
+
 fn build_chrome_api_shim(active_url: &str, active_title: &str) -> String {
     let url_json = serde_json::to_string(active_url).unwrap_or_else(|_| "\"\"".to_string());
     let title_json = serde_json::to_string(active_title).unwrap_or_else(|_| "\"\"".to_string());
@@ -3005,6 +3107,7 @@ fn build_extension_inject_js(
     rule: &LiveExtensionScript,
     active_url: &str,
     active_title: &str,
+    is_incognito: bool,
 ) -> String {
     let mut out = String::new();
     let ext_id_json = serde_json::to_string(&rule.ext_id).unwrap_or_else(|_| "\"ext\"".to_string());
@@ -3025,8 +3128,26 @@ fn build_extension_inject_js(
         serde_json::to_string(&rule.manifest_name).unwrap_or_else(|_| "\"Extension\"".to_string());
     let ver_json =
         serde_json::to_string(&rule.manifest_version_str).unwrap_or_else(|_| "\"1.0\"".to_string());
+    let manifest_raw = if rule.manifest_raw_json.trim().is_empty() {
+        format!(
+            "{{ manifest_version: 3, name: {}, version: {} }}",
+            name_json, ver_json
+        )
+    } else {
+        rule.manifest_raw_json
+            .replace("</", "<\\/")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029")
+    };
+    let granted_perms_json =
+        serde_json::to_string(&rule.granted_permissions).unwrap_or_else(|_| "[]".to_string());
+    let granted_origins_json =
+        serde_json::to_string(&rule.granted_origins).unwrap_or_else(|_| "[]".to_string());
     let url_json = serde_json::to_string(active_url).unwrap_or_else(|_| "\"\"".to_string());
     let title_json = serde_json::to_string(active_title).unwrap_or_else(|_| "\"\"".to_string());
+    let incog_js = if is_incognito { "true" } else { "false" };
+    let allow_incog_js = if rule.allow_incognito { "true" } else { "false" };
+    let allow_file_js = if rule.allow_file_urls { "true" } else { "false" };
     let messages_raw = if rule.messages_raw_json.trim().is_empty() {
         "{}".to_string()
     } else {
@@ -3042,8 +3163,12 @@ fn build_extension_inject_js(
   var API_BASE = {api_base_json};
   var EXT_BASE = API_BASE ? (API_BASE + '/ext/' + encodeURIComponent(EXT_ID) + '/') : '';
   var I18N_MESSAGES = {messages_raw};
-  var MANIFEST_OBJ = {{ manifest_version: 3, name: {name_json}, version: {ver_json} }};
-  var TAB_OBJ = {{ id: 1, index: 0, windowId: 1, active: true, highlighted: true, selected: true, status: 'complete', url: {url_json}, title: {title_json} }};
+  var MANIFEST_OBJ = {manifest_raw};
+  var GRANTED_PERMS = Array.isArray({granted_perms_json}) ? {granted_perms_json} : [];
+  var GRANTED_ORIGINS = Array.isArray({granted_origins_json}) ? {granted_origins_json} : [];
+  var ALLOW_INCOGNITO = {allow_incog_js};
+  var ALLOW_FILE_URLS = {allow_file_js};
+  var TAB_OBJ = {{ id: 1, index: 0, windowId: 1, active: true, highlighted: true, selected: true, incognito: {incog_js}, status: 'complete', url: {url_json}, title: {title_json} }};
   var CLIENT_ID = 'cs_' + EXT_ID.slice(0, 8) + '_' + Math.random().toString(36).slice(2) + '_' + Date.now().toString(36);
   var pendingReplies = {{}};
   var openPorts = {{}};
@@ -3079,12 +3204,88 @@ fn build_extension_inject_js(
   }}
   function resolveExtUrl(p){{
     var s = String(p || '');
-    s = s.replace(/^chrome-extension:\/\/[^/]+\//i, '').replace(/^\/+/, '');
+    var cePrefix = 'chrome-extension://' + EXT_ID + '/';
+    if (s.toLowerCase().indexOf(cePrefix.toLowerCase()) === 0) {{
+      s = s.slice(cePrefix.length);
+    }} else if (/^chrome-extension:\/\/[^/]+\//i.test(s)) {{
+      s = s.replace(/^chrome-extension:\/\/[^/]+\//i, '');
+    }}
+    s = s.replace(/^\/+/, '');
     if (EXT_BASE) {{
       try {{ return new URL(s, EXT_BASE).href; }} catch(_e) {{ return EXT_BASE + s; }}
     }}
     return s;
   }}
+
+  // Rewrite chrome-extension:// fetches & XHRs transparently to local HTTP extension host
+  try {{
+    var origFetch = window.fetch;
+    if (typeof origFetch === 'function' && !window.__kestrelExtFetchPatched) {{
+      window.__kestrelExtFetchPatched = true;
+      window.fetch = function(input, init){{
+        try {{
+          if (typeof input === 'string' && /^chrome-extension:\/\//i.test(input)) {{
+            input = resolveExtUrl(input);
+          }} else if (input && typeof input.url === 'string' && /^chrome-extension:\/\//i.test(input.url)) {{
+            input = new Request(resolveExtUrl(input.url), input);
+          }}
+        }} catch(_e) {{}}
+        return origFetch.call(this, input, init);
+      }};
+    }}
+    var origXhrOpen = window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open;
+    if (typeof origXhrOpen === 'function' && !XMLHttpRequest.prototype.__kestrelExtXhrPatched) {{
+      XMLHttpRequest.prototype.__kestrelExtXhrPatched = true;
+      XMLHttpRequest.prototype.open = function(_method, url){{
+        try {{
+          if (typeof url === 'string' && /^chrome-extension:\/\//i.test(url)) {{
+            arguments[1] = resolveExtUrl(url);
+          }}
+        }} catch(_e) {{}}
+        return origXhrOpen.apply(this, arguments);
+      }};
+    }}
+  }} catch(_e) {{}}
+
+  function isUrlPattern(p){{
+    if (typeof p !== 'string') return false;
+    return p === '<all_urls>' || /^(https?|ftp|file|\*):\/\//i.test(p);
+  }}
+  var manifestRawPerms = (MANIFEST_OBJ && Array.isArray(MANIFEST_OBJ.permissions)) ? MANIFEST_OBJ.permissions.filter(function(p){{ return typeof p === 'string'; }}) : [];
+  var manifestPerms = manifestRawPerms.filter(function(p){{ return !isUrlPattern(p); }});
+  var manifestOrigins = manifestRawPerms.filter(isUrlPattern);
+  if (MANIFEST_OBJ && Array.isArray(MANIFEST_OBJ.host_permissions)) {{
+    MANIFEST_OBJ.host_permissions.forEach(function(o){{ if (typeof o === 'string' && manifestOrigins.indexOf(o) === -1) manifestOrigins.push(o); }});
+  }}
+  function uniqueMerge(a, b){{
+    var out = [];
+    (a || []).concat(b || []).forEach(function(x){{ if (typeof x === 'string' && x && out.indexOf(x) === -1) out.push(x); }});
+    return out;
+  }}
+  function globPatternMatch(pat, url){{
+    if (!pat || !url) return false;
+    var p = String(pat).trim();
+    var u = String(url).trim();
+    if (p === '<all_urls>' || p === '*://*/*' || p === '*') return /^(https?|ftp|file):/i.test(u);
+    if (p === u) return true;
+    var esc = p.replace(/[.+?^${{}}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+    if (p.indexOf('*://') === 0) esc = 'https?://' + esc.slice(4);
+    try {{ return new RegExp('^' + esc + '$', 'i').test(u); }} catch(_e) {{ return false; }}
+  }}
+  function hasOriginGrant(targetOrigin, originsList){{
+    var t = String(targetOrigin || '').trim();
+    if (!t) return true;
+    for (var i = 0; i < originsList.length; i++) {{
+      var g = String(originsList[i] || '').trim();
+      if (!g) continue;
+      if (g === t || g === '<all_urls>' || g === '*://*/*') return true;
+      if (t !== '<all_urls>' && t !== '*://*/*' && globPatternMatch(g, t)) return true;
+    }}
+    return false;
+  }}
+  function currentPermissions(){{ return uniqueMerge(manifestPerms, GRANTED_PERMS); }}
+  function currentOrigins(){{ return uniqueMerge(manifestOrigins, GRANTED_ORIGINS); }}
+
   function markSeen(id){{
     if (!id) return false;
     if (seenBusIds[id]) return true;
@@ -3145,6 +3346,10 @@ fn build_extension_inject_js(
 
   var rtOnMessage = makeEvent();
   var rtOnConnect = makeEvent();
+  var tabsOnUpdated = makeEvent();
+  var tabsOnActivated = makeEvent();
+  var permOnAdded = makeEvent();
+  var permOnRemoved = makeEvent();
   var storageOnChanged = makeEvent();
   var storageAreas = {{}};
   var memByArea = {{ local: {{}}, sync: {{}}, session: {{}}, managed: {{}} }};
@@ -3164,6 +3369,11 @@ fn build_extension_inject_js(
         if (data && data.sync && typeof data.sync === 'object') {{
           Object.keys(data.sync).forEach(function(k){{
             if (!Object.prototype.hasOwnProperty.call(memByArea.sync, k)) memByArea.sync[k] = data.sync[k];
+          }});
+        }}
+        if (data && data.session && typeof data.session === 'object') {{
+          Object.keys(data.session).forEach(function(k){{
+            if (!Object.prototype.hasOwnProperty.call(memByArea.session, k)) memByArea.session[k] = data.session[k];
           }});
         }}
       }})
@@ -3226,7 +3436,7 @@ fn build_extension_inject_js(
             changes[k] = ch;
           }});
           if (persist && API_BASE && Object.keys(toPersist).length > 0) {{
-            postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, set: toPersist }});
+            postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, set: toPersist, broadcast: true, fromClient: CLIENT_ID }});
           }}
         }}
         if (Object.keys(changes).length > 0) {{
@@ -3247,7 +3457,7 @@ fn build_extension_inject_js(
           }}
         }});
         if (persist && API_BASE && arr.length > 0) {{
-          postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, remove: arr }});
+          postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, remove: arr, broadcast: true, fromClient: CLIENT_ID }});
         }}
         if (Object.keys(changes).length > 0) {{
           areaOnChanged.dispatch(changes, areaName);
@@ -3262,7 +3472,7 @@ fn build_extension_inject_js(
         Object.keys(mem).forEach(function(k){{ changes[k] = {{ oldValue: cloneVal(mem[k]) }}; }});
         memByArea[areaName] = {{}};
         if (persist && API_BASE) {{
-          postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, clear: true }});
+          postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/storage', {{ area: areaName, clear: true, broadcast: true, fromClient: CLIENT_ID }});
         }}
         if (Object.keys(changes).length > 0) {{
           areaOnChanged.dispatch(changes, areaName);
@@ -3270,6 +3480,12 @@ fn build_extension_inject_js(
           busEmit({{ kind: 'storage_change', area: areaName, changes: changes }});
         }}
         return makePromiseOrCb(undefined, cb);
+      }},
+      getBytesInUse: function(_keys, cb){{
+        if (typeof _keys === 'function') cb = _keys;
+        var bytes = 0;
+        try {{ bytes = JSON.stringify(memByArea[areaName] || {{}}).length; }} catch(_e) {{}}
+        return makePromiseOrCb(bytes, cb);
       }},
       onChanged: areaOnChanged
     }};
@@ -3348,6 +3564,25 @@ fn build_extension_inject_js(
     }} else if (ev.kind === 'storage_change') {{
       var a = storageAreas[ev.area];
       if (a && a._applyRemote) a._applyRemote(ev.changes || {{}});
+    }} else if (ev.kind === 'permissions_change') {{
+      var addP = Array.isArray(ev.permissions) ? ev.permissions : [];
+      var addO = Array.isArray(ev.origins) ? ev.origins : [];
+      if (ev.action === 'add' || ev.added === true) {{
+        GRANTED_PERMS = uniqueMerge(GRANTED_PERMS, addP);
+        GRANTED_ORIGINS = uniqueMerge(GRANTED_ORIGINS, addO);
+        permOnAdded.dispatch({{ permissions: addP.slice(), origins: addO.slice() }});
+      }} else if (ev.action === 'remove' || ev.added === false) {{
+        GRANTED_PERMS = GRANTED_PERMS.filter(function(x){{ return addP.indexOf(x) === -1; }});
+        GRANTED_ORIGINS = GRANTED_ORIGINS.filter(function(x){{ return addO.indexOf(x) === -1; }});
+        permOnRemoved.dispatch({{ permissions: addP.slice(), origins: addO.slice() }});
+      }}
+    }} else if (ev.kind === 'tab_event') {{
+      if (ev.tab && typeof ev.tab === 'object') {{
+        if (typeof ev.tab.url === 'string') TAB_OBJ.url = ev.tab.url;
+        if (typeof ev.tab.title === 'string') TAB_OBJ.title = ev.tab.title;
+      }}
+      if (ev.event === 'updated') tabsOnUpdated.dispatch(1, ev.changeInfo || {{}}, cloneVal(ev.tab || TAB_OBJ));
+      else if (ev.event === 'activated') tabsOnActivated.dispatch({{ tabId: 1, windowId: 1 }});
     }}
   }}
 
@@ -3365,8 +3600,8 @@ fn build_extension_inject_js(
         .catch(function(){{}})
         .then(function(){{ pollActive = false; }});
     }};
-    setTimeout(poll, 120);
-    setInterval(poll, 550);
+    setTimeout(poll, 100);
+    setInterval(poll, 350);
   }}
 
   function sendMsg(msg, cb){{
@@ -3380,7 +3615,7 @@ fn build_extension_inject_js(
         kChrome.runtime.lastError = null;
         if (typeof cb === 'function') {{ try {{ cb(undefined); }} catch(_e) {{}} }}
         resolve(undefined);
-      }}, 900);
+      }}, 4500);
       pendingReplies[reqId] = {{
         resolve: function(resp){{
           if (resolved) return;
@@ -3402,12 +3637,30 @@ fn build_extension_inject_js(
     return p;
   }}
 
+  var noopAction = {{
+    setBadgeText: function(o, cb){{ if (o && typeof o.text === 'string' && API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/action', {{ badgeText: o.text }}); return makePromiseOrCb(undefined, cb); }},
+    getBadgeText: function(_o, cb){{ return makePromiseOrCb('', cb); }},
+    setBadgeBackgroundColor: function(o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    setTitle: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    onClicked: makeEvent()
+  }};
+  var winObj = {{ id: 1, focused: true, top: 0, left: 0, width: window.screen.availWidth || 1280, height: window.screen.availHeight || 800, incognito: {incog_js}, type: 'normal', state: 'normal', tabs: [TAB_OBJ] }};
+
   var kChrome = {{
     runtime: {{
       id: EXT_ID,
       lastError: null,
       getManifest: function(){{ return cloneVal(MANIFEST_OBJ); }},
       getURL: resolveExtUrl,
+      getPlatformInfo: function(cb){{ return makePromiseOrCb({{ os: 'win', arch: 'x86-64', nacl_arch: 'x86-64' }}, cb); }},
+      getBrowserInfo: function(cb){{ return makePromiseOrCb({{ name: 'Kestrel', vendor: 'Kestrel', version: '131.0', buildID: '' }}, cb); }},
+      openOptionsPage: function(cb){{
+        if (API_BASE && MANIFEST_OBJ && (MANIFEST_OBJ.options_page || (MANIFEST_OBJ.options_ui && MANIFEST_OBJ.options_ui.page))) {{
+          var optPage = MANIFEST_OBJ.options_page || MANIFEST_OBJ.options_ui.page;
+          window.open(resolveExtUrl(optPage), '_blank');
+        }}
+        return makePromiseOrCb(undefined, cb);
+      }},
       sendMessage: function(){{
         var args = Array.prototype.slice.call(arguments);
         var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args.pop() : null;
@@ -3427,7 +3680,10 @@ fn build_extension_inject_js(
     }},
     extension: {{
       getURL: resolveExtUrl,
-      inIncognitoContext: false,
+      inIncognitoContext: {incog_js},
+      getBackgroundPage: function(){{ return null; }},
+      isAllowedIncognitoAccess: function(cb){{ return makePromiseOrCb(ALLOW_INCOGNITO, cb); }},
+      isAllowedFileSchemeAccess: function(cb){{ return makePromiseOrCb(ALLOW_FILE_URLS, cb); }},
       sendMessage: function(){{ return kChrome.runtime.sendMessage.apply(null, arguments); }},
       sendRequest: function(){{ return kChrome.runtime.sendMessage.apply(null, arguments); }},
       onMessage: rtOnMessage,
@@ -3436,12 +3692,14 @@ fn build_extension_inject_js(
     storage: {{
       local: makeArea('local', true),
       sync: makeArea('sync', true),
-      session: makeArea('session', false),
+      session: makeArea('session', true),
       managed: makeArea('managed', false),
       onChanged: storageOnChanged
     }},
     i18n: {{
       getUILanguage: function(){{ return navigator.language || 'en-US'; }},
+      getAcceptLanguages: function(cb){{ return makePromiseOrCb([navigator.language || 'en-US', 'en'], cb); }},
+      detectLanguage: function(_text, cb){{ return makePromiseOrCb({{ isReliable: true, languages: [{{ language: 'en', percentage: 100 }}] }}, cb); }},
       getMessage: function(name, subs){{
         if (!name) return '';
         var key = String(name);
@@ -3457,12 +3715,104 @@ fn build_extension_inject_js(
     }},
     tabs: {{
       query: function(_q, cb){{ return makePromiseOrCb([cloneVal(TAB_OBJ)], cb); }},
+      get: function(_id, cb){{ return makePromiseOrCb(cloneVal(TAB_OBJ), cb); }},
+      getCurrent: function(cb){{ return makePromiseOrCb(cloneVal(TAB_OBJ), cb); }},
+      create: function(opts, cb){{
+        if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/tabs-action', {{ op: 'create', active: !(opts && opts.active === false) }});
+        if (opts && opts.url) try {{ window.open(String(opts.url), '_blank'); }} catch(_e) {{}}
+        return makePromiseOrCb(cloneVal(TAB_OBJ), cb);
+      }},
+      update: function(_id, opts, cb){{
+        if (typeof _id === 'object' && _id !== null) {{ cb = opts; opts = _id; }}
+        if (opts && opts.url) try {{ window.location.href = String(opts.url); }} catch(_e) {{}}
+        return makePromiseOrCb(cloneVal(TAB_OBJ), cb);
+      }},
+      reload: function(_id, _o, cb){{
+        if (typeof _id === 'function') cb = _id;
+        if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/tabs-action', {{ op: 'reload' }});
+        return makePromiseOrCb(undefined, cb);
+      }},
+      remove: function(_ids, cb){{
+        if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/tabs-action', {{ op: 'remove' }});
+        return makePromiseOrCb(undefined, cb);
+      }},
       sendMessage: function(){{
         var args = Array.prototype.slice.call(arguments);
         var cb = (args.length > 0 && typeof args[args.length - 1] === 'function') ? args.pop() : null;
         var msg = args.length >= 2 ? args[1] : args[0];
         return sendMsg(msg, cb);
+      }},
+      onUpdated: tabsOnUpdated,
+      onActivated: tabsOnActivated
+    }},
+    windows: {{
+      getCurrent: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(cloneVal(winObj), cb); }},
+      getLastFocused: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(cloneVal(winObj), cb); }},
+      getAll: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb([cloneVal(winObj)], cb); }}
+    }},
+    action: noopAction,
+    browserAction: noopAction,
+    pageAction: noopAction,
+    scripting: {{
+      executeScript: function(o, cb){{
+        if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/scripting', {{ op: 'executeScript', code: o && typeof o.code === 'string' ? o.code : null, files: (o && Array.isArray(o.files)) ? o.files : [] }});
+        return makePromiseOrCb([], cb);
+      }},
+      insertCSS: function(o, cb){{
+        if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/scripting', {{ op: 'insertCSS', css: o && typeof o.css === 'string' ? o.css : null, files: (o && Array.isArray(o.files)) ? o.files : [] }});
+        return makePromiseOrCb(undefined, cb);
+      }},
+      removeCSS: function(o, cb){{
+        if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/scripting', {{ op: 'removeCSS', css: o && typeof o.css === 'string' ? o.css : null, files: (o && Array.isArray(o.files)) ? o.files : [] }});
+        return makePromiseOrCb(undefined, cb);
       }}
+    }},
+    permissions: {{
+      getAll: function(cb){{
+        return makePromiseOrCb({{ permissions: currentPermissions(), origins: currentOrigins() }}, cb);
+      }},
+      contains: function(q, cb){{
+        var allP = currentPermissions();
+        var allO = currentOrigins();
+        var ok = true;
+        if (q && Array.isArray(q.permissions)) {{
+          ok = ok && q.permissions.every(function(p){{ return allP.indexOf(p) !== -1; }});
+        }}
+        if (q && Array.isArray(q.origins)) {{
+          ok = ok && q.origins.every(function(o){{ return hasOriginGrant(o, allO); }});
+        }}
+        return makePromiseOrCb(ok, cb);
+      }},
+      request: function(q, cb){{
+        var reqP = (q && Array.isArray(q.permissions)) ? q.permissions.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+        var reqO = (q && Array.isArray(q.origins)) ? q.origins.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+        GRANTED_PERMS = uniqueMerge(GRANTED_PERMS, reqP);
+        GRANTED_ORIGINS = uniqueMerge(GRANTED_ORIGINS, reqO);
+        var emit = function(){{
+          permOnAdded.dispatch({{ permissions: reqP.slice(), origins: reqO.slice() }});
+          busEmit({{ kind: 'permissions_change', action: 'add', permissions: reqP, origins: reqO }});
+          if (typeof cb === 'function') {{ kChrome.runtime.lastError = null; try {{ cb(true); }} catch(_e) {{}} }}
+          return true;
+        }};
+        if (API_BASE) return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/permissions/request', {{ permissions: reqP, origins: reqO }}).then(emit, emit);
+        return Promise.resolve(emit());
+      }},
+      remove: function(q, cb){{
+        var remP = (q && Array.isArray(q.permissions)) ? q.permissions.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+        var remO = (q && Array.isArray(q.origins)) ? q.origins.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+        GRANTED_PERMS = GRANTED_PERMS.filter(function(p){{ return remP.indexOf(p) === -1; }});
+        GRANTED_ORIGINS = GRANTED_ORIGINS.filter(function(o){{ return remO.indexOf(o) === -1; }});
+        var emit = function(){{
+          permOnRemoved.dispatch({{ permissions: remP.slice(), origins: remO.slice() }});
+          busEmit({{ kind: 'permissions_change', action: 'remove', permissions: remP, origins: remO }});
+          if (typeof cb === 'function') {{ kChrome.runtime.lastError = null; try {{ cb(true); }} catch(_e) {{}} }}
+          return true;
+        }};
+        if (API_BASE) return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/permissions/remove', {{ permissions: remP, origins: remO }}).then(emit, emit);
+        return Promise.resolve(emit());
+      }},
+      onAdded: permOnAdded,
+      onRemoved: permOnRemoved
     }}
   }};
 
@@ -3478,8 +3828,12 @@ fn build_extension_inject_js(
         ext_id_json = ext_id_json,
         api_base_json = api_base_json,
         messages_raw = messages_raw,
-        name_json = name_json,
-        ver_json = ver_json,
+        manifest_raw = manifest_raw,
+        granted_perms_json = granted_perms_json,
+        granted_origins_json = granted_origins_json,
+        incog_js = incog_js,
+        allow_incog_js = allow_incog_js,
+        allow_file_js = allow_file_js,
         url_json = url_json,
         title_json = title_json,
         joined_js = joined_js
@@ -8137,7 +8491,7 @@ fn apply_hwnd_cutouts(
 ) {
     use windows_sys::Win32::Graphics::Gdi::{
         CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RedrawWindow, SetWindowRgn,
-        HGDIOBJ, RDW_FRAME, RDW_INVALIDATE, RGN_DIFF,
+        HGDIOBJ, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RGN_DIFF,
     };
     let _ = force_repaint;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
@@ -8211,8 +8565,8 @@ fn apply_hwnd_cutouts(
             }
         }
         if any_cutout {
-            // Pass bRedraw=1 so Win32 updates the clip mask, without forcing synchronous
-            // RDW_ERASE/RDW_UPDATENOW across Chromium's GPU child surfaces.
+            // Update the clip mask and asynchronously invalidate child surfaces (without
+            // RDW_ERASE / RDW_UPDATENOW) so moved context menus never leave ghost copies behind.
             if SetWindowRgn(h, cur_rgn, 1) == 0 {
                 DeleteObject(cur_rgn as HGDIOBJ);
                 trace_log("apply_hwnd_cutouts SetWindowRgn failed");
@@ -8221,14 +8575,20 @@ fn apply_hwnd_cutouts(
                     h,
                     std::ptr::null(),
                     std::ptr::null_mut(),
-                    RDW_INVALIDATE | RDW_FRAME,
+                    RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME,
                 );
             }
         } else {
             DeleteObject(cur_rgn as HGDIOBJ);
-            // Clear region silently (bRedraw=0) and avoid RDW_ERASE over GPU/DirectComposition
-            // surfaces so CEF never flashes raw white rectangles or drops frames.
-            SetWindowRgn(h, std::ptr::null_mut(), 0);
+            // Clear region with bRedraw=1 and invalidate descendants asynchronously so dismissed
+            // context menus always repaint cleanly back to live webpage pixels.
+            SetWindowRgn(h, std::ptr::null_mut(), 1);
+            RedrawWindow(
+                h,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME,
+            );
         }
     }
 }
@@ -8261,6 +8621,7 @@ fn post_hwnd_cutouts_async(
     visibility_action: i8,
     notify_moved: bool,
     force_surface_reset: bool,
+    resized: bool,
 ) {
     let mut fixed = [None; 3];
     for (idx, item) in cutouts.iter().take(3).enumerate() {
@@ -8283,6 +8644,7 @@ fn post_hwnd_cutouts_async(
             visibility_action,
             notify_moved,
             force_surface_reset,
+            resized,
         );
         let raw_task = &mut (*task).raw as *mut CefTask;
         // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
@@ -8335,11 +8697,12 @@ fn position_child_hwnd(
     visibility_action: i8,
     notify_moved: bool,
     force_surface_reset: bool,
+    resized: bool,
 ) {
     if !is_valid_win32_window(child_hwnd) {
         return;
     }
-    let w = width.max(200);
+    let w = width.max(180);
     let h_px = height.max(160);
     // Marshal ALL child HWND operations (SetWindowRgn, SetWindowPos, ShowWindow, RedrawWindow,
     // and CEF visibility/repaint calls) sequentially onto TID_UI so the Slint main thread never
@@ -8358,6 +8721,7 @@ fn position_child_hwnd(
         visibility_action,
         notify_moved,
         force_surface_reset,
+        resized,
     );
 }
 
@@ -8377,6 +8741,7 @@ fn position_child_hwnd(
     _visibility_action: i8,
     _notify_moved: bool,
     _force_surface_reset: bool,
+    _resized: bool,
 ) {
 }
 
@@ -8719,8 +9084,13 @@ impl BrowserEngineModule {
                 let frame = get_frame(browser);
                 if !frame.is_null() {
                     if let Some(exec_js) = (*frame).execute_java_script {
+                        let is_incog = shared_state()
+                            .lock()
+                            .map(|s| s.incognito_tab_ids.contains(tab_id))
+                            .unwrap_or(false);
                         for rule in &rules {
-                            let code = build_extension_inject_js(rule, current_url, "");
+                            let code =
+                                build_extension_inject_js(rule, current_url, "", is_incog);
                             let code_s = OwnedCefString::from_str(&code);
                             let src = OwnedCefString::from_str(&format!("kestrel://extension/{}", ext_id));
                             exec_js(frame, &code_s.raw, &src.raw, 0);
@@ -8732,6 +9102,74 @@ impl BrowserEngineModule {
                 }
             }
         }
+    }
+
+    pub fn execute_extension_js_on_tab(&self, tab_id: &str, ext_id: &str, code: &str) {
+        if code.trim().is_empty() {
+            return;
+        }
+        let retained_opt = shared_state().lock().ok().and_then(|s| {
+            s.tabs.get(tab_id).and_then(|e| {
+                let b = e.browser_ptr as *mut CefBrowser;
+                if b.is_null() {
+                    None
+                } else {
+                    unsafe {
+                        if let Some(add_ref) = (*b).base.add_ref {
+                            add_ref(&mut (*b).base);
+                        }
+                    }
+                    Some(RetainedCefBrowser(b))
+                }
+            })
+        });
+        let Some(retained) = retained_opt else {
+            return;
+        };
+        let browser = retained.as_ptr();
+        unsafe {
+            let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+            if !valid {
+                return;
+            }
+            if let Some(get_frame) = (*browser).get_main_frame {
+                let frame = get_frame(browser);
+                if !frame.is_null() {
+                    if let Some(exec_js) = (*frame).execute_java_script {
+                        let code_s = OwnedCefString::from_str(code);
+                        let src =
+                            OwnedCefString::from_str(&format!("kestrel://scripting/{}", ext_id));
+                        exec_js(frame, &code_s.raw, &src.raw, 0);
+                    }
+                    if let Some(rel) = (*frame).base.release {
+                        rel(&mut (*frame).base);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn insert_extension_css_on_tab(&self, tab_id: &str, ext_id: &str, css: &str) {
+        if css.trim().is_empty() {
+            return;
+        }
+        let ext_json = serde_json::to_string(ext_id).unwrap_or_else(|_| "\"ext\"".to_string());
+        let css_json = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".to_string());
+        let code = format!(
+            "(function(){{try{{var s=document.createElement('style');s.setAttribute('data-kestrel-ext-css',{});s.textContent={};(document.head||document.documentElement).appendChild(s);}}catch(_e){{}}}})();",
+            ext_json, css_json
+        );
+        self.execute_extension_js_on_tab(tab_id, ext_id, &code);
+    }
+
+    pub fn remove_extension_css_on_tab(&self, tab_id: &str, ext_id: &str, css: &str) {
+        let ext_json = serde_json::to_string(ext_id).unwrap_or_else(|_| "\"ext\"".to_string());
+        let css_json = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".to_string());
+        let code = format!(
+            "(function(){{try{{var id={};var target={};document.querySelectorAll('style[data-kestrel-ext-css=\"'+id+'\"]').forEach(function(n){{if(!target||n.textContent===target)n.remove();}});}}catch(_e){{}}}})();",
+            ext_json, css_json
+        );
+        self.execute_extension_js_on_tab(tab_id, ext_id, &code);
     }
 
     pub fn remove_extension_effects_from_all_tabs(&self, ext_id: &str) {
@@ -11051,10 +11489,12 @@ impl BrowserEngineModule {
 
         // Prune any destroyed HWNDs directly via Win32 IsWindow without allocations.
         let parent_iconic = is_win32_window_iconic(layout.hwnd);
-        let mut updates: Vec<(String, isize, HwndLayoutState, bool, bool, i8, bool)> = Vec::new();
+        let mut updates: Vec<(String, isize, HwndLayoutState, bool, bool, i8, bool, bool)> =
+            Vec::new();
         let mut ext_popup_hwnd: Option<(isize, HwndLayoutState)> = None;
         let mut any_visibility_change = false;
         let mut any_cutout_change = false;
+        let mut any_resize_change = false;
         let combined_cutouts = [
             layout.popup_cutout,
             layout.status_cutout,
@@ -11085,7 +11525,7 @@ impl BrowserEngineModule {
                         visible: layout.ext_popup_visible,
                         x: epx,
                         y: epy,
-                        w: epw.max(200),
+                        w: epw.max(180),
                         h: eph.max(160),
                         cutouts: [None, None, None],
                     }
@@ -11095,7 +11535,7 @@ impl BrowserEngineModule {
                             visible: true,
                             x: sx,
                             y: sy,
-                            w: sw.max(200),
+                            w: sw.max(180),
                             h: sh.max(160),
                             cutouts: combined_cutouts,
                         }
@@ -11104,7 +11544,7 @@ impl BrowserEngineModule {
                             visible: false,
                             x: prev.map(|p| p.x).unwrap_or(sx),
                             y: prev.map(|p| p.y).unwrap_or(sy),
-                            w: prev.map(|p| p.w).unwrap_or(sw.max(200)),
+                            w: prev.map(|p| p.w).unwrap_or(sw.max(180)),
                             h: prev.map(|p| p.h).unwrap_or(sh.max(160)),
                             cutouts: [None, None, None],
                         }
@@ -11114,7 +11554,7 @@ impl BrowserEngineModule {
                         visible: true,
                         x: mx,
                         y: my,
-                        w: mw.max(200),
+                        w: mw.max(180),
                         h: mh.max(160),
                         cutouts: combined_cutouts,
                     }
@@ -11125,7 +11565,7 @@ impl BrowserEngineModule {
                         visible: false,
                         x: prev.map(|p| p.x).unwrap_or(mx),
                         y: prev.map(|p| p.y).unwrap_or(my),
-                        w: prev.map(|p| p.w).unwrap_or(mw.max(200)),
+                        w: prev.map(|p| p.w).unwrap_or(mw.max(180)),
                         h: prev.map(|p| p.h).unwrap_or(mh.max(160)),
                         cutouts: [None, None, None],
                     }
@@ -11147,6 +11587,13 @@ impl BrowserEngineModule {
                     && (prev.map(|p| !p.visible).unwrap_or(true) || !actual_visible);
                 let became_hidden = !desired.visible
                     && (prev.map(|p| p.visible).unwrap_or(false) || actual_visible);
+                let resized = desired.visible
+                    && prev
+                        .map(|p| p.w != desired.w || p.h != desired.h)
+                        .unwrap_or(true);
+                if resized {
+                    any_resize_change = true;
+                }
                 if became_visible || became_hidden {
                     any_visibility_change = true;
                 }
@@ -11203,12 +11650,13 @@ impl BrowserEngineModule {
                     bring_to_top,
                     visibility_action,
                     force_reset,
+                    resized,
                 ));
             }
         }
         // Strict z-order & transition sequencing:
         // 0 = HIDE inactive tabs first, 1 = SHOW/update main & split, 2 = raise __ext_popup__ last.
-        updates.sort_by_key(|(tid, _, desired, _, _, _, _)| {
+        updates.sort_by_key(|(tid, _, desired, _, _, _, _, _)| {
             if !desired.visible {
                 0u8
             } else if tid == "__ext_popup__" {
@@ -11227,6 +11675,7 @@ impl BrowserEngineModule {
             bring_to_top,
             visibility_action,
             force_reset,
+            resized,
         ) in updates
         {
             if tid == "__ext_popup__" && desired.visible {
@@ -11246,6 +11695,7 @@ impl BrowserEngineModule {
                 visibility_action,
                 false,
                 force_reset,
+                resized,
             );
         }
         if had_updates && !ext_popup_updated {
@@ -11264,10 +11714,11 @@ impl BrowserEngineModule {
                     0,
                     false,
                     false,
+                    false,
                 );
             }
         }
-        if any_visibility_change || any_cutout_change {
+        if any_visibility_change || any_cutout_change || any_resize_change {
             invalidate_parent_hwnd(layout.hwnd);
             true
         } else {
@@ -11326,7 +11777,9 @@ impl BrowserEngineModule {
         }
         let any_changed = !hide_targets.is_empty() || !targets.is_empty();
         for (tid, ch) in hide_targets {
-            position_child_hwnd(&tid, ch, false, 0, 0, 200, 160, &[], true, false, -1, false, false);
+            position_child_hwnd(
+                &tid, ch, false, 0, 0, 180, 160, &[], true, false, -1, false, false, false,
+            );
         }
         let force_surface_reset = !notify_moved;
         for (tid, ch, st) in targets {
@@ -11344,6 +11797,7 @@ impl BrowserEngineModule {
                 1,
                 notify_moved,
                 force_surface_reset,
+                true,
             );
         }
         if let Some((ep_ch, ep_st)) = ext_popup_target {
@@ -11359,6 +11813,7 @@ impl BrowserEngineModule {
                 false,
                 true,
                 0,
+                false,
                 false,
                 false,
             );

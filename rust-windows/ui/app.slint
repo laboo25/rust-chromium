@@ -17,6 +17,7 @@ import {
     SpeedDialItemData,
     PasswordSiteItemData,
     SiteDataItemData,
+    ExtContextMenuItemData,
     SvgIconButton,
     VectorIcon,
     ToggleSwitch,
@@ -63,7 +64,8 @@ export {
     DownloadItemData,
     UserProfileData,
     SpeedDialItemData,
-    PasswordSiteItemData
+    PasswordSiteItemData,
+    ExtContextMenuItemData
 }
 
 export component AppWindow inherits Window {
@@ -78,7 +80,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.1.0-alpha.111";
+    in-out property <string> app-version: "v0.2.1";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -339,6 +341,7 @@ export component AppWindow inherits Window {
     in-out property <bool> save-login-is-update: false;
     in-out property <bool> ctx-can-select-all: true;
     in-out property <bool> page-menu-more-open: false;
+    in-out property <[ExtContextMenuItemData]> ctx-ext-menu-items: [];
     private property <bool> ctx-has-link: root.ctx-link-url != "";
     private property <bool> ctx-has-image: root.ctx-page-is-image && root.ctx-src-url != "";
     private property <bool> ctx-has-selection: root.ctx-selection-text != "";
@@ -450,6 +453,7 @@ export component AppWindow inherits Window {
     callback url-menu-paste-and-go-requested();
     callback page-menu-edit-cmd-requested(string);
     callback page-menu-action-requested(string);
+    callback ext-context-menu-clicked(string, string);
     callback inspect-element-requested();
 
     callback toggle-bookmark-requested();
@@ -1929,6 +1933,8 @@ export component AppWindow inherits Window {
 
                 Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 180px;
+                    clip: true;
                     background: Theme.bg-canvas;
 
                     if root.active-page-url == Theme.url-start && !root.cef-runtime-ready : StartPage {
@@ -2153,6 +2159,8 @@ export component AppWindow inherits Window {
 
                 if root.split-tabs-enabled : Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 180px;
+                    clip: true;
                     background: Theme.bg-canvas;
 
                     VerticalLayout {
@@ -4456,6 +4464,91 @@ export component AppWindow inherits Window {
                                         root.navigate-requested(Theme.url-extensions);
                                         root.toggle-panel("");
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // 5b. EXTENSION CONTEXT MENU ITEMS (chrome.contextMenus)
+                    if root.ctx-ext-menu-items.length > 0 : MenuDivider {}
+                    for ext_item in root.ctx-ext-menu-items : VerticalLayout {
+                        spacing: 0px;
+
+                        if ext_item.item-type == "separator" : MenuDivider {}
+
+                        if ext_item.item-type != "separator" : Rectangle {
+                            height: Theme.menu-item-height-compact;
+                            border-radius: Theme.radius-menu-item;
+                            background: ext_item.checked
+                                ? Theme.accent-subtle
+                                : (ext-row-touch.has-hover && ext_item.enabled ? Theme.bg-hover-subtle : transparent);
+                            opacity: ext_item.enabled ? 1.0 : 0.42;
+                            animate background { duration: Theme.anim-fast; }
+
+                            ext-row-touch := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                enabled: ext_item.enabled;
+                                mouse-cursor: ext_item.enabled ? pointer : default;
+                                clicked => {
+                                    root.ext-context-menu-clicked(ext_item.ext-id, ext_item.item-id);
+                                    root.toggle-panel("");
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: Theme.menu-item-padding-x;
+                                padding-right: Theme.menu-item-padding-x;
+                                spacing: Theme.menu-item-gap;
+
+                                Rectangle {
+                                    width: Theme.menu-icon-size + 2px;
+                                    background: transparent;
+
+                                    if ext_item.has-icon : Image {
+                                        width: Theme.menu-icon-size;
+                                        height: Theme.menu-icon-size;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        source: ext_item.icon;
+                                        image-fit: contain;
+                                    }
+
+                                    if !ext_item.has-icon : Rectangle {
+                                        width: 15px;
+                                        height: 15px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 4px;
+                                        background: Theme.accent-subtle;
+
+                                        Text {
+                                            text: ext_item.monogram;
+                                            color: Theme.accent-primary;
+                                            font-size: 9px;
+                                            font-weight: Theme.weight-semibold;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: ext_item.title;
+                                    color: ext_item.checked ? Theme.accent-primary : Theme.text-primary;
+                                    font-size: Theme.font-ui-sm;
+                                    font-weight: ext_item.checked ? Theme.weight-semibold : Theme.weight-medium;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if ext_item.item-type == "checkbox" || ext_item.item-type == "radio" : Text {
+                                    text: ext_item.checked ? "✓" : "";
+                                    color: Theme.accent-primary;
+                                    font-size: Theme.font-xs;
+                                    font-weight: Theme.weight-semibold;
+                                    vertical-alignment: center;
                                 }
                             }
                         }
