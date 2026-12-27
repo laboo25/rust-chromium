@@ -2040,6 +2040,11 @@ pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String 
     let encoded = encode_query_component(trimmed);
     match engine {
         "google" => format!("https://www.google.com/search?q={}", encoded),
+        "bing" => format!("https://www.bing.com/search?q={}", encoded),
+        "brave" => format!("https://search.brave.com/search?q={}", encoded),
+        "ecosia" => format!("https://www.ecosia.org/search?q={}", encoded),
+        "startpage" => format!("https://www.startpage.com/do/search?query={}", encoded),
+        "kagi" => format!("https://kagi.com/search?q={}", encoded),
         "github" => format!("https://github.com/search?q={}", encoded),
         _ => format!("https://duckduckgo.com/?q={}", encoded),
     }

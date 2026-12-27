@@ -16,6 +16,7 @@ use crate::modules::extension_host::{
     build_extension_polyfill_js, replace_msg_tokens, BackgroundSpec, ExtensionHostModule,
     ExtensionPolyfillContext,
 };
+use crate::modules::favicon_cache::{percent_encode_component, resolve_site_icon_for_shortcut};
 use crate::modules::history_store::{matches_history_filter, HistoryStoreModule};
 use crate::modules::password_store::{
     generate_password, generate_totp_now, GeneratorOptions, PasswordStoreModule,
@@ -27,7 +28,8 @@ use crate::modules::settings_store::{
     is_builtin_wallpaper_preset, is_valid_bg_preset, prune_and_migrate_recent_wallpapers,
     recent_wallpaper_path, recent_wallpaper_thumb_path, remove_old_wallpaper_files,
     remove_recent_wallpaper, reset_appearance_defaults, resolve_effective_dark_mode,
-    save_recent_wallpaper_bytes, BrowserSettings, SettingsStoreModule, WALLPAPER_MAX_RECENT,
+    save_recent_wallpaper_bytes, BrowserSettings, SettingsStoreModule, MAX_NEWTAB_SHORTCUTS,
+    WALLPAPER_MAX_RECENT,
 };
 use crate::modules::tab_manager::{
     derive_tab_title, normalize_omnibox_input_with_engine, TabManagerModule,
@@ -927,6 +929,17 @@ fn handle_connection(
                 write_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");
             }
         }
+        ("GET", "/api/site-icon") => {
+            let Some(target_url) = query_param(query_str, "url") else {
+                write_response(&mut stream, "400 Bad Request", "text/plain", b"Missing url");
+                return;
+            };
+            if let Some(icon) = resolve_site_icon_for_shortcut(&target_url, app_data_dir) {
+                write_cached_site_icon(&mut stream, icon.content_type, &icon.bytes);
+            } else {
+                write_response(&mut stream, "404 Not Found", "text/plain", b"Icon unavailable");
+            }
+        }
         _ if path.starts_with("/api/site-data") => {
             handle_site_data_api(
                 &mut stream,
@@ -1666,6 +1679,17 @@ fn write_cached_image(stream: &mut TcpStream, content_type: &str, body: &[u8]) {
     let _ = stream.flush();
 }
 
+fn write_cached_site_icon(stream: &mut TcpStream, content_type: &str, body: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'\r\nCache-Control: private, max-age=86400\r\nConnection: close\r\n\r\n",
+        content_type,
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
 fn normalize_wallpaper_route_key(raw: &str) -> &str {
     match raw {
         "alpine.jpg" => "wall_alpine",
@@ -2320,17 +2344,24 @@ fn handle_newtab_api(
                     .find(|c| c.is_alphanumeric())
                     .map(|c| c.to_ascii_uppercase().to_string())
                     .unwrap_or_else(|| "S".to_string());
+                let lower_url = sc.url.trim().to_ascii_lowercase();
+                let icon_url = if lower_url.starts_with("http://") || lower_url.starts_with("https://") {
+                    format!("/api/site-icon?url={}", percent_encode_component(&sc.url))
+                } else {
+                    String::new()
+                };
                 serde_json::json!({
                     "id": sc.id,
                     "title": sc.title,
                     "url": sc.url,
                     "monogram": monogram,
+                    "iconUrl": icon_url,
                     "color": format!("rgb({},{},{})", sc.accent_rgb.0, sc.accent_rgb.1, sc.accent_rgb.2),
                 })
             })
             .collect();
         serde_json::json!({
-            "darkMode": s.dark_mode,
+            "darkMode": resolve_effective_dark_mode(&s),
             "defaultSearchEngine": s.default_search_engine,
             "bgPreset": effective_preset,
             "hasCustomImage": effective_preset == "image" && has_custom,
@@ -2340,6 +2371,7 @@ fn handle_newtab_api(
             "bgImageUrl": bg_image_url,
             "wallpaperEpoch": wp_v,
             "shortcuts": shortcuts,
+            "maxShortcuts": MAX_NEWTAB_SHORTCUTS,
         })
     };
 

@@ -254,6 +254,17 @@ export component PopupCard inherits Rectangle {
     }
 
     @children
+
+    if root.floating-over-webview : Rectangle {
+        x: 1px;
+        y: 1px;
+        width: max(0px, root.width - 2px);
+        height: max(0px, root.height - 2px);
+        border-radius: max(0px, root.border-radius - 1px);
+        background: transparent;
+        border-width: Theme.border-popover-width;
+        border-color: Theme.border-popover;
+    }
 }
 
 export component FloatingTooltipSurface inherits Rectangle {
@@ -268,6 +279,17 @@ export component FloatingTooltipSurface inherits Rectangle {
     clip: true;
 
     @children
+
+    if root.floating-over-webview : Rectangle {
+        x: 1px;
+        y: 1px;
+        width: max(0px, root.width - 2px);
+        height: max(0px, root.height - 2px);
+        border-radius: max(0px, root.border-radius - 1px);
+        background: transparent;
+        border-width: Theme.border-popover-width;
+        border-color: Theme.border-popover;
+    }
 }
 
 export component SpeedDialTile inherits Rectangle {

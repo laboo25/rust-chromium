@@ -869,22 +869,43 @@ fn compute_viewport_layout_rects(ui: &AppWindow) -> ((i32, i32, i32, i32), (i32,
     compute_viewport_layout_rects_for_size(ui, size.width as i32, size.height as i32)
 }
 
+fn compute_inscribed_cutout_rect(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    scale: f32,
+) -> Option<(i32, i32, i32, i32, i32)> {
+    if w <= 1.0 || h <= 1.0 {
+        return None;
+    }
+    let s = scale.max(1.0);
+    let left = (x * s).ceil() as i32;
+    let top = (y * s).ceil() as i32;
+    let right = ((x + w) * s).floor() as i32;
+    let bottom = ((y + h) * s).floor() as i32;
+    let iw = right - left;
+    let ih = bottom - top;
+    if iw <= 1 || ih <= 1 {
+        return None;
+    }
+    let ir = (r.max(0.0) * s).floor() as i32;
+    Some((left, top, iw, ih, ir.clamp(0, iw.min(ih) / 2)))
+}
+
 fn compute_popup_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32, i32)> {
     if ui.get_active_panel().is_empty() {
         return None;
     }
-    let rw = ui.get_popup_rect_w();
-    let rh = ui.get_popup_rect_h();
-    if rw <= 1.0 || rh <= 1.0 {
-        return None;
-    }
-    let scale = ui.window().scale_factor().max(1.0);
-    let px = (ui.get_popup_rect_x() * scale).round() as i32;
-    let py = (ui.get_popup_rect_y() * scale).round() as i32;
-    let pw = (rw * scale).round() as i32;
-    let ph = (rh * scale).round() as i32;
-    let pr = (ui.get_popup_rect_r().max(0.0) * scale).round() as i32;
-    Some((px, py, pw, ph, pr))
+    compute_inscribed_cutout_rect(
+        ui.get_popup_rect_x(),
+        ui.get_popup_rect_y(),
+        ui.get_popup_rect_w(),
+        ui.get_popup_rect_h(),
+        ui.get_popup_rect_r(),
+        ui.window().scale_factor(),
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -948,36 +969,50 @@ fn compute_status_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32, i32)> {
     if !ui.get_has_visible_status() {
         return None;
     }
-    let rw = ui.get_status_rect_w();
-    let rh = ui.get_status_rect_h();
-    if rw <= 1.0 || rh <= 1.0 {
-        return None;
-    }
-    let scale = ui.window().scale_factor().max(1.0);
-    let sx = (ui.get_status_rect_x() * scale).round() as i32;
-    let sy = (ui.get_status_rect_y() * scale).round() as i32;
-    let sw = (rw * scale).round() as i32;
-    let sh = (rh * scale).round() as i32;
-    let sr = (ui.get_status_rect_r().max(0.0) * scale).round() as i32;
-    Some((sx, sy, sw, sh, sr))
+    compute_inscribed_cutout_rect(
+        ui.get_status_rect_x(),
+        ui.get_status_rect_y(),
+        ui.get_status_rect_w(),
+        ui.get_status_rect_h(),
+        ui.get_status_rect_r(),
+        ui.window().scale_factor(),
+    )
 }
 
 fn compute_tooltip_cutout(ui: &AppWindow) -> Option<(i32, i32, i32, i32, i32)> {
     if !ui.get_has_visible_tooltip() {
         return None;
     }
-    let rw = ui.get_tooltip_rect_w();
-    let rh = ui.get_tooltip_rect_h();
-    if rw <= 1.0 || rh <= 1.0 {
-        return None;
-    }
-    let scale = ui.window().scale_factor().max(1.0);
-    let tx = (ui.get_tooltip_rect_x() * scale).round() as i32;
-    let ty = (ui.get_tooltip_rect_y() * scale).round() as i32;
-    let tw = (rw * scale).round() as i32;
-    let th = (rh * scale).round() as i32;
-    let tr = (ui.get_tooltip_rect_r().max(0.0) * scale).round() as i32;
-    Some((tx, ty, tw, th, tr))
+    compute_inscribed_cutout_rect(
+        ui.get_tooltip_rect_x(),
+        ui.get_tooltip_rect_y(),
+        ui.get_tooltip_rect_w(),
+        ui.get_tooltip_rect_h(),
+        ui.get_tooltip_rect_r(),
+        ui.window().scale_factor(),
+    )
+}
+
+fn destroy_overlay_shadows(
+    popup_shadow: &RefCell<PopupShadowWindow>,
+    status_shadow: &RefCell<PopupShadowWindow>,
+    tooltip_shadow: &RefCell<PopupShadowWindow>,
+) {
+    popup_shadow.borrow_mut().destroy();
+    status_shadow.borrow_mut().destroy();
+    tooltip_shadow.borrow_mut().destroy();
+}
+
+fn clear_overlays_and_destroy_shadows(
+    ui: &AppWindow,
+    popup_shadow: &RefCell<PopupShadowWindow>,
+    status_shadow: &RefCell<PopupShadowWindow>,
+    tooltip_shadow: &RefCell<PopupShadowWindow>,
+) {
+    ui.set_active_panel(SharedString::from(""));
+    ui.set_link_hover_url(SharedString::from(""));
+    ui.set_html_tooltip_text(SharedString::from(""));
+    destroy_overlay_shadows(popup_shadow, status_shadow, tooltip_shadow);
 }
 
 fn sync_popup_shadows(
@@ -2139,17 +2174,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Native winit window controls & frameless dragging
     // ========================================================================
     let allow_window_close = Rc::new(Cell::new(false));
+    let popup_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Popup)));
+    let status_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Tooltip)));
+    let tooltip_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Tooltip)));
     {
         let allow_close = allow_window_close.clone();
         let suppress_until = ctx.suppress_window_close_until.clone();
+        let ps = popup_shadow.clone();
+        let ss = status_shadow.clone();
+        let ts = tooltip_shadow.clone();
+        let weak_ui = app.as_weak();
         app.window().on_close_requested(move || {
             if allow_close.get() {
+                destroy_overlay_shadows(&ps, &ss, &ts);
                 return slint::CloseRequestResponse::HideWindow;
             }
             if let Some(deadline) = *suppress_until.borrow() {
                 if Instant::now() < deadline {
                     return slint::CloseRequestResponse::KeepWindowShown;
                 }
+            }
+            allow_close.set(true);
+            if let Some(ui) = weak_ui.upgrade() {
+                clear_overlays_and_destroy_shadows(&ui, &ps, &ss, &ts);
+            } else {
+                destroy_overlay_shadows(&ps, &ss, &ts);
             }
             slint::CloseRequestResponse::HideWindow
         });
@@ -2193,10 +2242,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         let allow_close = allow_window_close.clone();
+        let ps = popup_shadow.clone();
+        let ss = status_shadow.clone();
+        let ts = tooltip_shadow.clone();
         app.on_close_window_requested(move || {
             allow_close.set(true);
+            if let Some(ui) = c.ui() {
+                clear_overlays_and_destroy_shadows(&ui, &ps, &ss, &ts);
+            } else {
+                destroy_overlay_shadows(&ps, &ss, &ts);
+            }
             let c2 = c.clone();
+            let ps2 = ps.clone();
+            let ss2 = ss.clone();
+            let ts2 = ts.clone();
             slint::Timer::single_shot(Duration::from_millis(0), move || {
+                destroy_overlay_shadows(&ps2, &ss2, &ts2);
                 if let Some(ui) = c2.ui() {
                     let _ = ui.hide();
                 }
@@ -2208,10 +2269,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         let allow_close = allow_window_close.clone();
+        let ps = popup_shadow.clone();
+        let ss = status_shadow.clone();
+        let ts = tooltip_shadow.clone();
         app.on_exit_browser_requested(move || {
             allow_close.set(true);
+            if let Some(ui) = c.ui() {
+                clear_overlays_and_destroy_shadows(&ui, &ps, &ss, &ts);
+            } else {
+                destroy_overlay_shadows(&ps, &ss, &ts);
+            }
             let c2 = c.clone();
+            let ps2 = ps.clone();
+            let ss2 = ss.clone();
+            let ts2 = ts.clone();
             slint::Timer::single_shot(Duration::from_millis(0), move || {
+                destroy_overlay_shadows(&ps2, &ss2, &ts2);
                 if let Some(ui) = c2.ui() {
                     let _ = ui.hide();
                 }
@@ -6502,16 +6575,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let last_page_menu_url = Rc::new(RefCell::new(String::new()));
         let last_dl_epoch = Cell::new(c.ds.change_epoch());
         let zoom_poll_tick = Cell::new(0u8);
-        let popup_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Popup)));
-        let status_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Tooltip)));
-        let tooltip_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Tooltip)));
+        let popup_shadow = popup_shadow.clone();
+        let status_shadow = status_shadow.clone();
+        let tooltip_shadow = tooltip_shadow.clone();
+        let allow_close = allow_window_close.clone();
         let last_any_shadow = Cell::new(false);
 
         sync_timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(40),
             move || {
+                if allow_close.get() {
+                    destroy_overlay_shadows(&popup_shadow, &status_shadow, &tooltip_shadow);
+                    return;
+                }
                 let Some(ui) = c.ui() else {
+                    destroy_overlay_shadows(&popup_shadow, &status_shadow, &tooltip_shadow);
                     return;
                 };
                 let lbtn_down = is_vk_down(VK_LEFT_BTN);
@@ -6995,9 +7074,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .and_then(|(entries, idx)| entries.get(*idx).cloned())
                     });
                     let new_title_opt = upd.title.clone();
+                    let new_favicon_opt = upd.favicon_url.clone();
                     if let Some(z) = upd.zoom_percent {
                         if c.tm.set_tab_zoom_percent(&upd.tab_id, z) {
                             ui_dirty = true;
+                        }
+                    }
+                    if let Some(ref fav_u) = new_favicon_opt {
+                        if let Some(page_u) = new_url_opt.as_deref().or(prev_tab_url.as_deref()) {
+                            modules::favicon_cache::record_page_icon_hint(page_u, fav_u);
                         }
                     }
                     if c.tm.update_tab_metadata(
@@ -7868,6 +7953,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     trace_log("app_run_enter");
     app.run()?;
     trace_log("app_run_exit");
+    destroy_overlay_shadows(&popup_shadow, &status_shadow, &tooltip_shadow);
     ctx.persist_session();
     // Mark clean exit once the UI event loop exits and session state is saved.
     // Real SEH/VEH/panic crashes during teardown still write `crash-unseen.flag`,

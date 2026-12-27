@@ -890,6 +890,7 @@ unsafe extern "system" fn app_on_before_command_line_processing(
         .unwrap_or_default();
 
     let mut enabled_features: Vec<String> = Vec::new();
+    let mut disabled_features: Vec<String> = Vec::new();
     for flag in flags {
         let trimmed = flag.trim().trim_start_matches("--");
         if trimmed.is_empty()
@@ -903,6 +904,14 @@ unsafe extern "system" fn app_on_before_command_line_processing(
                 for feat in v.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
                     if !enabled_features.iter().any(|f| f.eq_ignore_ascii_case(feat)) {
                         enabled_features.push(feat.to_string());
+                    }
+                }
+                continue;
+            }
+            if k.eq_ignore_ascii_case("disable-features") {
+                for feat in v.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    if !disabled_features.iter().any(|f| f.eq_ignore_ascii_case(feat)) {
+                        disabled_features.push(feat.to_string());
                     }
                 }
                 continue;
@@ -923,10 +932,21 @@ unsafe extern "system" fn app_on_before_command_line_processing(
             enabled_features.push(feat.to_string());
         }
     }
+    // Prevent Chromium's native occlusion tracker from freezing/dropping child HWND frames
+    // behind overlapping Windows 11 apps and blending stale swapchain surfaces on restore.
+    for feat in ["CalculateNativeWinOcclusion"] {
+        if !disabled_features.iter().any(|f| f.eq_ignore_ascii_case(feat)) {
+            disabled_features.push(feat.to_string());
+        }
+    }
     if let Some(f) = (*command_line).append_switch_with_value {
         let key_s = OwnedCefString::from_str("enable-features");
         let val_s = OwnedCefString::from_str(&enabled_features.join(","));
         f(command_line, &key_s.raw, &val_s.raw);
+
+        let dkey_s = OwnedCefString::from_str("disable-features");
+        let dval_s = OwnedCefString::from_str(&disabled_features.join(","));
+        f(command_line, &dkey_s.raw, &dval_s.raw);
     }
     if let Some(f) = (*command_line).append_switch {
         for sw in [
@@ -1213,8 +1233,23 @@ unsafe extern "system" fn lsh_on_after_created(
                 #[cfg(target_os = "windows")]
                 if let Some(h_val) = hwnd {
                     if is_valid_win32_window(h_val) {
-                        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
-                        ShowWindow(h_val as windows_sys::Win32::Foundation::HWND, SW_HIDE);
+                        use windows_sys::Win32::Graphics::Gdi::SetWindowRgn;
+                        use windows_sys::Win32::UI::WindowsAndMessaging::{
+                            SetWindowPos, ShowWindow, HWND_BOTTOM, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+                            SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+                        };
+                        let hw = h_val as windows_sys::Win32::Foundation::HWND;
+                        SetWindowPos(
+                            hw,
+                            HWND_BOTTOM,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+                        );
+                        ShowWindow(hw, SW_HIDE);
+                        SetWindowRgn(hw, std::ptr::null_mut(), 0);
                     }
                 }
                 if let Some(was_hidden) = (*host).was_hidden {
@@ -2330,27 +2365,56 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
         return;
     }
 
+    // Authoritative stale-tab guard: if an async show task arrives after the user switched to
+    // another tab or an internal Slint page, force-hide instead of painting over the active tab.
+    let (mut effective_visible, parent_hwnd) = shared_state()
+        .lock()
+        .ok()
+        .map(|s| {
+            let is_main_tab = this.tab_id != "__ext_popup__"
+                && this.tab_id != "__split_pane__"
+                && this.tab_id != "__ext_bg__";
+            let vis = if this.visible && is_main_tab && !s.active_main_tab_id.is_empty() {
+                s.main_viewport_visible && s.active_main_tab_id == this.tab_id
+            } else {
+                this.visible
+            };
+            (vis, s.parent_hwnd)
+        })
+        .unwrap_or((this.visible, 0));
+    if effective_visible && is_win32_window_iconic(parent_hwnd) {
+        effective_visible = false;
+    }
+
     #[cfg(target_os = "windows")]
     let h = this.child_hwnd as windows_sys::Win32::Foundation::HWND;
 
-    if !this.visible {
-        // Hide strictly in sequence on TID_UI: clear stale region first, hide HWND, then notify CEF.
-        if this.update_region {
-            apply_hwnd_cutouts(
-                this.child_hwnd,
-                this.child_x,
-                this.child_y,
-                this.child_w,
-                this.child_h,
-                &[],
-                false,
-            );
-        }
+    let mut did_hide = false;
+    if !effective_visible {
+        // Hide strictly FIRST (bottom Z-order + SWP_HIDEWINDOW + SW_HIDE), then clear stale
+        // window region with bRedraw=0 so an outgoing tab never repaints over the incoming tab.
         #[cfg(target_os = "windows")]
         {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+            use windows_sys::Win32::Graphics::Gdi::SetWindowRgn;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, ShowWindow, HWND_BOTTOM, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SW_HIDE,
+            };
+            SetWindowPos(
+                h,
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+            );
             ShowWindow(h, SW_HIDE);
+            if this.update_region || this.visible {
+                SetWindowRgn(h, std::ptr::null_mut(), 0);
+            }
         }
+        did_hide = true;
     } else {
         // Apply/clear window region BEFORE positioning & showing so no stale clip hole flashes.
         if this.update_region {
@@ -2397,7 +2461,7 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
         }
     }
 
-    if this.visibility_action != 0 || this.notify_moved || this.force_surface_reset {
+    if this.visibility_action != 0 || this.notify_moved || this.force_surface_reset || did_hide {
         let browser_ptr = shared_state().lock().ok().and_then(|s| {
             let entry = s.tabs.get(&this.tab_id)?;
             let b = entry.browser_ptr as *mut CefBrowser;
@@ -2420,7 +2484,7 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
                             f(host);
                         }
                     }
-                    if !this.visible || this.visibility_action < 0 {
+                    if !effective_visible || this.visibility_action < 0 {
                         if let Some(f) = (*host).was_hidden {
                             f(host, 1);
                         }
@@ -2458,7 +2522,7 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
             }
         }
         #[cfg(target_os = "windows")]
-        if this.visible
+        if effective_visible
             && (this.visibility_action > 0 || this.force_surface_reset)
             && is_valid_win32_window(this.child_hwnd)
         {
@@ -2471,6 +2535,9 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
                 std::ptr::null_mut(),
                 RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
             );
+        }
+        if did_hide || this.visibility_action > 0 || this.force_surface_reset {
+            invalidate_parent_hwnd(parent_hwnd);
         }
     }
 }
@@ -7934,6 +8001,40 @@ fn is_valid_win32_window(hwnd: isize) -> bool {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn is_win32_window_visible(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(
+            hwnd as windows_sys::Win32::Foundation::HWND,
+        ) != 0
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_win32_window_visible(_hwnd: isize) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn is_win32_window_iconic(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(
+            hwnd as windows_sys::Win32::Foundation::HWND,
+        ) != 0
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_win32_window_iconic(_hwnd: isize) -> bool {
+    false
+}
+
 #[cfg(not(target_os = "windows"))]
 fn is_valid_win32_window(_hwnd: isize) -> bool {
     false
@@ -8068,23 +8169,22 @@ fn apply_hwnd_cutouts(
             {
                 continue;
             }
-            // Use EXACT card bounds (no +/-2px padding) and CreateRoundRectRgn matching the
-            // card's Slint border-radius so the flat gray Slint window background never leaks
-            // outside the rounded popup corners over the webpage. Do NOT clamp to [0, cw/ch]
-            // before CreateRoundRectRgn: CombineRgn(RGN_DIFF) clips naturally while keeping
-            // straight edges where a popup straddles the toolbar/viewport seam.
-            let raw_left = px - child_x;
-            let raw_top = py - child_y;
-            let raw_right = px + pw - child_x;
-            let raw_bottom = py + ph - child_y;
-            if raw_right <= raw_left || raw_bottom <= raw_top {
+            // Inset the cutout hole 1px inside the inscribed card bounds with a concentric
+            // corner radius so raw un-shadowed CEF webpage pixels can never leak through the
+            // right, bottom, or rounded corners of floating dark/light menus at any DPI scale.
+            let inset = if pw > 4 && ph > 4 { 1 } else { 0 };
+            let raw_left = px - child_x + inset;
+            let raw_top = py - child_y + inset;
+            let raw_right = px + pw - child_x - inset;
+            let raw_bottom = py + ph - child_y - inset;
+            let hole_w = raw_right - raw_left;
+            let hole_h = raw_bottom - raw_top;
+            if hole_w <= 0 || hole_h <= 0 {
                 continue;
             }
-            let hole_rgn = if radius > 0 {
-                // Curve the 4 corners 1px tighter than the Slint border-radius so the 1-bit
-                // un-anti-aliased SetWindowRgn mask never leaks flat window background outside
-                // rounded popups; PopupShadowWindow paints the crisp anti-aliased seam ring.
-                let diam = radius.saturating_add(1).saturating_mul(2).min(pw).min(ph);
+            let hole_rgn = if radius > inset {
+                let r_inset = radius.saturating_sub(inset);
+                let diam = r_inset.saturating_mul(2).min(hole_w).min(hole_h);
                 CreateRoundRectRgn(raw_left, raw_top, raw_right, raw_bottom, diam, diam)
             } else {
                 CreateRectRgn(raw_left, raw_top, raw_right, raw_bottom)
@@ -8125,13 +8225,16 @@ fn apply_hwnd_cutouts(
             }
         } else {
             DeleteObject(cur_rgn as HGDIOBJ);
-            SetWindowRgn(h, std::ptr::null_mut(), 1);
-            RedrawWindow(
-                h,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
-            );
+            let is_vis = is_win32_window_visible(child_hwnd);
+            SetWindowRgn(h, std::ptr::null_mut(), if is_vis { 1 } else { 0 });
+            if is_vis {
+                RedrawWindow(
+                    h,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                );
+            }
         }
     }
 }
@@ -8199,10 +8302,23 @@ fn hide_child_hwnd_immediately_for_close(child_hwnd: isize) {
         return;
     }
     unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::ShowWindowAsync(
-            child_hwnd as windows_sys::Win32::Foundation::HWND,
-            windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
+        use windows_sys::Win32::Graphics::Gdi::SetWindowRgn;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, ShowWindowAsync, HWND_BOTTOM, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SW_HIDE,
+        };
+        let hw = child_hwnd as windows_sys::Win32::Foundation::HWND;
+        SetWindowPos(
+            hw,
+            HWND_BOTTOM,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW,
         );
+        ShowWindowAsync(hw, SW_HIDE);
+        SetWindowRgn(hw, std::ptr::null_mut(), 0);
     }
 }
 
@@ -10940,7 +11056,8 @@ impl BrowserEngineModule {
         }
 
         // Prune any destroyed HWNDs directly via Win32 IsWindow without allocations.
-        let mut updates: Vec<(String, isize, HwndLayoutState, bool, bool, i8)> = Vec::new();
+        let parent_iconic = is_win32_window_iconic(layout.hwnd);
+        let mut updates: Vec<(String, isize, HwndLayoutState, bool, bool, i8, bool)> = Vec::new();
         let mut ext_popup_hwnd: Option<(isize, HwndLayoutState)> = None;
         let mut any_visibility_change = false;
         let mut any_cutout_change = false;
@@ -11023,11 +11140,19 @@ impl BrowserEngineModule {
                     ext_popup_hwnd = Some((*child_hwnd, desired));
                 }
 
-                if prev == Some(desired) {
+                let actual_visible = is_win32_window_visible(*child_hwnd);
+                let visibility_drifted = if desired.visible {
+                    !actual_visible && !parent_iconic
+                } else {
+                    actual_visible
+                };
+                if prev == Some(desired) && !visibility_drifted {
                     continue;
                 }
-                let became_visible = desired.visible && prev.map(|p| !p.visible).unwrap_or(true);
-                let became_hidden = !desired.visible && prev.map(|p| p.visible).unwrap_or(false);
+                let became_visible = desired.visible
+                    && (prev.map(|p| !p.visible).unwrap_or(true) || !actual_visible);
+                let became_hidden = !desired.visible
+                    && (prev.map(|p| p.visible).unwrap_or(false) || actual_visible);
                 if became_visible || became_hidden {
                     any_visibility_change = true;
                 }
@@ -11075,6 +11200,7 @@ impl BrowserEngineModule {
                     lmap.insert(*child_hwnd, desired);
                 }
                 let bring_to_top = is_ext_popup || became_visible;
+                let force_reset = prev == Some(desired) && visibility_drifted && desired.visible;
                 updates.push((
                     tid.clone(),
                     *child_hwnd,
@@ -11082,12 +11208,13 @@ impl BrowserEngineModule {
                     update_cutout,
                     bring_to_top,
                     visibility_action,
+                    force_reset,
                 ));
             }
         }
         // Strict z-order & transition sequencing:
         // 0 = HIDE inactive tabs first, 1 = SHOW/update main & split, 2 = raise __ext_popup__ last.
-        updates.sort_by_key(|(tid, _, desired, _, _, _)| {
+        updates.sort_by_key(|(tid, _, desired, _, _, _, _)| {
             if !desired.visible {
                 0u8
             } else if tid == "__ext_popup__" {
@@ -11098,7 +11225,16 @@ impl BrowserEngineModule {
         });
         let had_updates = !updates.is_empty();
         let mut ext_popup_updated = false;
-        for (tid, child_hwnd, desired, update_cutout, bring_to_top, visibility_action) in updates {
+        for (
+            tid,
+            child_hwnd,
+            desired,
+            update_cutout,
+            bring_to_top,
+            visibility_action,
+            force_reset,
+        ) in updates
+        {
             if tid == "__ext_popup__" && desired.visible {
                 ext_popup_updated = true;
             }
@@ -11115,7 +11251,7 @@ impl BrowserEngineModule {
                 bring_to_top,
                 visibility_action,
                 false,
-                false,
+                force_reset,
             );
         }
         if had_updates && !ext_popup_updated {
@@ -11157,6 +11293,10 @@ impl BrowserEngineModule {
         if !self.is_cef_ready() {
             return;
         }
+        let parent_hwnd = self.parent_hwnd.read().ok().and_then(|g| *g).unwrap_or(0);
+        if is_win32_window_iconic(parent_hwnd) {
+            return;
+        }
         let mut hide_targets: Vec<(String, isize)> = Vec::new();
         let mut targets: Vec<(String, isize, HwndLayoutState)> = Vec::new();
         let mut ext_popup_target: Option<(isize, HwndLayoutState)> = None;
@@ -11183,11 +11323,14 @@ impl BrowserEngineModule {
                             targets.push((tid.clone(), ch, st));
                         }
                     }
-                } else if layouts.get(&ch).map(|s| s.visible).unwrap_or(false) {
+                } else if layouts.get(&ch).map(|s| s.visible).unwrap_or(false)
+                    || is_win32_window_visible(ch)
+                {
                     hide_targets.push((tid.clone(), ch));
                 }
             }
         }
+        let any_changed = !hide_targets.is_empty() || !targets.is_empty();
         for (tid, ch) in hide_targets {
             position_child_hwnd(&tid, ch, false, 0, 0, 200, 160, &[], true, false, -1, false, false);
         }
@@ -11225,6 +11368,9 @@ impl BrowserEngineModule {
                 false,
                 false,
             );
+        }
+        if any_changed {
+            invalidate_parent_hwnd(parent_hwnd);
         }
     }
 }

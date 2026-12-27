@@ -38,30 +38,30 @@ impl ShadowPreset {
     pub const fn tokens(self) -> ShadowTokens {
         match self {
             ShadowPreset::Popup => ShadowTokens {
-                pad_logical: 34.0,
-                ambient_sigma_logical: 4.5,
-                ambient_offset_y_logical: 2.0,
-                ambient_alpha_light: 0.085,
-                ambient_alpha_dark: 0.28,
-                key_sigma_logical: 15.0,
-                key_offset_y_logical: 9.0,
-                key_alpha_light: 0.145,
-                key_alpha_dark: 0.44,
-                seam_alpha_light: 0.125,
-                seam_alpha_dark: 0.16,
+                pad_logical: 14.0,
+                ambient_sigma_logical: 2.0,
+                ambient_offset_y_logical: 1.0,
+                ambient_alpha_light: 0.05,
+                ambient_alpha_dark: 0.14,
+                key_sigma_logical: 5.5,
+                key_offset_y_logical: 3.0,
+                key_alpha_light: 0.09,
+                key_alpha_dark: 0.24,
+                seam_alpha_light: 0.09,
+                seam_alpha_dark: 0.12,
             },
             ShadowPreset::Tooltip => ShadowTokens {
-                pad_logical: 18.0,
-                ambient_sigma_logical: 2.5,
-                ambient_offset_y_logical: 1.0,
-                ambient_alpha_light: 0.075,
-                ambient_alpha_dark: 0.24,
-                key_sigma_logical: 7.5,
-                key_offset_y_logical: 4.0,
-                key_alpha_light: 0.12,
-                key_alpha_dark: 0.36,
-                seam_alpha_light: 0.12,
-                seam_alpha_dark: 0.15,
+                pad_logical: 8.0,
+                ambient_sigma_logical: 1.2,
+                ambient_offset_y_logical: 0.5,
+                ambient_alpha_light: 0.04,
+                ambient_alpha_dark: 0.12,
+                key_sigma_logical: 3.0,
+                key_offset_y_logical: 1.5,
+                key_alpha_light: 0.07,
+                key_alpha_dark: 0.20,
+                seam_alpha_light: 0.08,
+                seam_alpha_dark: 0.10,
             },
         }
     }
@@ -81,10 +81,10 @@ mod imp {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, IsIconic, IsWindow, RegisterClassW,
-        SetWindowPos, ShowWindow, UpdateLayeredWindow, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-        SW_HIDE, SW_SHOWNA, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, IsIconic, IsWindow, IsWindowVisible,
+        RegisterClassW, SetWindowPos, ShowWindow, UpdateLayeredWindow, SWP_NOACTIVATE,
+        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     const CLASS_NAME: &[u16] = &[
@@ -230,10 +230,12 @@ mod imp {
             }
         }
 
-        fn destroy(&mut self) {
+        pub fn destroy(&mut self) {
             if self.hwnd != 0 {
                 unsafe {
                     if IsWindow(self.hwnd as HWND) != 0 {
+                        // Hide first so DWM drops the layered bitmap immediately with no ghost frame.
+                        ShowWindow(self.hwnd as HWND, SW_HIDE);
                         DestroyWindow(self.hwnd as HWND);
                     }
                 }
@@ -274,9 +276,17 @@ mod imp {
                 self.hide();
                 return;
             }
+            // Match the 1px-inscribed CEF SetWindowRgn cutout so the feathered shadow starts
+            // seamlessly at the exact outermost visible card pixel with zero 1px gap or bleed.
+            let inset = if cw > 4 && ch > 4 { 1 } else { 0 };
+            let cx = cx + inset;
+            let cy = cy + inset;
+            let cw = cw - inset * 2;
+            let ch = ch - inset * 2;
+            let cr = cr.saturating_sub(inset).max(0);
             unsafe {
                 let owner = owner_hwnd as HWND;
-                if IsWindow(owner) == 0 || IsIconic(owner) != 0 {
+                if IsWindow(owner) == 0 || IsIconic(owner) != 0 || IsWindowVisible(owner) == 0 {
                     self.hide();
                     return;
                 }
@@ -433,52 +443,77 @@ mod imp {
                 let r = (radius as f32).clamp(0.0, hx.min(hy));
                 let card_cx = pad as f32 + hx;
                 let card_cy = pad as f32 + hy;
-                let seam_rgb = if dark_mode { 255.0_f32 } else { 0.0_f32 };
+                // Keep the exterior anti-aliased seam strictly dark in both themes so dark-mode
+                // menus/popups never exhibit a glowing white outer halo or bright corner rim.
+                let seam_rgb = 0.0_f32;
                 // Keep the anti-aliased seam crisp (~1px logical max) across DPI scales.
                 let seam_half_w = (0.52 * scale.min(1.5)).max(0.5);
+
+                // Precompute strictly transparent card interior bounds so we skip SDF/exp
+                // math over the middle of the popup (zero-initialized by CreateDIBSection).
+                let inner_pad = (seam_half_w + 1.5).ceil() as i32;
+                let r_ceil = r.ceil() as i32;
+                let skip_y_lo = pad + r_ceil + inner_pad;
+                let skip_y_hi = pad + card_h - r_ceil - inner_pad;
+                let skip_x_lo = pad + inner_pad;
+                let skip_x_hi = pad + card_w - inner_pad;
+                let can_skip_interior = skip_y_lo < skip_y_hi && skip_x_lo < skip_x_hi;
+
+                let write_shadow_pixel = |out: &mut [u32], row_base: usize, x: i32, py: f32| {
+                    let px = x as f32 + 0.5 - card_cx;
+                    let d_card = sd_rounded_rect(px, py, hx, hy, r);
+
+                    // Strictly transparent inside the card so Slint UI & HTML popups stay crisp.
+                    if d_card < -seam_half_w - 0.65 {
+                        out[row_base + x as usize] = 0;
+                        return;
+                    }
+
+                    // Soft exterior mask prevents shadow bleed inside rounded corners while
+                    // avoiding a harsh 1px cutoff right at the perimeter.
+                    let outer_mask = smoothstep(-0.35, 0.55, d_card);
+                    let mut sh_a = 0.0_f32;
+                    if outer_mask > 0.001 {
+                        let d_amb = sd_rounded_rect(px, py - amb_off_y, hx, hy, r);
+                        let d_key = sd_rounded_rect(px, py - key_off_y, hx, hy, r);
+                        let a1 = amb_alpha * shadow_falloff(d_amb, amb_sigma);
+                        let a2 = key_alpha * shadow_falloff(d_key, key_sigma);
+                        sh_a = (1.0 - (1.0 - a1) * (1.0 - a2)) * outer_mask;
+                    }
+
+                    // Anti-aliased hairline seam ring masks any 1-bit Win32 CreateRoundRectRgn
+                    // stair-stepping around the four rounded card corners.
+                    let ring_cov = (1.0 - smoothstep(seam_half_w - 0.35, seam_half_w + 0.55, d_card.abs()))
+                        .clamp(0.0, 1.0);
+                    let ring_a = seam_alpha * ring_cov;
+
+                    // Porter-Duff source-over: ring over black shadow.
+                    let out_a = (ring_a + sh_a * (1.0 - ring_a)).clamp(0.0, 1.0);
+                    if out_a <= 0.002 {
+                        out[row_base + x as usize] = 0;
+                        return;
+                    }
+                    let premul_c = (seam_rgb * ring_a).round().clamp(0.0, 255.0) as u32;
+                    let a_u8 = (out_a * 255.0).round().clamp(0.0, 255.0) as u32;
+                    // Little-endian BGRA packed as u32: 0xAA_RR_GG_BB
+                    out[row_base + x as usize] =
+                        (a_u8 << 24) | (premul_c << 16) | (premul_c << 8) | premul_c;
+                };
 
                 for y in 0..bh {
                     let py = y as f32 + 0.5 - card_cy;
                     let row_base = (y as usize) * (bw as usize);
-                    for x in 0..bw {
-                        let px = x as f32 + 0.5 - card_cx;
-                        let d_card = sd_rounded_rect(px, py, hx, hy, r);
-
-                        // Strictly transparent inside the card so Slint UI & HTML popups stay crisp.
-                        if d_card < -seam_half_w - 0.65 {
-                            out[row_base + x as usize] = 0;
-                            continue;
+                    if can_skip_interior && y >= skip_y_lo && y < skip_y_hi {
+                        for x in 0..skip_x_lo {
+                            write_shadow_pixel(out, row_base, x, py);
                         }
-
-                        // Soft exterior mask prevents shadow bleed inside rounded corners while
-                        // avoiding a harsh 1px cutoff right at the perimeter.
-                        let outer_mask = smoothstep(-0.35, 0.55, d_card);
-                        let mut sh_a = 0.0_f32;
-                        if outer_mask > 0.001 {
-                            let d_amb = sd_rounded_rect(px, py - amb_off_y, hx, hy, r);
-                            let d_key = sd_rounded_rect(px, py - key_off_y, hx, hy, r);
-                            let a1 = amb_alpha * shadow_falloff(d_amb, amb_sigma);
-                            let a2 = key_alpha * shadow_falloff(d_key, key_sigma);
-                            sh_a = (1.0 - (1.0 - a1) * (1.0 - a2)) * outer_mask;
+                        for x in skip_x_hi..bw {
+                            write_shadow_pixel(out, row_base, x, py);
                         }
-
-                        // Anti-aliased hairline seam ring masks any 1-bit Win32 CreateRoundRectRgn
-                        // stair-stepping around the four rounded card corners.
-                        let ring_cov = (1.0 - smoothstep(seam_half_w - 0.35, seam_half_w + 0.55, d_card.abs()))
-                            .clamp(0.0, 1.0);
-                        let ring_a = seam_alpha * ring_cov;
-
-                        // Porter-Duff source-over: ring over black shadow.
-                        let out_a = (ring_a + sh_a * (1.0 - ring_a)).clamp(0.0, 1.0);
-                        if out_a <= 0.002 {
-                            out[row_base + x as usize] = 0;
-                            continue;
+                    } else {
+                        for x in 0..bw {
+                            write_shadow_pixel(out, row_base, x, py);
                         }
-                        let premul_c = (seam_rgb * ring_a).round().clamp(0.0, 255.0) as u32;
-                        let a_u8 = (out_a * 255.0).round().clamp(0.0, 255.0) as u32;
-                        // Little-endian BGRA packed as u32: 0xAA_RR_GG_BB
-                        out[row_base + x as usize] =
-                            (a_u8 << 24) | (premul_c << 16) | (premul_c << 8) | premul_c;
                     }
                 }
 
@@ -532,6 +567,8 @@ mod imp {
         }
 
         pub fn hide(&mut self) {}
+
+        pub fn destroy(&mut self) {}
 
         pub fn sync(
             &mut self,

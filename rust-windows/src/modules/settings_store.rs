@@ -36,6 +36,8 @@ pub struct NewTabShortcut {
     pub accent_rgb: (u8, u8, u8),
 }
 
+pub const MAX_NEWTAB_SHORTCUTS: usize = 24;
+
 pub fn default_newtab_shortcuts() -> Vec<NewTabShortcut> {
     vec![
         NewTabShortcut {
@@ -389,7 +391,7 @@ impl SettingsStoreModule {
             accent_rgb,
         };
         self.update(|s| {
-            if s.newtab_shortcuts.len() < 12 {
+            if s.newtab_shortcuts.len() < MAX_NEWTAB_SHORTCUTS {
                 s.newtab_shortcuts.push(entry);
             }
         })

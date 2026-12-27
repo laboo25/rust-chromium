@@ -14,8 +14,8 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
-      padding: 36px 24px 72px;
+      justify-content: flex-start;
+      padding: clamp(22px, 5vh, 48px) 24px 68px;
       background-color: var(--bg);
       background-size: cover;
       background-position: center;
@@ -35,24 +35,36 @@
       position: relative;
       z-index: 2;
       width: 100%;
-      max-width: 720px;
+      max-width: 920px;
+      max-height: 100%;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 24px;
+      gap: 18px;
     }
     .nt-clock-wrap { text-align: center; }
     .nt-clock {
-      font-size: clamp(44px, 6.2vw, 66px);
+      display: inline-flex;
+      align-items: baseline;
+      justify-content: center;
+      gap: 7px;
+      font-size: clamp(40px, 5.2vw, 58px);
       font-weight: 700;
-      letter-spacing: -1.8px;
-      line-height: 1.05;
+      letter-spacing: -1.6px;
+      line-height: 1.02;
       color: var(--text);
       font-variant-numeric: tabular-nums;
     }
+    .nt-clock-ampm {
+      font-size: clamp(14px, 1.8vw, 18px);
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      opacity: 0.72;
+      text-transform: uppercase;
+    }
     .nt-greeting {
-      margin-top: 6px;
-      font-size: 14px;
+      margin-top: 4px;
+      font-size: 13.5px;
       font-weight: 600;
       color: var(--muted);
     }
@@ -72,18 +84,21 @@
       text-shadow: none;
     }
     .nt-search-form {
+      position: relative;
+      z-index: 12;
       width: 100%;
-      max-width: 600px;
+      max-width: 620px;
       display: flex;
       align-items: center;
-      gap: 10px;
-      height: 52px;
-      padding: 0 8px 0 18px;
+      gap: 8px;
+      height: 50px;
+      padding: 0 7px 0 9px;
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.94);
       border: 1px solid rgba(0, 0, 0, 0.08);
       box-shadow: 0 14px 36px rgba(0, 0, 0, 0.14);
       backdrop-filter: blur(18px);
+      overflow: visible;
     }
     html.dark .nt-search-form {
       background: rgba(34, 34, 38, 0.92);
@@ -93,15 +108,100 @@
       box-shadow: 0 0 0 3px var(--accent-soft), 0 16px 40px rgba(0, 0, 0, 0.2);
       border-color: var(--accent);
     }
-    .nt-engine-tag {
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: capitalize;
-      padding: 4px 9px;
-      border-radius: 999px;
-      background: var(--chrome);
-      color: var(--muted);
+    .nt-engine-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
       flex-shrink: 0;
+    }
+    .nt-engine-btn {
+      height: 36px;
+      padding: 0 8px 0 7px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: var(--chrome);
+      color: var(--text);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+    .nt-engine-btn:hover,
+    .nt-engine-btn[aria-expanded="true"] {
+      border-color: var(--border);
+      background: var(--surface);
+    }
+    .nt-engine-badge {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      flex-shrink: 0;
+      font-size: 11.5px;
+      font-weight: 800;
+    }
+    .nt-engine-caret {
+      color: var(--muted);
+      transition: transform 150ms ease;
+    }
+    .nt-engine-btn[aria-expanded="true"] .nt-engine-caret {
+      transform: rotate(180deg);
+    }
+    .nt-engine-menu {
+      position: absolute;
+      top: calc(100% + 10px);
+      left: 0;
+      z-index: 40;
+      width: 204px;
+      padding: 6px;
+      border-radius: var(--radius-popup);
+      background: var(--surface);
+      border: 1px solid var(--border-popover);
+      box-shadow: var(--shadow-popup);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .nt-engine-opt {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 9px;
+      border-radius: var(--radius-menu-item);
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-size: var(--fs-ui);
+      font-weight: 600;
+      font-family: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: background 110ms ease, color 110ms ease;
+    }
+    .nt-engine-opt:hover {
+      background: var(--chrome);
+    }
+    .nt-engine-opt.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .nt-engine-opt-name {
+      flex: 1;
+      min-width: 0;
+    }
+    .nt-engine-check {
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 800;
+      opacity: 0;
+    }
+    .nt-engine-opt.active .nt-engine-check {
+      opacity: 1;
     }
     .nt-search-input {
       flex: 1;
@@ -131,19 +231,23 @@
     .nt-grid {
       width: 100%;
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-      gap: 14px 10px;
+      grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+      gap: 10px 8px;
       justify-items: center;
-      max-width: 660px;
+      align-content: start;
+      max-width: 860px;
+      max-height: calc(100vh - 255px);
+      overflow-y: auto;
+      padding: 4px 6px 12px;
     }
     .nt-tile {
       position: relative;
-      width: 96px;
+      width: 92px;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 8px;
-      padding: 10px 6px;
+      gap: 6px;
+      padding: 8px 4px;
       border-radius: 14px;
       border: 0;
       background: transparent;
@@ -156,6 +260,7 @@
     }
     .nt-root.is-rich-bg .nt-tile:hover { background: rgba(255, 255, 255, 0.16); }
     .nt-tile-icon {
+      position: relative;
       width: 48px;
       height: 48px;
       border-radius: 14px;
@@ -165,7 +270,44 @@
       display: flex;
       align-items: center;
       justify-content: center;
+      overflow: hidden;
       box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
+      transition: background 160ms ease, box-shadow 160ms ease;
+    }
+    .nt-tile-icon.has-icon {
+      background: rgba(255, 255, 255, 0.96) !important;
+      border: 1px solid rgba(0, 0, 0, 0.06);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
+    }
+    html.dark .nt-tile-icon.has-icon {
+      background: rgba(245, 245, 247, 0.94) !important;
+      border-color: rgba(255, 255, 255, 0.16);
+    }
+    .nt-tile-monogram {
+      line-height: 1;
+      user-select: none;
+    }
+    .nt-tile-icon.has-icon .nt-tile-monogram {
+      opacity: 0;
+    }
+    .nt-tile-icon-img {
+      position: absolute;
+      width: 28px;
+      height: 28px;
+      object-fit: contain;
+      border-radius: 6px;
+      opacity: 0;
+      transition: opacity 160ms ease;
+      pointer-events: none;
+    }
+    .nt-tile-icon.has-icon .nt-tile-icon-img {
+      opacity: 1;
+    }
+    .nt-tile-icon.is-large-icon .nt-tile-icon-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border-radius: 13px;
     }
     .nt-tile-add {
       background: var(--surface);
@@ -391,12 +533,21 @@
 
     <main class="nt-stage">
       <div class="nt-clock-wrap">
-        <div id="nt-clock" class="nt-clock">--:--</div>
+        <div id="nt-clock" class="nt-clock">
+          <span id="nt-clock-time">--:--</span>
+          <span id="nt-clock-ampm" class="nt-clock-ampm"></span>
+        </div>
         <div id="nt-greeting" class="nt-greeting">{{BRAND_DISPLAY_NAME}}</div>
       </div>
 
       <form id="search-form" class="nt-search-form" autocomplete="off">
-        <span id="engine-tag" class="nt-engine-tag">DuckDuckGo</span>
+        <div id="engine-wrap" class="nt-engine-wrap">
+          <button id="engine-btn" class="nt-engine-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="Change search engine" title="Change search engine">
+            <span id="engine-btn-icon" class="nt-engine-badge"></span>
+            <svg class="nt-engine-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div id="engine-menu" class="nt-engine-menu is-hidden" role="listbox" aria-label="Search engines"></div>
+        </div>
         <input id="search-input" class="nt-search-input" type="text" placeholder="Search the web or enter a URL..." />
         <button class="nt-search-btn" type="submit" aria-label="Search">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
@@ -511,6 +662,131 @@
       { id: "paper", label: "Soft Paper", css: "linear-gradient(135deg, #FAFAFC 0%, #E8F0FF 55%, #F6ECF8 100%)", light: true },
     ];
 
+    const SEARCH_ENGINES = [
+      { id: "duckduckgo", name: "DuckDuckGo", color: "#de5833", glyph: "D" },
+      { id: "google", name: "Google", color: "#4285f4", glyph: "G" },
+      { id: "bing", name: "Bing", color: "#008373", glyph: "B" },
+      { id: "brave", name: "Brave", color: "#fb542b", glyph: "Br" },
+      { id: "ecosia", name: "Ecosia", color: "#3d9b49", glyph: "E" },
+      { id: "startpage", name: "Startpage", color: "#5b5ce6", glyph: "S" },
+      { id: "kagi", name: "Kagi", color: "#f59e0b", glyph: "K" },
+    ];
+
+    function buildEngineIconNode(eng) {
+      const wrap = document.createElement("span");
+      wrap.className = "nt-engine-badge";
+      wrap.style.background = eng.color;
+      const svgNS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("width", "14");
+      svg.setAttribute("height", "14");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("aria-hidden", "true");
+      const addPath = (d, opts = {}) => {
+        const p = document.createElementNS(svgNS, "path");
+        p.setAttribute("d", d);
+        p.setAttribute("fill", opts.fill || "none");
+        if (opts.stroke) {
+          p.setAttribute("stroke", opts.stroke);
+          p.setAttribute("stroke-width", opts.sw || "2.3");
+          p.setAttribute("stroke-linecap", "round");
+          p.setAttribute("stroke-linejoin", "round");
+        }
+        svg.appendChild(p);
+      };
+      if (eng.id === "duckduckgo") {
+        addPath("M12 4.2c-3.1 0-5.4 2.1-5.4 5.2 0 1.9.7 3.7 1.3 5.4l-.6 4.7h9.4l-.6-4.7c.6-1.7 1.3-3.5 1.3-5.4 0-3.1-2.3-5.2-5.4-5.2Z", { fill: "#ffffff" });
+        addPath("M13.2 11.4c2.1 0 3.9.6 4.4 1.3-.6.8-2.3 1.4-4.4 1.4-1.5 0-2.6-.6-2.6-1.4s1.1-1.3 2.6-1.3Z", { fill: "#f5c43d" });
+      } else if (eng.id === "google") {
+        addPath("M19.8 12.2c0-.6-.1-1.1-.2-1.7H12v3.3h4.4a3.8 3.8 0 0 1-1.6 2.5v2.1h2.6c1.5-1.4 2.4-3.5 2.4-6.2Z", { fill: "#ffffff" });
+        addPath("M12 20c2.2 0 4-.7 5.4-2l-2.6-2a5 5 0 0 1-7.4-2.6H4.7v2.1A8 8 0 0 0 12 20Z", { fill: "#e6f0ff" });
+        addPath("M7.4 13.4a4.8 4.8 0 0 1 0-2.8V8.5H4.7a8 8 0 0 0 0 7l2.7-2.1Z", { fill: "#d2e3fc" });
+        addPath("M12 7.2c1.2 0 2.3.4 3.1 1.2l2.3-2.3A8 8 0 0 0 4.7 8.5l2.7 2.1A4.8 4.8 0 0 1 12 7.2Z", { fill: "#ffffff" });
+      } else if (eng.id === "bing") {
+        addPath("M7 3.5l3.5 1.3v10.9l5.2-3-2.7-1.3-1.4-3.5 6.9 2.4v3.8L10.5 20.5 7 18.4V3.5Z", { fill: "#ffffff" });
+      } else if (eng.id === "brave") {
+        addPath("M12 3l6 2.5 1.5 6.2-3.5 7-4 2.3-4-2.3-3.5-7L6 5.5 12 3Z", { stroke: "#ffffff", sw: "2.1" });
+        addPath("M9.2 10.6l2.8 1.5 2.8-1.5M12 12.1v4.4", { stroke: "#ffffff", sw: "2" });
+      } else if (eng.id === "ecosia") {
+        addPath("M12 20V11M12 12.5c0-4.2 3.2-7 7.5-7 0 4.3-2.8 7.5-7.5 7.5ZM12 14.5c0-3.2-2.4-5.4-5.8-5.4 0 3.4 2.2 5.8 5.8 5.8Z", { stroke: "#ffffff", sw: "2.2" });
+      } else if (eng.id === "startpage") {
+        addPath("M12 4.5a7.5 7.5 0 1 0 5.3 12.8l2.5 2.2", { stroke: "#ffffff", sw: "2.4" });
+        addPath("M12 8.5l1 2.2 2.4.3-1.8 1.6.5 2.3-2.1-1.2-2.1 1.2.5-2.3-1.8-1.6 2.4-.3 1-2.2Z", { fill: "#ffffff" });
+      } else if (eng.id === "kagi") {
+        addPath("M7.5 4.5v15M16.5 4.5l-7 7.5 7.5 7.5", { stroke: "#ffffff", sw: "2.6" });
+      }
+      wrap.appendChild(svg);
+      return wrap;
+    }
+
+    function getEngineMeta(id) {
+      return SEARCH_ENGINES.find((e) => e.id === id) || SEARCH_ENGINES[0];
+    }
+
+    function setEngineMenuOpen(open) {
+      const btn = document.getElementById("engine-btn");
+      const menu = document.getElementById("engine-menu");
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      menu.classList.toggle("is-hidden", !open);
+    }
+
+    function renderEngineSwitcher() {
+      const cur = getEngineMeta(ntState.defaultSearchEngine || "duckduckgo");
+      const btn = document.getElementById("engine-btn");
+      const holder = document.getElementById("engine-btn-icon");
+      const freshBadge = buildEngineIconNode(cur);
+      freshBadge.id = "engine-btn-icon";
+      holder.replaceWith(freshBadge);
+      btn.title = "Search with " + cur.name + " (click to change)";
+      btn.setAttribute("aria-label", "Search engine: " + cur.name + ". Click to change.");
+      document.getElementById("search-input").placeholder = "Search " + cur.name + " or enter a URL...";
+
+      const menu = document.getElementById("engine-menu");
+      menu.textContent = "";
+      for (const eng of SEARCH_ENGINES) {
+        const opt = document.createElement("button");
+        opt.type = "button";
+        opt.role = "option";
+        const isActive = eng.id === cur.id;
+        opt.className = "nt-engine-opt" + (isActive ? " active" : "");
+        opt.setAttribute("aria-selected", isActive ? "true" : "false");
+        const iconNode = buildEngineIconNode(eng);
+        const name = document.createElement("span");
+        name.className = "nt-engine-opt-name";
+        name.textContent = eng.name;
+        const chk = document.createElement("span");
+        chk.className = "nt-engine-check";
+        chk.textContent = "✓";
+        opt.append(iconNode, name, chk);
+        opt.addEventListener("click", () => selectSearchEngine(eng.id));
+        menu.appendChild(opt);
+      }
+    }
+
+    async function selectSearchEngine(engineId) {
+      const prev = ntState.defaultSearchEngine || "duckduckgo";
+      setEngineMenuOpen(false);
+      if (engineId === prev) return;
+      ntState.defaultSearchEngine = engineId;
+      renderEngineSwitcher();
+      try {
+        const res = await apiFetch("/api/settings/update", {
+          method: "POST",
+          body: JSON.stringify({ defaultSearchEngine: engineId }),
+        });
+        if (!res.ok) {
+          ntState.defaultSearchEngine = prev;
+          renderEngineSwitcher();
+          showPanelMsg("Could not update search engine.", true);
+        }
+      } catch (err) {
+        ntState.defaultSearchEngine = prev;
+        renderEngineSwitcher();
+        showPanelMsg("Could not update search engine.", true);
+      }
+    }
+
     let ntState = {
       bgPreset: "default",
       hasCustomImage: false,
@@ -520,6 +796,7 @@
       bgImageUrl: "",
       wallpaperEpoch: 0,
       shortcuts: [],
+      maxShortcuts: 24,
       defaultSearchEngine: "duckduckgo",
     };
 
@@ -541,11 +818,13 @@
 
     function updateClock() {
       const now = new Date();
-      const hh = String(now.getHours()).padStart(2, "0");
+      const h24 = now.getHours();
+      const period = h24 >= 12 ? "PM" : "AM";
+      const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
       const mm = String(now.getMinutes()).padStart(2, "0");
-      document.getElementById("nt-clock").textContent = hh + ":" + mm;
-      const h = now.getHours();
-      const greet = h < 12 ? "Good morning" : (h < 18 ? "Good afternoon" : "Good evening");
+      document.getElementById("nt-clock-time").textContent = h12 + ":" + mm;
+      document.getElementById("nt-clock-ampm").textContent = period;
+      const greet = h24 < 12 ? "Good morning" : (h24 < 18 ? "Good afternoon" : "Good evening");
       document.getElementById("nt-greeting").textContent = greet;
     }
 
@@ -665,7 +944,39 @@
         const icon = document.createElement("div");
         icon.className = "nt-tile-icon";
         icon.style.background = sc.color || "var(--accent)";
-        icon.textContent = sc.monogram || "S";
+
+        const monogram = document.createElement("span");
+        monogram.className = "nt-tile-monogram";
+        monogram.textContent = sc.monogram || "S";
+        icon.appendChild(monogram);
+
+        if (sc.iconUrl && typeof sc.iconUrl === "string" && sc.iconUrl.startsWith("/api/site-icon?")) {
+          const img = document.createElement("img");
+          img.className = "nt-tile-icon-img";
+          img.alt = "";
+          img.loading = "lazy";
+          img.decoding = "async";
+          img.setAttribute("referrerpolicy", "no-referrer");
+          img.addEventListener("load", () => {
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              icon.classList.add("has-icon");
+              if (img.naturalWidth >= 120 && img.naturalHeight >= 120) {
+                const ratio = Math.max(img.naturalWidth, img.naturalHeight) / Math.min(img.naturalWidth, img.naturalHeight);
+                if (ratio <= 1.25 && !img.currentSrc.toLowerCase().includes(".svg")) {
+                  icon.classList.add("is-large-icon");
+                }
+              }
+            } else {
+              img.remove();
+            }
+          });
+          img.addEventListener("error", () => {
+            icon.classList.remove("has-icon", "is-large-icon");
+            img.remove();
+          });
+          img.src = sc.iconUrl;
+          icon.appendChild(img);
+        }
 
         const label = document.createElement("div");
         label.className = "nt-tile-label";
@@ -689,7 +1000,8 @@
         grid.appendChild(tile);
       }
 
-      if ((ntState.shortcuts || []).length < 12) {
+      const maxSc = ntState.maxShortcuts || 24;
+      if ((ntState.shortcuts || []).length < maxSc) {
         const add = document.createElement("button");
         add.type = "button";
         add.className = "nt-tile";
@@ -714,8 +1026,7 @@
     function applyState(s) {
       ntState = s;
       document.documentElement.classList.toggle("dark", !!s.darkMode);
-      const eng = s.defaultSearchEngine || "duckduckgo";
-      document.getElementById("engine-tag").textContent = eng;
+      renderEngineSwitcher();
       applyBackground();
       renderSwatches();
       renderShortcuts();
@@ -774,6 +1085,18 @@
 
     document.querySelectorAll("[data-nav]").forEach((btn) => {
       btn.addEventListener("click", () => navPage(btn.getAttribute("data-nav")));
+    });
+    document.getElementById("engine-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const menu = document.getElementById("engine-menu");
+      setEngineMenuOpen(menu.classList.contains("is-hidden"));
+    });
+    document.addEventListener("click", (e) => {
+      const wrap = document.getElementById("engine-wrap");
+      if (wrap && !wrap.contains(e.target)) setEngineMenuOpen(false);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") setEngineMenuOpen(false);
     });
     document.getElementById("search-form").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -876,6 +1199,7 @@
     });
 
     updateClock();
+    renderEngineSwitcher();
     setInterval(updateClock, 15000);
     if (new URLSearchParams(window.location.search).get("customize") === "1") {
       panel.classList.remove("is-hidden");
