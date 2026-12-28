@@ -2183,6 +2183,8 @@ fn handle_connection(
                             &mut stream,
                             eh,
                             tm,
+                            ss,
+                            ext_bus,
                             ext_storage_dir,
                             storage_lock,
                             &ext_id,
