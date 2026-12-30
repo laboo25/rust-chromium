@@ -1590,7 +1590,7 @@ fn percent_decode_bytes(s: &str) -> Vec<u8> {
     out
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
+pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf: u32 = 0;
     let mut bits: u8 = 0;

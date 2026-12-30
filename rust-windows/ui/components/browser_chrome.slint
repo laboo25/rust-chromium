@@ -35,13 +35,21 @@ export component BrowserTabItem inherits HorizontalLayout {
     private property <color> island-hover-bg: Theme.island-hover(tab.group_color);
     private property <string> island-title: tab.group_title == "" ? "Island" : tab.group_title;
     private property <length> body-min-w: root.show-tab-body
-        ? (tab.pinned ? 44px : (tab.active ? 108px : max(76px, min(108px, root.target-tab-width))))
+        ? (tab.pinned
+            ? Theme.tab-pinned-width
+            : (tab.active
+                ? Theme.tab-active-min-width
+                : max(Theme.tab-min-width, min(Theme.tab-active-min-width, root.target-tab-width))))
         : 0px;
     private property <length> body-pref-w: root.show-tab-body
-        ? (tab.pinned ? 46px : (tab.active ? max(118px, root.target-tab-width) : root.target-tab-width))
+        ? (tab.pinned
+            ? (Theme.tab-pinned-width + 2px)
+            : (tab.active ? max(Theme.tab-active-min-width, root.target-tab-width) : root.target-tab-width))
         : 0px;
     private property <length> body-max-w: root.show-tab-body
-        ? (tab.pinned ? 50px : max(118px, root.target-tab-width))
+        ? (tab.pinned
+            ? (Theme.tab-pinned-width + 6px)
+            : max(Theme.tab-active-min-width, root.target-tab-width))
         : 0px;
 
     private property <bool> is-any-dragging: root.dragging-tab-id != "";
@@ -228,7 +236,7 @@ export component BrowserTabItem inherits HorizontalLayout {
                         drag-armed = true;
                         is-dragging = false;
                         drag-start-abs-x = self.absolute-position.x + self.mouse-x;
-                        active-slot-step = max(44px, tab-slot.width + Theme.space-2xs);
+                        active-slot-step = max(Theme.tab-pinned-width, tab-slot.width + Theme.space-2xs);
                     } else if (ev.button == PointerEventButton.middle) {
                         root.middle-clicked(tab.id);
                     } else if (ev.button == PointerEventButton.right) {
@@ -239,7 +247,7 @@ export component BrowserTabItem inherits HorizontalLayout {
                         let dx = (self.absolute-position.x + self.mouse-x) - drag-start-abs-x;
                         if (!is-dragging && abs(dx) > 8px) {
                             is-dragging = true;
-                            active-slot-step = max(44px, tab-slot.width + Theme.space-2xs);
+                            active-slot-step = max(Theme.tab-pinned-width, tab-slot.width + Theme.space-2xs);
                             root.drag-started(tab, root.tab-index, active-slot-step, tab-slot.absolute-position.x);
                         }
                         if (is-dragging) {
@@ -333,7 +341,7 @@ export component BrowserTabItem inherits HorizontalLayout {
         Rectangle {
             x: root.slide-offset-x + (root.expanded-in-group ? 2px : 0px);
             y: root.expanded-in-group ? 2px : 0px;
-            width: max(parent.width - (root.expanded-in-group ? (tab.is_group_end ? 6px : 4px) : 0px), tab.pinned ? 44px : 74px);
+            width: max(parent.width - (root.expanded-in-group ? (tab.is_group_end ? 6px : 4px) : 0px), tab.pinned ? Theme.tab-pinned-width : 108px);
             height: root.expanded-in-group ? max(0px, parent.height - 6px) : parent.height;
             opacity: root.is-this-dragging ? 0.0 : 1.0;
             border-radius: root.expanded-in-group ? Theme.tab-group-pill-radius : Theme.tab-item-radius;
@@ -504,13 +512,22 @@ export component BrowserTabItem inherits HorizontalLayout {
                     Text {
                         horizontal-stretch: 1;
                         text: tab.title;
-                        color: tab.incognito ? Theme.incognito-text : (tab.active ? Theme.text-primary : Theme.text-secondary);
+                        color: tab.is_sleeping ? Theme.text-muted : (tab.incognito ? Theme.incognito-text : (tab.active ? Theme.text-primary : Theme.text-secondary));
+                        opacity: tab.is_sleeping ? 0.72 : 1.0;
                         font-size: Theme.font-ui-sm;
                         font-weight: tab.active ? Theme.weight-semibold : Theme.weight-medium;
                         horizontal-alignment: left;
                         vertical-alignment: center;
                         overflow: elide;
                     }
+                }
+
+                if tab.is_sleeping : Text {
+                    text: "Zz";
+                    color: Theme.text-muted;
+                    font-size: 9px;
+                    font-weight: Theme.weight-semibold;
+                    vertical-alignment: center;
                 }
 
                 if tab.muted : VerticalLayout {
@@ -759,6 +776,27 @@ export component ToolbarExtensionButton inherits Rectangle {
             font-weight: Theme.weight-bold;
             horizontal-alignment: center;
             vertical-alignment: center;
+        }
+    }
+
+    if ext.badge_text != "" : Rectangle {
+        x: parent.width - self.width - 1px;
+        y: parent.height - self.height - 1px;
+        height: 13px;
+        width: max(13px, min(26px, badge-lbl.preferred-width + 6px));
+        border-radius: 6px;
+        background: ext.badge_color;
+        border-width: 1px;
+        border-color: Theme.bg-chrome;
+
+        badge-lbl := Text {
+            text: ext.badge_text;
+            color: ext.badge_text_color;
+            font-size: 8px;
+            font-weight: Theme.weight-bold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: clip;
         }
     }
 }

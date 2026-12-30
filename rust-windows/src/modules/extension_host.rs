@@ -75,6 +75,99 @@ pub enum BackgroundSpec {
     Scripts { paths: Vec<String> },
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtensionSidePanel {
+    #[serde(default)]
+    pub default_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtensionCommandSuggestedKey {
+    #[serde(default)]
+    pub default: Option<String>,
+    #[serde(default)]
+    pub windows: Option<String>,
+    #[serde(default)]
+    pub mac: Option<String>,
+    #[serde(default)]
+    pub linux: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtensionCommandDef {
+    #[serde(default)]
+    pub suggested_key: Option<ExtensionCommandSuggestedKey>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtensionDnrResource {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtensionDnrConfig {
+    #[serde(default)]
+    pub rule_resources: Vec<ExtensionDnrResource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DnrActionKind {
+    Block,
+    Allow,
+    Redirect { url: String },
+    ModifyHeaders { request_headers: Vec<(String, String, String)> },
+}
+
+#[derive(Debug, Clone)]
+pub struct CompiledDnrRule {
+    pub ext_id: String,
+    pub id: i64,
+    pub priority: i64,
+    pub url_filter: Option<String>,
+    pub is_url_filter_case_sensitive: bool,
+    pub initiator_domains: Vec<String>,
+    pub excluded_initiator_domains: Vec<String>,
+    pub request_domains: Vec<String>,
+    pub excluded_request_domains: Vec<String>,
+    pub resource_types: Vec<String>,
+    pub excluded_resource_types: Vec<String>,
+    pub action: DnrActionKind,
+    pub is_static: bool,
+    pub is_session: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DnrRuleMatch {
+    Block { ext_id: String },
+    Allow,
+    Redirect { ext_id: String, url: String },
+    ModifyHeaders { ext_id: String, headers: Vec<(String, String, String)> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserScriptRecord {
+    pub id: String,
+    #[serde(default)]
+    pub matches: Vec<String>,
+    #[serde(default)]
+    pub exclude_matches: Vec<String>,
+    #[serde(default)]
+    pub js_code: Vec<String>,
+    #[serde(default)]
+    pub run_at: String,
+    #[serde(default)]
+    pub world: String,
+    #[serde(default)]
+    pub all_frames: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtensionManifest {
     pub manifest_version: u8,
@@ -106,6 +199,12 @@ pub struct ExtensionManifest {
     #[serde(default)]
     pub options_ui: Option<ExtensionOptionsUi>,
     #[serde(default)]
+    pub side_panel: Option<ExtensionSidePanel>,
+    #[serde(default)]
+    pub commands: Option<HashMap<String, ExtensionCommandDef>>,
+    #[serde(default)]
+    pub declarative_net_request: Option<ExtensionDnrConfig>,
+    #[serde(default)]
     pub content_scripts: Option<Vec<ContentScriptRule>>,
     #[serde(default)]
     pub background: Option<ExtensionBackground>,
@@ -135,6 +234,55 @@ impl ExtensionManifest {
             .or(self.options_page.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
+    }
+
+    pub fn side_panel_rel_path(&self) -> Option<&str> {
+        self.side_panel
+            .as_ref()
+            .and_then(|sp| sp.default_path.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn has_side_panel(&self) -> bool {
+        self.side_panel_rel_path().is_some()
+    }
+
+    pub fn commands_list(&self) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
+        let Some(ref map) = self.commands else {
+            return out;
+        };
+        let mut keys: Vec<&String> = map.keys().collect();
+        keys.sort();
+        for name in keys {
+            let def = &map[name];
+            let desc = def
+                .description
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if name == "_execute_action" || name == "_execute_browser_action" {
+                        "Activate the extension".to_string()
+                    } else {
+                        name.replace(['_', '-'], " ")
+                    }
+                });
+            let default_key = def
+                .suggested_key
+                .as_ref()
+                .and_then(|sk| {
+                    sk.windows
+                        .as_deref()
+                        .or(sk.default.as_deref())
+                        .or(sk.linux.as_deref())
+                        .or(sk.mac.as_deref())
+                })
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            out.push((name.clone(), desc, default_key));
+        }
+        out
     }
 
     pub fn permission_names(&self) -> Vec<String> {
@@ -653,6 +801,11 @@ pub struct ExtensionHostModule {
     manifest_json_cache: RwLock<HashMap<String, serde_json::Value>>,
     messages_cache: RwLock<HashMap<String, CachedExtensionMessages>>,
     verifications: RwLock<HashMap<String, (bool, Option<String>)>>,
+    dnr_dynamic_rules: RwLock<HashMap<String, Vec<serde_json::Value>>>,
+    dnr_session_rules: RwLock<HashMap<String, Vec<serde_json::Value>>>,
+    dnr_enabled_rulesets: RwLock<HashMap<String, Vec<String>>>,
+    user_scripts: RwLock<HashMap<String, Vec<UserScriptRecord>>>,
+    blocked_counts: RwLock<HashMap<String, u64>>,
     change_epoch: AtomicU64,
 }
 
@@ -665,6 +818,11 @@ impl ExtensionHostModule {
             manifest_json_cache: RwLock::new(HashMap::new()),
             messages_cache: RwLock::new(HashMap::new()),
             verifications: RwLock::new(HashMap::new()),
+            dnr_dynamic_rules: RwLock::new(HashMap::new()),
+            dnr_session_rules: RwLock::new(HashMap::new()),
+            dnr_enabled_rulesets: RwLock::new(HashMap::new()),
+            user_scripts: RwLock::new(HashMap::new()),
+            blocked_counts: RwLock::new(HashMap::new()),
             change_epoch: AtomicU64::new(1),
         }
     }
@@ -1512,9 +1670,6 @@ impl ExtensionHostModule {
                 prefs.site_access.clone()
             };
 
-            let Some(rules) = ext.manifest.content_scripts.as_ref() else {
-                continue;
-            };
             let string_msgs = self.load_string_messages_for_extension(&ext.id);
             let raw_msgs = self.load_messages_for_extension(&ext.id);
             let messages_raw_json = if raw_msgs.is_empty() {
@@ -1527,66 +1682,107 @@ impl ExtensionHostModule {
             let manifest_name = ext.manifest.name.clone();
             let manifest_version_str = ext.manifest.version.clone();
 
-            for rule in rules {
-                if rule.matches.is_empty() {
-                    continue;
-                }
-                let mut css_contents = Vec::new();
-                if let Some(ref css_files) = rule.css {
-                    for rel in css_files {
-                        if let Some(p) = resolve_safe_asset_in_dir(&ext.path, rel) {
-                            if let Ok(text) = fs::read_to_string(&p) {
-                                if !text.trim().is_empty() {
-                                    let localized = if text.contains("__MSG_") && !string_msgs.is_empty() {
-                                        replace_msg_tokens(&text, &string_msgs)
-                                    } else {
-                                        text
-                                    };
-                                    css_contents.push(localized);
+            if let Some(rules) = ext.manifest.content_scripts.as_ref() {
+                for rule in rules {
+                    if rule.matches.is_empty() {
+                        continue;
+                    }
+                    let mut css_contents = Vec::new();
+                    if let Some(ref css_files) = rule.css {
+                        for rel in css_files {
+                            if let Some(p) = resolve_safe_asset_in_dir(&ext.path, rel) {
+                                if let Ok(text) = fs::read_to_string(&p) {
+                                    if !text.trim().is_empty() {
+                                        let localized = if text.contains("__MSG_") && !string_msgs.is_empty() {
+                                            replace_msg_tokens(&text, &string_msgs)
+                                        } else {
+                                            text
+                                        };
+                                        css_contents.push(localized);
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                let mut js_contents = Vec::new();
-                if let Some(ref js_files) = rule.js {
-                    for rel in js_files {
-                        if let Some(p) = resolve_safe_asset_in_dir(&ext.path, rel) {
-                            if let Ok(text) = fs::read_to_string(&p) {
-                                if !text.trim().is_empty() {
-                                    js_contents.push(text);
+                    let mut js_contents = Vec::new();
+                    if let Some(ref js_files) = rule.js {
+                        for rel in js_files {
+                            if let Some(p) = resolve_safe_asset_in_dir(&ext.path, rel) {
+                                if let Ok(text) = fs::read_to_string(&p) {
+                                    if !text.trim().is_empty() {
+                                        js_contents.push(text);
+                                    }
                                 }
                             }
                         }
                     }
+                    if !css_contents.is_empty() || !js_contents.is_empty() {
+                        let run_at = rule
+                            .run_at
+                            .as_deref()
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "document_idle".to_string());
+                        let world = rule
+                            .world
+                            .as_deref()
+                            .map(|s| s.trim().to_ascii_uppercase())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "ISOLATED".to_string());
+                        out.push(LiveExtensionScript {
+                            ext_id: ext.id.clone(),
+                            matches: rule.matches.clone(),
+                            exclude_matches: rule.exclude_matches.clone().unwrap_or_default(),
+                            css_contents,
+                            js_contents,
+                            site_access: site_access.clone(),
+                            allow_incognito: prefs.allow_incognito,
+                            allow_file_urls: prefs.allow_file_urls,
+                            granted_permissions: prefs.granted_permissions.clone(),
+                            granted_origins: prefs.granted_origins.clone(),
+                            run_at,
+                            all_frames: rule.all_frames.unwrap_or(false),
+                            match_about_blank: rule.match_about_blank.unwrap_or(false),
+                            world,
+                            manifest_name: manifest_name.clone(),
+                            manifest_version_str: manifest_version_str.clone(),
+                            manifest_raw_json: manifest_raw_json.clone(),
+                            messages_raw_json: messages_raw_json.clone(),
+                        });
+                    }
                 }
-                if !css_contents.is_empty() || !js_contents.is_empty() {
-                    let run_at = rule
-                        .run_at
-                        .as_deref()
-                        .map(|s| s.trim().to_ascii_lowercase())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "document_idle".to_string());
-                    let world = rule
-                        .world
-                        .as_deref()
-                        .map(|s| s.trim().to_ascii_uppercase())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "ISOLATED".to_string());
+            }
+
+            if prefs.allow_user_scripts {
+                let registered = self.get_user_scripts(&ext.id);
+                for us in registered {
+                    if us.matches.is_empty() || us.js_code.is_empty() {
+                        continue;
+                    }
+                    let run_at = if us.run_at.trim().is_empty() {
+                        "document_idle".to_string()
+                    } else {
+                        us.run_at.trim().to_ascii_lowercase()
+                    };
+                    let world = if us.world.trim().is_empty() {
+                        "USER_SCRIPT".to_string()
+                    } else {
+                        us.world.trim().to_ascii_uppercase()
+                    };
                     out.push(LiveExtensionScript {
                         ext_id: ext.id.clone(),
-                        matches: rule.matches.clone(),
-                        exclude_matches: rule.exclude_matches.clone().unwrap_or_default(),
-                        css_contents,
-                        js_contents,
+                        matches: us.matches,
+                        exclude_matches: us.exclude_matches,
+                        css_contents: Vec::new(),
+                        js_contents: us.js_code,
                         site_access: site_access.clone(),
                         allow_incognito: prefs.allow_incognito,
                         allow_file_urls: prefs.allow_file_urls,
                         granted_permissions: prefs.granted_permissions.clone(),
                         granted_origins: prefs.granted_origins.clone(),
                         run_at,
-                        all_frames: rule.all_frames.unwrap_or(false),
-                        match_about_blank: rule.match_about_blank.unwrap_or(false),
+                        all_frames: us.all_frames,
+                        match_about_blank: false,
                         world,
                         manifest_name: manifest_name.clone(),
                         manifest_version_str: manifest_version_str.clone(),
@@ -1599,6 +1795,217 @@ impl ExtensionHostModule {
         out
     }
 
+    pub fn get_dnr_dynamic_rules(&self, ext_id: &str) -> Vec<serde_json::Value> {
+        self.dnr_dynamic_rules
+            .read()
+            .ok()
+            .and_then(|m| m.get(ext_id).cloned())
+            .unwrap_or_default()
+    }
+
+    pub fn update_dnr_dynamic_rules(
+        &self,
+        ext_id: &str,
+        remove_ids: &[i64],
+        add_rules: Vec<serde_json::Value>,
+    ) {
+        if let Ok(mut m) = self.dnr_dynamic_rules.write() {
+            let entry = m.entry(ext_id.to_string()).or_default();
+            if !remove_ids.is_empty() {
+                entry.retain(|v| {
+                    let id = v.get("id").and_then(|x| x.as_i64()).unwrap_or(-1);
+                    !remove_ids.contains(&id)
+                });
+            }
+            for r in add_rules {
+                let id = r.get("id").and_then(|x| x.as_i64()).unwrap_or(-1);
+                if id >= 0 {
+                    entry.retain(|existing| {
+                        existing.get("id").and_then(|x| x.as_i64()).unwrap_or(-2) != id
+                    });
+                }
+                entry.push(r);
+            }
+        }
+        self.bump_epoch();
+    }
+
+    pub fn get_dnr_session_rules(&self, ext_id: &str) -> Vec<serde_json::Value> {
+        self.dnr_session_rules
+            .read()
+            .ok()
+            .and_then(|m| m.get(ext_id).cloned())
+            .unwrap_or_default()
+    }
+
+    pub fn update_dnr_session_rules(
+        &self,
+        ext_id: &str,
+        remove_ids: &[i64],
+        add_rules: Vec<serde_json::Value>,
+    ) {
+        if let Ok(mut m) = self.dnr_session_rules.write() {
+            let entry = m.entry(ext_id.to_string()).or_default();
+            if !remove_ids.is_empty() {
+                entry.retain(|v| {
+                    let id = v.get("id").and_then(|x| x.as_i64()).unwrap_or(-1);
+                    !remove_ids.contains(&id)
+                });
+            }
+            for r in add_rules {
+                let id = r.get("id").and_then(|x| x.as_i64()).unwrap_or(-1);
+                if id >= 0 {
+                    entry.retain(|existing| {
+                        existing.get("id").and_then(|x| x.as_i64()).unwrap_or(-2) != id
+                    });
+                }
+                entry.push(r);
+            }
+        }
+        self.bump_epoch();
+    }
+
+    pub fn get_dnr_enabled_rulesets(&self, ext_id: &str) -> Vec<String> {
+        if let Ok(m) = self.dnr_enabled_rulesets.read() {
+            if let Some(list) = m.get(ext_id) {
+                return list.clone();
+            }
+        }
+        if let Some(ext) = self.list_extensions().into_iter().find(|e| e.id == ext_id) {
+            if let Some(ref cfg) = ext.manifest.declarative_net_request {
+                return cfg
+                    .rule_resources
+                    .iter()
+                    .filter(|r| r.enabled)
+                    .map(|r| r.id.clone())
+                    .collect();
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn update_dnr_enabled_rulesets(
+        &self,
+        ext_id: &str,
+        disable_ids: &[String],
+        enable_ids: &[String],
+    ) {
+        let mut current = self.get_dnr_enabled_rulesets(ext_id);
+        if !disable_ids.is_empty() {
+            current.retain(|id| !disable_ids.iter().any(|d| d == id));
+        }
+        for id in enable_ids {
+            if !id.trim().is_empty() && !current.contains(id) {
+                current.push(id.clone());
+            }
+        }
+        if let Ok(mut m) = self.dnr_enabled_rulesets.write() {
+            m.insert(ext_id.to_string(), current);
+        }
+        self.bump_epoch();
+    }
+
+    pub fn collect_compiled_dnr_rules(&self) -> Vec<CompiledDnrRule> {
+        let mut out = Vec::new();
+        for ext in self.list_extensions() {
+            if !ext.enabled {
+                continue;
+            }
+            if let Some(ref cfg) = ext.manifest.declarative_net_request {
+                let enabled_sets = self.get_dnr_enabled_rulesets(&ext.id);
+                for res in &cfg.rule_resources {
+                    if !enabled_sets.contains(&res.id) {
+                        continue;
+                    }
+                    if let Some(p) = resolve_safe_asset_in_dir(&ext.path, &res.path) {
+                        if let Ok(raw) = fs::read_to_string(&p) {
+                            if let Ok(serde_json::Value::Array(arr)) =
+                                serde_json::from_str::<serde_json::Value>(&raw)
+                            {
+                                for val in arr {
+                                    if let Some(rule) =
+                                        parse_dnr_rule_json(&ext.id, &val, true, false)
+                                    {
+                                        out.push(rule);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for val in self.get_dnr_dynamic_rules(&ext.id) {
+                if let Some(rule) = parse_dnr_rule_json(&ext.id, &val, false, false) {
+                    out.push(rule);
+                }
+            }
+            for val in self.get_dnr_session_rules(&ext.id) {
+                if let Some(rule) = parse_dnr_rule_json(&ext.id, &val, false, true) {
+                    out.push(rule);
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            b.priority
+                .cmp(&a.priority)
+                .then_with(|| {
+                    let a_allow = matches!(a.action, DnrActionKind::Allow);
+                    let b_allow = matches!(b.action, DnrActionKind::Allow);
+                    b_allow.cmp(&a_allow)
+                })
+        });
+        out
+    }
+
+    pub fn register_user_scripts(&self, ext_id: &str, scripts: Vec<UserScriptRecord>) {
+        if let Ok(mut m) = self.user_scripts.write() {
+            let entry = m.entry(ext_id.to_string()).or_default();
+            for s in scripts {
+                entry.retain(|x| x.id != s.id);
+                entry.push(s);
+            }
+        }
+        self.bump_epoch();
+    }
+
+    pub fn update_user_scripts(&self, ext_id: &str, scripts: Vec<UserScriptRecord>) {
+        self.register_user_scripts(ext_id, scripts);
+    }
+
+    pub fn unregister_user_scripts(&self, ext_id: &str, ids: Option<&[String]>) {
+        if let Ok(mut m) = self.user_scripts.write() {
+            if let Some(entry) = m.get_mut(ext_id) {
+                match ids {
+                    Some(list) => entry.retain(|s| !list.iter().any(|id| id == &s.id)),
+                    None => entry.clear(),
+                }
+            }
+        }
+        self.bump_epoch();
+    }
+
+    pub fn get_user_scripts(&self, ext_id: &str) -> Vec<UserScriptRecord> {
+        self.user_scripts
+            .read()
+            .ok()
+            .and_then(|m| m.get(ext_id).cloned())
+            .unwrap_or_default()
+    }
+
+    pub fn increment_blocked_count(&self, ext_id: &str, delta: u64) {
+        if let Ok(mut m) = self.blocked_counts.write() {
+            *m.entry(ext_id.to_string()).or_insert(0) += delta;
+        }
+    }
+
+    pub fn blocked_count_for(&self, ext_id: &str) -> u64 {
+        self.blocked_counts
+            .read()
+            .ok()
+            .and_then(|m| m.get(ext_id).copied())
+            .unwrap_or(0)
+    }
+
     /// Kestrel manages extension popups and MV2/MV3 scripts natively inside Alloy viewports.
     /// Explicitly disable CEF 131's Chrome-bootstrap extension subsystem so it never spawns rogue "Chromium" windows.
     pub fn cef_extension_flags(&self) -> Vec<String> {
@@ -1607,6 +2014,329 @@ impl ExtensionHostModule {
             "--disable-component-extensions-with-background-pages".to_string(),
         ]
     }
+}
+
+pub fn parse_dnr_rule_json(
+    ext_id: &str,
+    val: &serde_json::Value,
+    is_static: bool,
+    is_session: bool,
+) -> Option<CompiledDnrRule> {
+    let id = val.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+    let priority = val.get("priority").and_then(|v| v.as_i64()).unwrap_or(1);
+    let action_obj = val.get("action")?;
+    let action_type = action_obj
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let action = match action_type.as_str() {
+        "block" => DnrActionKind::Block,
+        "allow" | "allowallrequests" => DnrActionKind::Allow,
+        "redirect" => {
+            let redir = action_obj.get("redirect")?;
+            let url = redir.get("url").and_then(|v| v.as_str())?.trim().to_string();
+            if url.is_empty() {
+                return None;
+            }
+            DnrActionKind::Redirect { url }
+        }
+        "modifyheaders" => {
+            let mut request_headers = Vec::new();
+            if let Some(arr) = action_obj
+                .get("requestHeaders")
+                .and_then(|v| v.as_array())
+            {
+                for h in arr {
+                    let name = h
+                        .get("header")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let op = h
+                        .get("operation")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("set")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let value = h
+                        .get("value")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if !name.is_empty() {
+                        request_headers.push((name, op, value));
+                    }
+                }
+            }
+            if request_headers.is_empty() {
+                return None;
+            }
+            DnrActionKind::ModifyHeaders { request_headers }
+        }
+        _ => return None,
+    };
+
+    let cond = val.get("condition").cloned().unwrap_or_default();
+    let url_filter = cond
+        .get("urlFilter")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let is_url_filter_case_sensitive = cond
+        .get("isUrlFilterCaseSensitive")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let str_vec = |key: &str| -> Vec<String> {
+        cond.get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let initiator_domains = {
+        let mut v = str_vec("initiatorDomains");
+        if v.is_empty() {
+            v = str_vec("domains");
+        }
+        v
+    };
+    let excluded_initiator_domains = {
+        let mut v = str_vec("excludedInitiatorDomains");
+        if v.is_empty() {
+            v = str_vec("excludedDomains");
+        }
+        v
+    };
+    let request_domains = str_vec("requestDomains");
+    let excluded_request_domains = str_vec("excludedRequestDomains");
+    let resource_types = str_vec("resourceTypes");
+    let excluded_resource_types = str_vec("excludedResourceTypes");
+
+    Some(CompiledDnrRule {
+        ext_id: ext_id.to_string(),
+        id,
+        priority,
+        url_filter,
+        is_url_filter_case_sensitive,
+        initiator_domains,
+        excluded_initiator_domains,
+        request_domains,
+        excluded_request_domains,
+        resource_types,
+        excluded_resource_types,
+        action,
+        is_static,
+        is_session,
+    })
+}
+
+fn dnr_domain_matches(host: &str, domain: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    let d = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    if d.is_empty() || h.is_empty() {
+        return false;
+    }
+    h == d || h.ends_with(&format!(".{}", d))
+}
+
+fn match_dnr_wildcard(pattern: &str, text: &str) -> bool {
+    if !pattern.contains('*') && !pattern.contains('^') {
+        return text.contains(pattern);
+    }
+    let p_bytes: Vec<char> = pattern.chars().collect();
+    let t_bytes: Vec<char> = text.chars().collect();
+    let is_sep = |c: char| matches!(c, '/' | '?' | '&' | '=' | ':' | '#' | ';' | ',');
+    let mut ti = 0usize;
+    while ti <= t_bytes.len() {
+        let mut pi = 0usize;
+        let mut tj = ti;
+        let mut star_pi: Option<usize> = None;
+        let mut star_tj = 0usize;
+        let mut ok = true;
+        while pi < p_bytes.len() {
+            let pc = p_bytes[pi];
+            if pc == '*' {
+                star_pi = Some(pi);
+                star_tj = tj;
+                pi += 1;
+                continue;
+            }
+            let ch_match = if pc == '^' {
+                tj == t_bytes.len() || is_sep(t_bytes[tj])
+            } else {
+                tj < t_bytes.len() && t_bytes[tj] == pc
+            };
+            if ch_match {
+                pi += 1;
+                if !(pc == '^' && tj == t_bytes.len()) {
+                    tj += 1;
+                }
+            } else if let Some(sp) = star_pi {
+                star_tj += 1;
+                if star_tj > t_bytes.len() {
+                    ok = false;
+                    break;
+                }
+                pi = sp + 1;
+                tj = star_tj;
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok && pi == p_bytes.len() {
+            return true;
+        }
+        ti += 1;
+    }
+    false
+}
+
+pub fn match_dnr_url_filter(
+    raw_filter: &str,
+    url: &str,
+    req_host: &str,
+    case_sensitive: bool,
+) -> bool {
+    let filter_owned = if case_sensitive {
+        raw_filter.to_string()
+    } else {
+        raw_filter.to_ascii_lowercase()
+    };
+    let url_owned = if case_sensitive {
+        url.to_string()
+    } else {
+        url.to_ascii_lowercase()
+    };
+    let f = filter_owned.as_str();
+    let u = url_owned.as_str();
+    if f.is_empty() || f == "*" {
+        return true;
+    }
+    if let Some(rest) = f.strip_prefix("||") {
+        let host_part = rest
+            .split(|c| matches!(c, '/' | '^' | '?' | ':' | '*'))
+            .next()
+            .unwrap_or("");
+        if !host_part.is_empty() && !dnr_domain_matches(req_host, host_part) {
+            return false;
+        }
+        if rest.len() == host_part.len() {
+            return true;
+        }
+        let sub_pat = rest.trim_end_matches('|');
+        let matched = match_dnr_wildcard(sub_pat, u);
+        if rest.ends_with('|') {
+            return matched && u.ends_with(sub_pat.split('*').last().unwrap_or(""));
+        }
+        return matched;
+    }
+    let anchor_start = f.starts_with('|');
+    let anchor_end = f.ends_with('|');
+    let body = f.trim_start_matches('|').trim_end_matches('|');
+    if anchor_start {
+        if let Some(prefix) = body.split(['*', '^']).next() {
+            if !u.starts_with(prefix) {
+                return false;
+            }
+        }
+    }
+    if anchor_end {
+        if let Some(suffix) = body.split(['*', '^']).last() {
+            if !suffix.is_empty() && !u.ends_with(suffix) {
+                return false;
+            }
+        }
+    }
+    match_dnr_wildcard(body, u)
+}
+
+pub fn evaluate_dnr_rules(
+    rules: &[CompiledDnrRule],
+    url: &str,
+    req_host: &str,
+    initiator_host: &str,
+    resource_type: &str,
+) -> Option<DnrRuleMatch> {
+    let rtype = resource_type.trim().to_ascii_lowercase();
+    let mut header_mods: Vec<(String, String, String)> = Vec::new();
+    let mut header_ext = String::new();
+    for rule in rules {
+        if !rule.resource_types.is_empty() && !rule.resource_types.contains(&rtype) {
+            continue;
+        }
+        if !rule.excluded_resource_types.is_empty()
+            && rule.excluded_resource_types.contains(&rtype)
+        {
+            continue;
+        }
+        if !rule.request_domains.is_empty()
+            && !rule
+                .request_domains
+                .iter()
+                .any(|d| dnr_domain_matches(req_host, d))
+        {
+            continue;
+        }
+        if rule
+            .excluded_request_domains
+            .iter()
+            .any(|d| dnr_domain_matches(req_host, d))
+        {
+            continue;
+        }
+        if !rule.initiator_domains.is_empty()
+            && !rule
+                .initiator_domains
+                .iter()
+                .any(|d| dnr_domain_matches(initiator_host, d))
+        {
+            continue;
+        }
+        if rule
+            .excluded_initiator_domains
+            .iter()
+            .any(|d| dnr_domain_matches(initiator_host, d))
+        {
+            continue;
+        }
+        if let Some(ref f) = rule.url_filter {
+            if !match_dnr_url_filter(f, url, req_host, rule.is_url_filter_case_sensitive) {
+                continue;
+            }
+        }
+        match &rule.action {
+            DnrActionKind::Allow => return Some(DnrRuleMatch::Allow),
+            DnrActionKind::Block => {
+                return Some(DnrRuleMatch::Block {
+                    ext_id: rule.ext_id.clone(),
+                });
+            }
+            DnrActionKind::Redirect { url: redir_url } => {
+                return Some(DnrRuleMatch::Redirect {
+                    ext_id: rule.ext_id.clone(),
+                    url: redir_url.clone(),
+                });
+            }
+            DnrActionKind::ModifyHeaders { request_headers } => {
+                header_ext = rule.ext_id.clone();
+                header_mods.extend(request_headers.iter().cloned());
+            }
+        }
+    }
+    if !header_mods.is_empty() {
+        return Some(DnrRuleMatch::ModifyHeaders {
+            ext_id: header_ext,
+            headers: header_mods,
+        });
+    }
+    None
 }
 
 fn resolve_safe_asset_in_dir(root_dir: &Path, rel_path: &str) -> Option<PathBuf> {
@@ -1933,6 +2663,7 @@ pub struct ExtensionPolyfillContext<'a> {
     pub granted_origins: &'a [String],
     pub badge_text: &'a str,
     pub badge_color: &'a str,
+    pub badge_text_color: &'a str,
     pub active_tab_url: &'a str,
     pub active_tab_title: &'a str,
     pub active_tab_incognito: bool,
@@ -1958,6 +2689,8 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
         json_for_inline_script(&serde_json::Value::String(ctx.badge_text.to_string()));
     let badge_color_json =
         json_for_inline_script(&serde_json::Value::String(ctx.badge_color.to_string()));
+    let badge_text_color_json =
+        json_for_inline_script(&serde_json::Value::String(ctx.badge_text_color.to_string()));
     let tab_url_json =
         json_for_inline_script(&serde_json::Value::String(ctx.active_tab_url.to_string()));
     let tab_title_json =
@@ -1994,6 +2727,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
   var GRANTED_ORIGINS = Array.isArray({granted_origins_json}) ? {granted_origins_json} : [];
   var INIT_BADGE_TEXT = {badge_text_json};
   var INIT_BADGE_COLOR = {badge_color_json};
+  var INIT_BADGE_TEXT_COLOR = {badge_text_color_json};
   var OPTIONS_URL = {options_url_json};
   var POPUP_URL = {popup_url_json};
   var API_BASE = {api_base_json};
@@ -2321,6 +3055,20 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
       var tabInfo = cloneVal(ev.tab || ACTIVE_TAB);
       if (IS_BG || contextMenusOnClicked.hasListeners()) {{
         contextMenusOnClicked.dispatch(info, tabInfo);
+      }}
+    }} else if (ev.kind === 'command_event') {{
+      if (c.commands && c.commands.onCommand) {{
+        var cmdName = typeof ev.command === 'string' ? ev.command : '';
+        if (cmdName && (IS_BG || c.commands.onCommand.hasListeners())) {{
+          try {{ c.commands.onCommand.dispatch(cmdName, cloneVal(ev.tab || ACTIVE_TAB)); }} catch(_e) {{}}
+        }}
+      }}
+    }} else if (ev.kind === 'web_request_event') {{
+      if (c.webRequest && ev.details) {{
+        try {{
+          if (ev.phase === 'before' && c.webRequest.onBeforeRequest) c.webRequest.onBeforeRequest.dispatch(ev.details);
+          else if (ev.phase === 'completed' && c.webRequest.onCompleted) c.webRequest.onCompleted.dispatch(ev.details);
+        }} catch(_e) {{}}
       }}
     }}
   }}
@@ -2840,7 +3588,15 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
   // --- chrome.action / browserAction / pageAction ---
   var badgeText = INIT_BADGE_TEXT || '';
   var badgeColor = INIT_BADGE_COLOR || '#007AFF';
-  var badgeTextColor = '#FFFFFF';
+  var badgeTextColor = INIT_BADGE_TEXT_COLOR || '#FFFFFF';
+  function colorToCss(val, fallback){{
+    if (!val) return fallback;
+    if (Array.isArray(val) && val.length >= 3) {{
+      var a = (val.length >= 4 && typeof val[3] === 'number') ? (val[3] > 1 ? (val[3] / 255) : val[3]) : 1;
+      return a < 1 ? ('rgba(' + val[0] + ',' + val[1] + ',' + val[2] + ',' + a.toFixed(2) + ')') : ('rgb(' + val[0] + ',' + val[1] + ',' + val[2] + ')');
+    }}
+    return String(val);
+  }}
   var actionApi = {{
     setBadgeText: function(o, cb){{
       if (o && typeof o.text === 'string') {{
@@ -2852,16 +3608,61 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     getBadgeText: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(badgeText, cb); }},
     setBadgeBackgroundColor: function(o, cb){{
       if (o && o.color) {{
-        badgeColor = Array.isArray(o.color) ? ('rgb(' + o.color[0] + ',' + o.color[1] + ',' + o.color[2] + ')') : String(o.color);
+        badgeColor = colorToCss(o.color, '#007AFF');
         if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/action', {{ badgeColor: badgeColor }});
       }}
       return makePromiseOrCb(undefined, cb);
     }},
     getBadgeBackgroundColor: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(badgeColor, cb); }},
-    setBadgeTextColor: function(o, cb){{ if (o && o.color) badgeTextColor = String(o.color); return makePromiseOrCb(undefined, cb); }},
+    setBadgeTextColor: function(o, cb){{
+      if (o && o.color) {{
+        badgeTextColor = colorToCss(o.color, '#FFFFFF');
+        if (API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/action', {{ badgeTextColor: badgeTextColor }});
+      }}
+      return makePromiseOrCb(undefined, cb);
+    }},
     getBadgeTextColor: function(_o, cb){{ if (typeof _o === 'function') cb = _o; return makePromiseOrCb(badgeTextColor, cb); }},
     getUserSettings: function(cb){{ return makePromiseOrCb({{ isOnToolbar: true }}, cb); }},
-    setIcon: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    setIcon: function(o, cb){{
+      if (API_BASE && o) {{
+        try {{
+          var pathCandidate = null;
+          if (typeof o.path === 'string' && o.path) pathCandidate = o.path;
+          else if (o.path && typeof o.path === 'object') {{
+            pathCandidate = o.path['32'] || o.path['48'] || o.path['24'] || o.path['16'] || o.path[Object.keys(o.path)[0]];
+          }}
+          if (pathCandidate) {{
+            if (/^data:image\//i.test(pathCandidate)) {{
+              postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/action', {{ iconDataUrl: pathCandidate }});
+            }} else {{
+              var iconUrl = resolveExtUrl(pathCandidate);
+              fetch(iconUrl).then(function(r){{ return r.ok ? r.blob() : null; }}).then(function(blob){{
+                if (!blob) return;
+                var fr = new FileReader();
+                fr.onload = function(){{
+                  if (typeof fr.result === 'string') postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/action', {{ iconDataUrl: fr.result }});
+                }};
+                fr.readAsDataURL(blob);
+              }}).catch(function(){{}});
+            }}
+          }} else if (o.imageData && typeof document !== 'undefined') {{
+            var imgData = o.imageData.data ? o.imageData : (o.imageData['32'] || o.imageData['16'] || o.imageData[Object.keys(o.imageData)[0]]);
+            if (imgData && imgData.width && imgData.height && imgData.data) {{
+              var cv = document.createElement('canvas');
+              cv.width = imgData.width;
+              cv.height = imgData.height;
+              var ctx = cv.getContext('2d');
+              if (ctx) {{
+                ctx.putImageData(imgData, 0, 0);
+                var dataUrl = cv.toDataURL('image/png');
+                postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/action', {{ iconDataUrl: dataUrl }});
+              }}
+            }}
+          }}
+        }} catch(_e) {{}}
+      }}
+      return makePromiseOrCb(undefined, cb);
+    }},
     setTitle: function(o, cb){{
       if (o && typeof o.title === 'string' && API_BASE) postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/action', {{ title: o.title }});
       return makePromiseOrCb(undefined, cb);
@@ -3033,7 +3834,17 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     }}
   }};
   c.commands = c.commands || {{
-    getAll: function(cb){{ return makePromiseOrCb([], cb); }},
+    getAll: function(cb){{
+      if (!API_BASE) return makePromiseOrCb([], cb);
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/commands')
+        .then(function(r){{ return r.ok ? r.json() : []; }})
+        .catch(function(){{ return []; }})
+        .then(function(list){{
+          var out = Array.isArray(list) ? list : [];
+          if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(out); }} catch(_e) {{}} }}
+          return out;
+        }});
+    }},
     onCommand: makeEvent()
   }};
   var ctxMenuSeq = 0;
@@ -3176,21 +3987,150 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     onDisabled: makeEvent()
   }};
   c.declarativeNetRequest = c.declarativeNetRequest || {{
-    getEnabledRulesets: function(cb){{ return makePromiseOrCb([], cb); }},
-    updateEnabledRulesets: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
-    getDynamicRules: function(cb){{ return makePromiseOrCb([], cb); }},
-    updateDynamicRules: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
-    getSessionRules: function(cb){{ return makePromiseOrCb([], cb); }},
-    updateSessionRules: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
+    getEnabledRulesets: function(cb){{
+      if (!API_BASE) return makePromiseOrCb([], cb);
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/dnr?scope=rulesets')
+        .then(function(r){{ return r.ok ? r.json() : []; }})
+        .catch(function(){{ return []; }})
+        .then(function(list){{
+          var out = Array.isArray(list) ? list : [];
+          if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(out); }} catch(_e) {{}} }}
+          return out;
+        }});
+    }},
+    updateEnabledRulesets: function(o, cb){{
+      if (!API_BASE) return makePromiseOrCb(undefined, cb);
+      return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/dnr', {{
+        op: 'updateEnabledRulesets',
+        disableRulesetIds: (o && Array.isArray(o.disableRulesetIds)) ? o.disableRulesetIds : [],
+        enableRulesetIds: (o && Array.isArray(o.enableRulesetIds)) ? o.enableRulesetIds : []
+      }}).then(function(){{
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(); }} catch(_e) {{}} }}
+      }});
+    }},
+    getDynamicRules: function(cb){{
+      if (!API_BASE) return makePromiseOrCb([], cb);
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/dnr?scope=dynamic')
+        .then(function(r){{ return r.ok ? r.json() : []; }})
+        .catch(function(){{ return []; }})
+        .then(function(list){{
+          var out = Array.isArray(list) ? list : [];
+          if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(out); }} catch(_e) {{}} }}
+          return out;
+        }});
+    }},
+    updateDynamicRules: function(o, cb){{
+      if (!API_BASE) return makePromiseOrCb(undefined, cb);
+      return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/dnr', {{
+        op: 'updateDynamicRules',
+        removeRuleIds: (o && Array.isArray(o.removeRuleIds)) ? o.removeRuleIds : [],
+        addRules: (o && Array.isArray(o.addRules)) ? o.addRules : []
+      }}).then(function(){{
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(); }} catch(_e) {{}} }}
+      }});
+    }},
+    getSessionRules: function(cb){{
+      if (!API_BASE) return makePromiseOrCb([], cb);
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/dnr?scope=session')
+        .then(function(r){{ return r.ok ? r.json() : []; }})
+        .catch(function(){{ return []; }})
+        .then(function(list){{
+          var out = Array.isArray(list) ? list : [];
+          if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(out); }} catch(_e) {{}} }}
+          return out;
+        }});
+    }},
+    updateSessionRules: function(o, cb){{
+      if (!API_BASE) return makePromiseOrCb(undefined, cb);
+      return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/dnr', {{
+        op: 'updateSessionRules',
+        removeRuleIds: (o && Array.isArray(o.removeRuleIds)) ? o.removeRuleIds : [],
+        addRules: (o && Array.isArray(o.addRules)) ? o.addRules : []
+      }}).then(function(){{
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(); }} catch(_e) {{}} }}
+      }});
+    }},
     isRegexSupported: function(_o, cb){{ return makePromiseOrCb({{ isSupported: true }}, cb); }}
+  }};
+  c.userScripts = c.userScripts || {{
+    register: function(scripts, cb){{
+      if (!API_BASE) return makePromiseOrCb(undefined, cb);
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/user-scripts', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ op: 'register', scripts: Array.isArray(scripts) ? scripts : [] }})
+      }}).then(function(r){{
+        if (!r.ok) return r.json().catch(function(){{ return {{ error: 'Allow User Scripts is disabled' }}; }}).then(function(err){{
+          c.runtime.lastError = {{ message: (err && err.error) || 'Allow User Scripts is disabled' }};
+          if (typeof cb === 'function') {{ try {{ cb(); }} catch(_e) {{}} return; }}
+          throw new Error(c.runtime.lastError.message);
+        }});
+        c.runtime.lastError = null;
+        if (typeof cb === 'function') {{ try {{ cb(); }} catch(_e) {{}} }}
+      }});
+    }},
+    update: function(scripts, cb){{
+      return c.userScripts.register(scripts, cb);
+    }},
+    unregister: function(filter, cb){{
+      if (!API_BASE) return makePromiseOrCb(undefined, cb);
+      var ids = (filter && Array.isArray(filter.ids)) ? filter.ids : null;
+      return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/user-scripts', {{ op: 'unregister', ids: ids }}).then(function(){{
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(); }} catch(_e) {{}} }}
+      }});
+    }},
+    getScripts: function(_filter, cb){{
+      if (typeof _filter === 'function') cb = _filter;
+      if (!API_BASE) return makePromiseOrCb([], cb);
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/user-scripts')
+        .then(function(r){{ return r.ok ? r.json() : []; }})
+        .catch(function(){{ return []; }})
+        .then(function(list){{
+          var out = Array.isArray(list) ? list : [];
+          if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(out); }} catch(_e) {{}} }}
+          return out;
+        }});
+    }}
   }};
   c.fontSettings = c.fontSettings || {{
     getFontList: function(cb){{ return makePromiseOrCb([], cb); }}
   }};
   c.sidePanel = c.sidePanel || {{
-    open: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
-    setOptions: function(_o, cb){{ return makePromiseOrCb(undefined, cb); }},
-    getOptions: function(_o, cb){{ return makePromiseOrCb({{}}, cb); }}
+    open: function(o, cb){{
+      if (!API_BASE) return makePromiseOrCb(undefined, cb);
+      return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/side-panel', {{ op: 'open', path: (o && o.path) ? String(o.path) : null }}).then(function(){{
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(); }} catch(_e) {{}} }}
+      }});
+    }},
+    setOptions: function(o, cb){{
+      if (!API_BASE) return makePromiseOrCb(undefined, cb);
+      return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/side-panel', {{
+        op: 'setOptions',
+        path: (o && typeof o.path === 'string') ? o.path : null,
+        enabled: (o && typeof o.enabled === 'boolean') ? o.enabled : null
+      }}).then(function(){{
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(); }} catch(_e) {{}} }}
+      }});
+    }},
+    getOptions: function(_o, cb){{
+      if (!API_BASE) return makePromiseOrCb({{}}, cb);
+      return fetch(API_BASE + '/api/ext/' + encodeURIComponent(EXT_ID) + '/side-panel')
+        .then(function(r){{ return r.ok ? r.json() : {{}}; }})
+        .catch(function(){{ return {{}}; }})
+        .then(function(info){{
+          if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(info); }} catch(_e) {{}} }}
+          return info;
+        }});
+    }},
+    setPanelBehavior: function(o, cb){{
+      if (!API_BASE) return makePromiseOrCb(undefined, cb);
+      return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/side-panel', {{
+        op: 'setPanelBehavior',
+        openPanelOnActionClick: !!(o && o.openPanelOnActionClick)
+      }}).then(function(){{
+        if (typeof cb === 'function') {{ c.runtime.lastError = null; try {{ cb(); }} catch(_e) {{}} }}
+      }});
+    }}
   }};
   c.cookies = c.cookies || {{
     get: function(_d, cb){{ return makePromiseOrCb(null, cb); }},
@@ -3480,6 +4420,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
         granted_origins_json = granted_origins_json,
         badge_text_json = badge_text_json,
         badge_color_json = badge_color_json,
+        badge_text_color_json = badge_text_color_json,
         tab_url_json = tab_url_json,
         tab_title_json = tab_title_json,
         tab_incog_js = tab_incog_js,

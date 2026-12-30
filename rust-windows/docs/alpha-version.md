@@ -1,4 +1,4 @@
-# Kestrel Browser — Alpha Version Roadmap (`v0.2.2`)
+# Kestrel Browser — Alpha Version Roadmap (`v0.8.1`)
 
 Main Desktop Project: `rust-windows/` (Rust + Slint UI + Chromium Embedded Framework / CEF).
 React Simulator: `src/` (Interactive preview & architecture simulator only).
@@ -9,7 +9,7 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 - Central `ModuleRegistry` (`rust-windows/src/registry/mod.rs`) with dependency ordering, lifecycle hooks (`on_init`, `on_shutdown`), and central brand/internal URL scheme constants (`APP_NAME`, `APP_DISPLAY_NAME`, `INTERNAL_SCHEME`, `internal_url`).
 - Decoupled `CommandBusModule` for browser actions (`NewTab`, `Navigate`, `ToggleBookmark`, `TriggerExtensionAction`).
 - Persistent local stores: `BookmarkStoreModule`, `HistoryStoreModule` (`history.json` with range/filtered removal), `SettingsStoreModule` (`settings.json`), `DownloadStoreModule` (`downloads.json`, excluding incognito downloads), and `session.json` open/closed tab session snapshots under `%LOCALAPPDATA%\KestrelBrowser\`.
-- Version single source of truth via `rust-windows/VERSION` (`0.2.2`) injected at compile time via `build.rs`.
+- Version single source of truth via `rust-windows/VERSION` (`0.8.1`) injected at compile time via `build.rs`.
 
 ### Phase 2: Slint Global Styling, Tab Islands, Context Menus, System Pages & Window Chrome
 - Global design tokens & CSS variables in `rust-windows/ui/styles/theme.slint`, `rust-windows/assets/webui/theme.css`, and `src/styles/theme.css` (Light & Dark color palettes, typography scale, spacing, radii, borders, animation timings, start-page preset brushes, and `Theme.url-*` internal URL variables with zero hardcoded UI properties).
@@ -54,9 +54,9 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 
 ### Phase 5: Automated Windows Build & GitHub Release Pipeline
 - Free GitHub Actions workflow (`.github/workflows/release-rust-windows.yml`) targeting `windows-latest`.
-- Version-tagged Windows Setup Installer (`kestrel-browser-setup-windows-x64-v0.2.2.exe`), portable bundle (`kestrel-browser-windows-x64-v0.2.2.zip`), and SHA-256 checksums (`kestrel-browser-windows-x64-v0.2.2.sha256.txt`) automatically published to GitHub Releases under clean SemVer tag `v0.2.2`.
+- Version-tagged Windows Setup Installer (`kestrel-browser-setup-windows-x64-v0.8.1.exe`), single-file Portable EXE Bundle (`kestrel-browser-portable-windows-x64-v0.8.1.exe`), Portable Folder ZIP (`kestrel-browser-windows-x64-v0.8.1.zip`), and SHA-256 checksums (`kestrel-browser-windows-x64-v0.8.1.sha256.txt`) automatically published to GitHub Releases under clean SemVer tag `v0.8.1`.
 
 ---
 
 ## Transition Gate to Beta (`beta-version.md`)
-All 5 Alpha phases, all `alpha.42`–`alpha.112` features and fixes (encrypted Password Manager, TOTP 2FA, CRX3/CRX2 extensions, `__ext_bg__` background workers, PNA CORS headers, shared `chrome.storage.session`, persisted `chrome.permissions`, `chrome.contextMenus`, DirectComposition cutout redraw fixes, IDM-style multi-chunk downloads, appearance/theme settings, zero-shift tab groups, low-CPU shadows, and clean home page), and **`v0.2.2` Clean SemVer Release & Free NSIS Windows Setup EXE Packaging** (`kestrel-browser-setup-windows-x64-v0.2.2.exe`, portable ZIP with all CEF 131 DLLs/resources, SHA-256 checksums, embedded PE `FileVersion`/`ProductVersion` metadata in `build.rs`, and clean `major.minor.patch` release tags) are implemented. Going forward, follow `major.minor.patch` (`major-update.new-feature.fix-bug`): `v0.2.2` for bug fixes, `v0.3.0` for new features, and `v1.0.0` for major updates. See **`rust-windows/docs/beta-version.md`** for ongoing roadmap items.
+All 5 Alpha phases, all `alpha.42`–`alpha.112` features and fixes, `v0.3.0` Extension Power Features, `v0.4.0` Media, Accounts & System Polish, `v0.5.0` Productivity, Memory Saver & Reader Tools, `v0.6.0` Encrypted Autofill Vault, `v0.6.1` 100px Minimum Scrollbar Thumb Size, `v0.7.0` Yandex-Style Site Details, Preview & Media Downloads, `v0.7.1` Tab Minimum Width & Overflow Arrow Controls, `v0.8.0` Dual Portable Editions & Hard Reload Menu, and **`v0.8.1` Bug Audit & Fast-Launch Optimizations** (fixed outside-click/Escape dismissal for `reload-menu`, `media-hub`, and `reading-list`; added `reload-menu` toggle-close & empty-cache error/data guards; cached portable/data/trace paths with `OnceLock`; added `no-first-run`/`no-default-browser-check`/`disable-breakpad`/`disable-domain-reliability` Chromium flags; cut CEF log severity to `ERROR`; and switched single-file portable EXE compression to fast `zlib`) are implemented. Going forward, follow `major.minor.patch` (`major-update.new-feature.fix-bug`): patch bumps for bug fixes, minor bumps for new features, and `v1.0.0` for major updates. See **`rust-windows/docs/beta-version.md`** for ongoing roadmap items.

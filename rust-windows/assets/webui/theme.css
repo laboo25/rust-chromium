@@ -66,6 +66,7 @@
   --scrollbar-inset: 3px;
   --scrollbar-track-margin: 10px;
   --scrollbar-radius: 999px;
+  --scrollbar-thumb-min-size: 100px;
   --scrollbar-track: transparent;
   --scrollbar-thumb: rgba(29, 29, 31, 0.22);
   --scrollbar-thumb-hover: rgba(29, 29, 31, 0.38);
@@ -164,8 +165,12 @@ html.dark.high-contrast { --border: #72727a; --border-popover: rgba(255, 255, 25
   border-radius: var(--scrollbar-radius);
   border: var(--scrollbar-inset) solid transparent;
   background-clip: content-box;
-  min-height: 32px;
-  min-width: 32px;
+}
+*::-webkit-scrollbar-thumb:vertical {
+  min-height: var(--scrollbar-thumb-min-size);
+}
+*::-webkit-scrollbar-thumb:horizontal {
+  min-width: var(--scrollbar-thumb-min-size);
 }
 *::-webkit-scrollbar-thumb:hover {
   background-color: var(--scrollbar-thumb-hover);

@@ -59,9 +59,7 @@ impl BrowserModule for CrashReporterModule {
 }
 
 pub fn log_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("KestrelBrowser")
+    crate::modules::browser_engine::kestrel_root_data_dir()
 }
 
 pub fn reports_dir() -> PathBuf {

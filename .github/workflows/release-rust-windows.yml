@@ -36,6 +36,7 @@ jobs:
           $isPrerelease = if ($version -match '-') { "true" } else { "false" }
           $artifact = "kestrel-browser-windows-x64-v$version"
           $setupExe = "kestrel-browser-setup-windows-x64-v$version.exe"
+          $portableExe = "kestrel-browser-portable-windows-x64-v$version.exe"
           $checksumFile = "kestrel-browser-windows-x64-v$version.sha256.txt"
 
           echo "version=$version" >> $env:GITHUB_OUTPUT
@@ -43,8 +44,9 @@ jobs:
           echo "is_prerelease=$isPrerelease" >> $env:GITHUB_OUTPUT
           echo "artifact=$artifact" >> $env:GITHUB_OUTPUT
           echo "setup_exe=$setupExe" >> $env:GITHUB_OUTPUT
+          echo "portable_exe=$portableExe" >> $env:GITHUB_OUTPUT
           echo "checksum_file=$checksumFile" >> $env:GITHUB_OUTPUT
-          Write-Host "Release tag will be: v$version (prerelease=$isPrerelease, setup=$setupExe)"
+          Write-Host "Release tag will be: v$version (prerelease=$isPrerelease, setup=$setupExe, portable=$portableExe)"
 
       - name: Install Rust Toolchain (Free & Open Source)
         uses: dtolnay/rust-toolchain@stable
@@ -173,7 +175,7 @@ jobs:
           Write-Host "Using NSIS compiler: $makensis"
           echo "MAKENSIS_PATH=$makensis" >> $env:GITHUB_ENV
 
-      - name: Package Portable ZIP, Setup EXE & Checksums
+      - name: Package Setup EXE, Portable EXE, Portable ZIP & Checksums
         id: package
         shell: pwsh
         run: |
@@ -182,13 +184,16 @@ jobs:
           $viVersion = "${{ steps.meta.outputs.vi_version }}"
           $artifact = "${{ steps.meta.outputs.artifact }}"
           $setupExe = "${{ steps.meta.outputs.setup_exe }}"
+          $portableExe = "${{ steps.meta.outputs.portable_exe }}"
           $checksumFile = "${{ steps.meta.outputs.checksum_file }}"
           $rootDir = (Get-Location).Path
           $outDir = Join-Path $rootDir (Join-Path "dist" $artifact)
           $zipPath = Join-Path $rootDir "$artifact.zip"
           $setupPath = Join-Path $rootDir $setupExe
+          $portablePath = Join-Path $rootDir $portableExe
           $checksumPath = Join-Path $rootDir $checksumFile
           $nsiScript = Join-Path $rootDir "installer\kestrel.nsi"
+          $portableNsiScript = Join-Path $rootDir "installer\kestrel_portable.nsi"
           $iconFile = Join-Path $rootDir "assets\kestrel.ico"
 
           if (-not (Test-Path (Join-Path $rootDir "target\release\kestrel-browser.exe"))) {
@@ -196,6 +201,9 @@ jobs:
           }
           if (-not (Test-Path $nsiScript)) {
             throw "NSIS installer script missing: $nsiScript"
+          }
+          if (-not (Test-Path $portableNsiScript)) {
+            throw "NSIS portable bundle script missing: $portableNsiScript"
           }
 
           if (Test-Path $outDir) { Remove-Item $outDir -Recurse -Force }
@@ -227,28 +235,21 @@ jobs:
             "========================================="
             ""
             "HOW TO USE:"
-            "1. Recommended: Run $setupExe (single-file installer, no admin required)."
-            "   It installs kestrel-browser.exe with all required Chromium/CEF DLLs,"
-            "   Start Menu shortcut, optional Desktop shortcut, and Uninstall.exe."
-            "2. Portable: Extract ALL files from $artifact.zip into one folder and"
-            "   double-click kestrel-browser.exe. Keep libcef.dll, *.pak, *.dat, and"
-            "   locales/ in the same folder as kestrel-browser.exe."
+            "1. Setup Installer: Run $setupExe (no admin required, creates shortcuts & Uninstall.exe)."
+            "2. Portable Single-File EXE: Run $portableExe directly (no install, zero Registry writes,"
+            "   saves profile data in KestrelBrowserData\ beside the EXE)."
+            "3. Portable Folder ZIP: Extract ALL files from $artifact.zip into one folder and"
+            "   double-click kestrel-browser.exe (includes portable.flag so data stays in .\data\)."
+            "   Keep libcef.dll, *.pak, *.dat, and locales/ in the same folder as kestrel-browser.exe."
           ) | Set-Content -Path (Join-Path $outDir "README-WINDOWS.txt") -Encoding UTF8
 
           if (-not (Test-Path (Join-Path $outDir "libcef.dll")) -or -not (Test-Path (Join-Path $outDir "icudtl.dat"))) {
             throw "Release output directory missing libcef.dll or icudtl.dat."
           }
 
-          # 1) Build Portable ZIP
-          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          if (Get-Command 7z -ErrorAction SilentlyContinue) {
-            7z a -tzip "$zipPath" "$outDir\*" | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "7z failed to package $zipPath (exit code $LASTEXITCODE)" }
-          } else {
-            Compress-Archive -Path "$outDir\*" -DestinationPath $zipPath -Force
-          }
-
-          # 2) Build standalone NSIS Setup EXE Installer
+          # 1) Build standalone NSIS Setup EXE Installer (without portable.flag so it uses %LOCALAPPDATA%)
+          $portableFlagPath = Join-Path $outDir "portable.flag"
+          if (Test-Path $portableFlagPath) { Remove-Item $portableFlagPath -Force }
           if (Test-Path $setupPath) { Remove-Item $setupPath -Force }
           & $env:MAKENSIS_PATH `
             "/DAPP_VERSION=$version" `
@@ -261,32 +262,62 @@ jobs:
             throw "NSIS installer build failed (exit code $LASTEXITCODE)"
           }
 
-          # 3) Verify outputs and compute SHA-256 checksums
-          foreach ($f in @($zipPath, $setupPath)) {
+          # Add portable.flag for both Portable editions (ZIP & single-file Portable EXE)
+          Set-Content -Path $portableFlagPath -Value "portable=1" -Encoding ASCII
+
+          # 2) Build Portable Folder ZIP (with portable.flag)
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            7z a -tzip "$zipPath" "$outDir\*" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z failed to package $zipPath (exit code $LASTEXITCODE)" }
+          } else {
+            Compress-Archive -Path "$outDir\*" -DestinationPath $zipPath -Force
+          }
+
+          # 3) Build Single-File Portable EXE Bundle (NSIS self-extracting portable launcher)
+          if (Test-Path $portablePath) { Remove-Item $portablePath -Force }
+          & $env:MAKENSIS_PATH `
+            "/DAPP_VERSION=$version" `
+            "/DAPP_VI_VERSION=$viVersion" `
+            "/DSOURCE_DIR=$outDir" `
+            "/DOUT_FILE=$portablePath" `
+            "/DICON_FILE=$iconFile" `
+            "$portableNsiScript"
+          if ($LASTEXITCODE -ne 0) {
+            throw "NSIS portable EXE build failed (exit code $LASTEXITCODE)"
+          }
+
+          # 4) Verify outputs and compute SHA-256 checksums
+          foreach ($f in @($setupPath, $portablePath, $zipPath)) {
             if (-not (Test-Path $f) -or (Get-Item $f).Length -le 0) {
               throw "Expected release file missing or empty: $f"
             }
           }
           $setupHash = (Get-FileHash -Algorithm SHA256 -Path $setupPath).Hash.ToLowerInvariant()
+          $portableHash = (Get-FileHash -Algorithm SHA256 -Path $portablePath).Hash.ToLowerInvariant()
           $zipHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
           @(
             "$setupHash  $setupExe"
+            "$portableHash  $portableExe"
             "$zipHash  $artifact.zip"
           ) | Set-Content -Path $checksumPath -Encoding ASCII
 
           $setupSizeMB = [math]::Round((Get-Item $setupPath).Length / 1MB, 2)
+          $portableSizeMB = [math]::Round((Get-Item $portablePath).Length / 1MB, 2)
           $zipSizeMB = [math]::Round((Get-Item $zipPath).Length / 1MB, 2)
           Write-Host "Setup EXE: $setupExe ($setupSizeMB MB)"
+          Write-Host "Portable EXE: $portableExe ($portableSizeMB MB)"
           Write-Host "Portable ZIP: $artifact.zip ($zipSizeMB MB)"
           Write-Host "Checksums: $checksumFile"
 
-      - name: Upload Workflow Artifacts (Setup EXE + Portable ZIP + Checksums)
+      - name: Upload Workflow Artifacts (Setup EXE + Portable EXE + Portable ZIP + Checksums)
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.meta.outputs.artifact }}
           path: |
             rust-windows/${{ steps.meta.outputs.setup_exe }}
+            rust-windows/${{ steps.meta.outputs.portable_exe }}
             rust-windows/${{ steps.meta.outputs.artifact }}.zip
             rust-windows/${{ steps.meta.outputs.checksum_file }}
           if-no-files-found: error
@@ -303,12 +334,13 @@ jobs:
           $isPrerelease = "${{ steps.meta.outputs.is_prerelease }}" -eq "true"
           $artifact = "${{ steps.meta.outputs.artifact }}"
           $setupExe = "${{ steps.meta.outputs.setup_exe }}"
+          $portableExe = "${{ steps.meta.outputs.portable_exe }}"
           $checksumFile = "${{ steps.meta.outputs.checksum_file }}"
           $tag = "v$version"
           $title = "Kestrel Browser v$version (Windows x64)"
           $zipFile = "$artifact.zip"
 
-          foreach ($f in @($setupExe, $zipFile, $checksumFile)) {
+          foreach ($f in @($setupExe, $portableExe, $zipFile, $checksumFile)) {
             if (-not (Test-Path $f)) {
               throw "Release asset missing before GitHub Release upload: $f"
             }
@@ -320,13 +352,14 @@ jobs:
             ""
             "### Downloads"
             "- **Windows Setup Installer (Recommended, no admin needed):** ``$setupExe``"
-            "- **Portable Bundle (All executables & CEF DLLs included):** ``$zipFile``"
+            "- **Portable Single-File EXE Bundle (No install, data in KestrelBrowserData\\):** ``$portableExe``"
+            "- **Portable Folder ZIP (Extract & run with portable.flag):** ``$zipFile``"
             "- **SHA-256 Checksums:** ``$checksumFile``"
             ""
             "### Engine"
             "- UI: Slint 1.9 (Free & Open Source)"
             "- Browser Engine: Chromium / CEF 131 (MV2/MV3 Extension Support)"
-            "- Installer: NSIS 3 (Free & Open Source, per-user install with Uninstall.exe)"
+            "- Installer & Portable Packager: NSIS 3 (Free & Open Source)"
           ) | Set-Content -Path $notesFile -Encoding UTF8
 
           $prevPref = $ErrorActionPreference
@@ -343,11 +376,11 @@ jobs:
             Write-Host "Updating existing GitHub Release $tag..."
             gh release edit "$tag" @prereleaseArgs --title "$title" --notes-file "$notesFile"
             if ($LASTEXITCODE -ne 0) { throw "gh release edit failed (exit code $LASTEXITCODE)" }
-            gh release upload "$tag" "$setupExe" "$zipFile" "$checksumFile" --clobber
+            gh release upload "$tag" "$setupExe" "$portableExe" "$zipFile" "$checksumFile" --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed (exit code $LASTEXITCODE)" }
           } else {
             Write-Host "Creating new GitHub Release $tag..."
-            gh release create "$tag" "$setupExe" "$zipFile" "$checksumFile" @prereleaseArgs --title "$title" --notes-file "$notesFile" --target "$env:GITHUB_SHA"
+            gh release create "$tag" "$setupExe" "$portableExe" "$zipFile" "$checksumFile" @prereleaseArgs --title "$title" --notes-file "$notesFile" --target "$env:GITHUB_SHA"
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit code $LASTEXITCODE)" }
           }
 
@@ -356,7 +389,7 @@ jobs:
           $assetsJson = gh release view "$tag" --json assets
           if ($LASTEXITCODE -ne 0) { throw "Failed to verify GitHub Release $tag after upload" }
           $assets = ($assetsJson | ConvertFrom-Json).assets
-          foreach ($expectedName in @($setupExe, $zipFile, $checksumFile)) {
+          foreach ($expectedName in @($setupExe, $portableExe, $zipFile, $checksumFile)) {
             $uploaded = $assets | Where-Object { $_.name -eq $expectedName -and $_.size -gt 0 } | Select-Object -First 1
             if (-not $uploaded) {
               throw "Verification failed: $expectedName was not attached to GitHub Release $tag!"

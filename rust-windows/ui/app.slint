@@ -18,6 +18,11 @@ import {
     PasswordSiteItemData,
     SiteDataItemData,
     ExtContextMenuItemData,
+    ExtensionCommandItemData,
+    MediaTabItemData,
+    BrowserShortcutItemData,
+    ReadingListItemData,
+    PageMediaItemData,
     SvgIconButton,
     VectorIcon,
     ToggleSwitch,
@@ -49,7 +54,10 @@ import {
     IslandOptionRow,
     DialogFooter,
     FormField,
-    BackgroundGalleryPicker
+    BackgroundGalleryPicker,
+    PermissionPromptCard,
+    SegmentedTabButton,
+    SiteMediaRow
 } from "components/reusable.slint";
 
 export {
@@ -65,7 +73,11 @@ export {
     UserProfileData,
     SpeedDialItemData,
     PasswordSiteItemData,
-    ExtContextMenuItemData
+    ExtContextMenuItemData,
+    MediaTabItemData,
+    BrowserShortcutItemData,
+    ReadingListItemData,
+    PageMediaItemData
 }
 
 export component AppWindow inherits Window {
@@ -80,7 +92,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.2.2";
+    in-out property <string> app-version: "v0.8.1";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -106,11 +118,17 @@ export component AppWindow inherits Window {
     in-out property <length> dragging-origin-x: 0px;
     in-out property <int> pinned-tab-count: 0;
     in-out property <length> tab-scroll-offset: 0px;
-    private property <length> tab-strip-max-width: max(180px, root.width - (root.is-incognito-window ? 388px : 292px));
+    private property <length> tab-strip-max-width: max(200px, root.width - (root.is-incognito-window ? 402px : 304px));
     private property <int> unpinned-tab-count: max(1, root.tabs.length - root.pinned-tab-count);
     private property <length> dynamic-unpinned-tab-w: max(
-        80px,
-        min(184px, max(80px, root.tab-strip-max-width - 44px - (root.pinned-tab-count * 50px)) / root.unpinned-tab-count)
+        Theme.tab-min-width,
+        min(
+            Theme.tab-max-width,
+            max(
+                Theme.tab-min-width,
+                root.tab-strip-max-width - (Theme.tab-add-btn-size + 12px) - (root.pinned-tab-count * (Theme.tab-pinned-width + 6px))
+            ) / root.unpinned-tab-count
+        )
     );
     in-out property <[OmniboxSuggestionData]> omnibox-suggestions: [];
     in-out property <int> omnibox-selected-index: -1;
@@ -123,6 +141,26 @@ export component AppWindow inherits Window {
     in-out property <[DownloadItemData]> downloads: [];
     in-out property <int> active-downloads-count: 0;
     in-out property <[UserProfileData]> profiles: [];
+    in-out property <string> active-profile-id: "default";
+    in-out property <string> active-profile-name: "Personal";
+    in-out property <string> new-profile-name: "";
+    in-out property <[MediaTabItemData]> media-tabs: [];
+    in-out property <int> active-media-count: 0;
+    in-out property <bool> has-playing-media: false;
+    in-out property <string> data-transfer-status: "";
+    in-out property <bool> spellcheck-enabled: true;
+    in-out property <string> spellcheck-language: "en-US";
+    in-out property <string> update-repo: "";
+    in-out property <string> update-status-message: "";
+    in-out property <string> update-phase: "idle";
+    in-out property <string> update-latest-version: "";
+    in-out property <int> update-progress: 0;
+    in-out property <[BrowserShortcutItemData]> browser-shortcuts: [];
+    in-out property <[ReadingListItemData]> reading-list: [];
+    in-out property <int> reading-list-unread-count: 0;
+    in-out property <bool> memory-saver-enabled: true;
+    in-out property <int> memory-saver-timeout-minutes: 15;
+    in-out property <bool> hardware-acceleration: true;
     in-out property <[SpeedDialItemData]> speed-dials-row1: [];
     in-out property <[SpeedDialItemData]> speed-dials-row2: [];
     in-out property <[SpeedDialItemData]> speed-dials-row3: [];
@@ -147,6 +185,14 @@ export component AppWindow inherits Window {
     in-out property <string> active-ext-popup-monogram: "E";
     in-out property <length> active-ext-popup-width: 440px;
     in-out property <length> active-ext-popup-height: 440px;
+    in-out property <[ExtensionCommandItemData]> extension-commands: [];
+    in-out property <bool> side-panel-open: false;
+    in-out property <length> side-panel-width: 380px;
+    in-out property <string> side-panel-ext-id: "";
+    in-out property <string> side-panel-ext-name: "";
+    in-out property <bool> side-panel-has-icon: false;
+    in-out property <image> side-panel-icon;
+    in-out property <string> side-panel-monogram: "E";
     in-out property <string> toast-extension-id: "";
     in-out property <string> toast-extension-name: "";
     in-out property <string> toast-extension-message: "";
@@ -231,7 +277,7 @@ export component AppWindow inherits Window {
     private property <string> customize-shortcut-title: "";
     private property <string> customize-shortcut-url: "";
 
-    // Active relative popup: "", "omnibox", "site-info", "history", "clear-history", "extensions", "ext-popup", "ext-installed", "downloads", "customize", "add-shortcut", "users", "menu", "tab-menu", "tab-group-menu", "tab-manager", "url-menu", "page-menu", "cert-warning", "js-dialog", "site-permission", "external-protocol", "crash-report"
+    // Active relative popup: "", "omnibox", "site-info", "history", "clear-history", "extensions", "ext-popup", "ext-installed", "downloads", "media-hub", "customize", "add-shortcut", "users", "menu", "tab-menu", "tab-group-menu", "tab-manager", "url-menu", "reload-menu", "page-menu", "cert-warning", "js-dialog", "site-permission", "external-protocol", "crash-report"
     in-out property <string> active-panel: "";
     in-out property <string> ssl-warning-prompt-id: "";
     in-out property <string> ssl-warning-host: "";
@@ -266,6 +312,16 @@ export component AppWindow inherits Window {
     in-out property <string> site-info-perm-downloads: "ask";
     in-out property <string> site-info-status-note: "";
     in-out property <bool> site-info-needs-reload: false;
+    in-out property <string> site-info-tab: "overview";
+    in-out property <string> site-info-media-filter: "all";
+    in-out property <string> site-info-page-title: "";
+    in-out property <string> site-info-page-desc: "";
+    in-out property <bool> site-info-has-preview: false;
+    in-out property <image> site-info-preview-image;
+    in-out property <int> site-info-image-count: 0;
+    in-out property <int> site-info-file-count: 0;
+    in-out property <bool> site-info-media-loading: false;
+    in-out property <[PageMediaItemData]> site-info-media-items: [];
     in-out property <string> ext-proto-prompt-id: "";
     in-out property <string> ext-proto-scheme: "";
     in-out property <string> ext-proto-app-label: "";
@@ -306,6 +362,7 @@ export component AppWindow inherits Window {
     in-out property <bool> clipboard-has-text: false;
     in-out property <string> paste-go-label: "Paste and Go";
     in-out property <length> url-menu-anchor-x: 160px;
+    in-out property <length> reload-menu-anchor-x: 68px;
 
     in-out property <float> ctx-page-x: 160.0;
     in-out property <float> ctx-page-y: 140.0;
@@ -348,6 +405,7 @@ export component AppWindow inherits Window {
     private property <bool> ctx-is-plain-page: !root.ctx-has-link && !root.ctx-has-image && !root.ctx-page-editable && !root.ctx-has-selection;
 
     out property <bool> has-visible-popup: root.active-panel != "" && (root.active-panel != "omnibox" || root.omnibox-suggestions.length > 0);
+    out property <bool> is-modal-panel: root.active-panel == "cert-warning" || root.active-panel == "js-dialog" || root.active-panel == "external-protocol" || root.active-panel == "crash-report" || root.active-panel == "clear-history" || root.active-panel == "add-shortcut";
     out property <float> popup-rect-x: root.has-visible-popup ? popup-card.x / 1px : 0.0;
     out property <float> popup-rect-y: root.has-visible-popup ? popup-card.y / 1px : 0.0;
     out property <float> popup-rect-w: root.has-visible-popup ? popup-card.width / 1px : 0.0;
@@ -366,7 +424,7 @@ export component AppWindow inherits Window {
     out property <float> status-rect-h: root.has-visible-status ? link-preview-bar.height / 1px : 0.0;
     out property <float> status-rect-r: Theme.radius-tooltip / 1px;
     out property <bool> has-visible-tooltip: root.html-tooltip-text != "" && !root.has-visible-popup && (root.active-tab-uses-cef || root.split-tabs-enabled);
-    out property <bool> active-tab-uses-cef: !root.is-internal-page || ((root.active-page-url == Theme.url-history || root.active-page-url == Theme.url-passwords || root.active-page-url == Theme.url-site-data || root.active-page-url == Theme.url-settings || root.active-page-url == Theme.url-start || root.active-page-url == Theme.url-customize) && root.cef-runtime-ready);
+    out property <bool> active-tab-uses-cef: !root.is-internal-page || ((root.active-page-url == Theme.url-history || root.active-page-url == Theme.url-passwords || root.active-page-url == Theme.url-autofill || root.active-page-url == Theme.url-site-data || root.active-page-url == Theme.url-settings || root.active-page-url == Theme.url-start || root.active-page-url == Theme.url-customize) && root.cef-runtime-ready);
     out property <float> tooltip-rect-x: root.has-visible-tooltip ? html-tooltip-bubble.x / 1px : 0.0;
     out property <float> tooltip-rect-y: root.has-visible-tooltip ? html-tooltip-bubble.y / 1px : 0.0;
     out property <float> tooltip-rect-w: root.has-visible-tooltip ? html-tooltip-bubble.width / 1px : 0.0;
@@ -378,6 +436,8 @@ export component AppWindow inherits Window {
     callback omnibox-query-edited(string);
     callback start-search-query-edited(string);
     callback reload-requested();
+    callback hard-reload-requested();
+    callback empty-cache-hard-reload-requested();
     callback stop-load-requested();
     callback reload-tab-requested(string);
     callback copy-url-requested();
@@ -496,11 +556,22 @@ export component AppWindow inherits Window {
     callback toggle-pin-extension-requested(string);
     callback open-extension-popup-requested(string);
     callback open-extension-options-requested(string);
+    callback open-extension-side-panel-requested(string);
+    callback close-ext-side-panel-requested();
+    callback resize-ext-side-panel-requested(float);
+    callback inspect-extension-target-requested(string, string);
+    callback save-ext-command-shortcut-requested(string, string, string);
+    callback trigger-ext-command-requested(string, string);
+    callback try-extension-shortcut-requested(bool, bool, bool, string) -> bool;
     callback open-extension-popup-in-tab-requested(string);
     callback apply-extension-on-tab-requested(string);
     callback toggle-ext-incognito-requested(string, bool);
     callback toggle-ext-file-urls-requested(string, bool);
+    callback toggle-ext-user-scripts-requested(string, bool);
     callback cycle-ext-site-access-requested(string);
+    callback add-ext-specific-site-requested(string, string);
+    callback remove-ext-specific-site-requested(string, string);
+    callback open-extension-folder-requested(string);
     callback install-store-extension-requested(string);
     callback install-chromium-extension-requested(string);
     callback install-extension-archive-requested();
@@ -553,6 +624,38 @@ export component AppWindow inherits Window {
     callback split-stop-load-requested();
     callback open-split-in-main-requested();
     callback select-profile-requested(string);
+    callback create-profile-requested(string, string);
+    callback delete-profile-requested(string);
+    callback toggle-media-play-pause-requested(string);
+    callback toggle-tab-pip-requested(string);
+    callback toggle-tab-mute-by-id-requested(string);
+    callback import-bookmarks-requested();
+    callback export-bookmarks-html-requested();
+    callback export-bookmarks-json-requested();
+    callback export-history-json-requested();
+    callback export-history-csv-requested();
+    callback import-history-json-requested();
+    callback import-passwords-csv-requested();
+    callback export-passwords-csv-requested();
+    callback toggle-spellcheck-requested(bool);
+    callback set-spellcheck-language-requested(string);
+    callback save-browser-shortcut-requested(string, string);
+    callback try-browser-shortcut-requested(bool, bool, bool, string) -> bool;
+    callback check-updates-requested();
+    callback download-update-requested();
+    callback install-update-requested();
+    callback save-update-repo-requested(string);
+    callback toggle-reader-mode-requested();
+    callback save-page-pdf-requested();
+    callback capture-screenshot-requested();
+    callback sleep-tab-requested(string);
+    callback sleep-inactive-tabs-requested();
+    callback add-to-reading-list-requested();
+    callback toggle-reading-list-read-requested(string);
+    callback remove-reading-list-item-requested(string);
+    callback toggle-memory-saver-requested(bool);
+    callback set-memory-saver-timeout-requested(int);
+    callback toggle-hardware-acceleration-requested(bool);
     callback panel-changed(string);
     callback allow-cert-error-requested(string);
     callback cancel-cert-error-requested(string);
@@ -561,9 +664,13 @@ export component AppWindow inherits Window {
     callback respond-site-permission-requested(string, string, bool);
     callback reset-site-permissions-requested();
     callback open-site-info-requested();
+    callback open-site-info-for-tab-requested(string);
     callback set-site-info-permission-requested(string, string);
     callback reset-current-site-permissions-requested();
     callback clear-current-site-data-requested();
+    callback refresh-site-info-media-requested();
+    callback set-site-info-media-filter-requested(string);
+    callback download-all-site-media-requested();
     callback respond-external-protocol-requested(string, bool, bool);
     callback reset-external-protocols-requested();
     callback open-crash-report-panel-requested();
@@ -580,6 +687,7 @@ export component AppWindow inherits Window {
     callback focus-parent-window-requested();
 
     function toggle-panel(name: string) {
+        root.page-menu-more-open = false;
         if (root.active-panel == "cert-warning" && name != "cert-warning" && root.ssl-warning-prompt-id != "") {
             root.cancel-cert-error-requested(root.ssl-warning-prompt-id);
             return;
@@ -633,6 +741,17 @@ export component AppWindow inherits Window {
         root.focus-parent-window-requested();
         root.active-panel = "url-menu";
         root.panel-changed("url-menu");
+    }
+
+    function open-reload-menu(anchor-x: length) {
+        if (root.active-panel == "reload-menu") {
+            root.toggle-panel("");
+            return;
+        }
+        root.reload-menu-anchor-x = anchor-x;
+        root.focus-parent-window-requested();
+        root.active-panel = "reload-menu";
+        root.panel-changed("reload-menu");
     }
 
     public function focus-address-bar() {
@@ -753,6 +872,10 @@ export component AppWindow inherits Window {
                 root.focus-address-bar();
                 return EventResult.accept;
             }
+            if ((ev.modifiers.control && ev.modifiers.shift && (ev.text == "r" || ev.text == "R")) || (ev.modifiers.control && ev.text == Key.F5)) {
+                root.hard-reload-requested();
+                return EventResult.accept;
+            }
             if ((ev.modifiers.control && (ev.text == "r" || ev.text == "R")) || ev.text == Key.F5) {
                 root.reload-requested();
                 return EventResult.accept;
@@ -776,6 +899,14 @@ export component AppWindow inherits Window {
             if (ev.modifiers.alt && ev.text == Key.RightArrow) {
                 root.go-forward-requested();
                 return EventResult.accept;
+            }
+            if ((ev.modifiers.control || ev.modifiers.alt) && ev.text != "") {
+                if (root.try-browser-shortcut-requested(ev.modifiers.control, ev.modifiers.shift, ev.modifiers.alt, ev.text)) {
+                    return EventResult.accept;
+                }
+                if (root.try-extension-shortcut-requested(ev.modifiers.control, ev.modifiers.shift, ev.modifiers.alt, ev.text)) {
+                    return EventResult.accept;
+                }
             }
             return EventResult.reject;
         }
@@ -899,14 +1030,18 @@ export component AppWindow inherits Window {
                             spacing: 4px;
 
                             if tab-island.tabs-overflow : SvgIconButton {
-                                width: 22px;
+                                width: Theme.tab-scroll-btn-size;
                                 height: Theme.tab-item-height;
-                                corner-radius: Theme.tab-item-radius;
+                                corner-radius: Theme.tab-manager-radius;
                                 icon-commands: RemixIcons.arrow-left-s-line;
-                                icon-size: 14px;
+                                icon-size: 15px;
+                                subtle-surface: true;
                                 enabled: tab-island.clamped-scroll-x < -1px;
                                 clicked => {
-                                    root.tab-scroll-offset = min(0px, tab-island.clamped-scroll-x + max(150px, tab-viewport.width * 0.65));
+                                    root.tab-scroll-offset = min(
+                                        0px,
+                                        tab-island.clamped-scroll-x + max(Theme.tab-min-width + Theme.tab-item-gap, tab-viewport.width * 0.65)
+                                    );
                                 }
                             }
 
@@ -969,11 +1104,17 @@ export component AppWindow inherits Window {
                                                     if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
                                                         root.toggle-panel("");
                                                     }
+                                                    if (root.tabs.length <= 4) {
+                                                        root.tab-scroll-offset = 0px;
+                                                    }
                                                     root.close-tab-requested(id);
                                                 }
                                                 middle-clicked(id) => {
                                                     if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
                                                         root.toggle-panel("");
+                                                    }
+                                                    if (root.tabs.length <= 4) {
+                                                        root.tab-scroll-offset = 0px;
                                                     }
                                                     root.close-tab-requested(id);
                                                 }
@@ -997,7 +1138,7 @@ export component AppWindow inherits Window {
                                                     root.dragging-tab-id = t.id;
                                                     root.dragging-tab-index = start-idx;
                                                     root.drag-target-index = start-idx;
-                                                    root.drag-slot-width = max(44px, slot-w);
+                                                    root.drag-slot-width = max(Theme.tab-pinned-width, slot-w);
                                                     root.drag-offset-x = 0px;
                                                     root.dragging-origin-x = slot-abs-x - tabs-row.absolute-position.x;
                                                 }
@@ -1025,7 +1166,7 @@ export component AppWindow inherits Window {
 
                                         if root.dragging-tab-id != "" : FloatingTabGhost {
                                             tab: root.dragging-tab;
-                                            ghost-width: max(44px, root.drag-slot-width - Theme.space-2xs);
+                                            ghost-width: max(Theme.tab-pinned-width, root.drag-slot-width - Theme.space-2xs);
                                             ghost-x: root.dragging-origin-x + root.drag-offset-x;
                                         }
                                     }
@@ -1035,31 +1176,32 @@ export component AppWindow inherits Window {
                                 if tab-island.tabs-overflow && tab-island.clamped-scroll-x < -1px : Rectangle {
                                     x: 0px;
                                     y: 0px;
-                                    width: 14px;
+                                    width: Theme.tab-scroll-fade-width;
                                     height: parent.height;
                                     background: @linear-gradient(90deg, Theme.bg-chrome 0%, transparent 100%);
                                 }
 
                                 if tab-island.tabs-overflow && tab-island.clamped-scroll-x > -tab-island.max-tab-scroll + 1px : Rectangle {
-                                    x: max(0px, parent.width - 14px);
+                                    x: max(0px, parent.width - Theme.tab-scroll-fade-width);
                                     y: 0px;
-                                    width: 14px;
+                                    width: Theme.tab-scroll-fade-width;
                                     height: parent.height;
                                     background: @linear-gradient(270deg, Theme.bg-chrome 0%, transparent 100%);
                                 }
                             }
 
                             if tab-island.tabs-overflow : SvgIconButton {
-                                width: 22px;
+                                width: Theme.tab-scroll-btn-size;
                                 height: Theme.tab-item-height;
-                                corner-radius: Theme.tab-item-radius;
+                                corner-radius: Theme.tab-manager-radius;
                                 icon-commands: RemixIcons.arrow-right-s-line;
-                                icon-size: 14px;
+                                icon-size: 15px;
+                                subtle-surface: true;
                                 enabled: tab-island.clamped-scroll-x > -tab-island.max-tab-scroll + 1px;
                                 clicked => {
                                     root.tab-scroll-offset = max(
                                         -tab-island.max-tab-scroll,
-                                        tab-island.clamped-scroll-x - max(150px, tab-viewport.width * 0.65)
+                                        tab-island.clamped-scroll-x - max(Theme.tab-min-width + Theme.tab-item-gap, tab-viewport.width * 0.65)
                                     );
                                 }
                             }
@@ -1270,9 +1412,10 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            SvgIconButton {
+                            reload-btn := SvgIconButton {
                                 corner-radius: 14px;
                                 icon-size: 15px;
+                                long-press-enabled: true;
                                 icon-commands: root.is-page-loading ? RemixIcons.close-line : RemixIcons.refresh-line;
                                 clicked => {
                                     root-scope.focus();
@@ -1281,6 +1424,12 @@ export component AppWindow inherits Window {
                                     } else {
                                         root.reload-requested();
                                     }
+                                }
+                                right-clicked => {
+                                    root.open-reload-menu(68px);
+                                }
+                                long-pressed => {
+                                    root.open-reload-menu(68px);
                                 }
                             }
 
@@ -1670,6 +1819,22 @@ export component AppWindow inherits Window {
                                 clicked => { root.toggle-panel("extensions"); }
                             }
 
+                            if root.side-panel-open || root.side-panel-ext-id != "" : SvgIconButton {
+                                width: 26px;
+                                height: 26px;
+                                corner-radius: 13px;
+                                icon-size: 14px;
+                                icon-commands: RemixIcons.window-line;
+                                active: root.side-panel-open;
+                                clicked => {
+                                    if (root.side-panel-open) {
+                                        root.close-ext-side-panel-requested();
+                                    } else if (root.side-panel-ext-id != "") {
+                                        root.open-extension-side-panel-requested(root.side-panel-ext-id);
+                                    }
+                                }
+                            }
+
                             Rectangle {
                                 width: 26px;
                                 height: 26px;
@@ -1726,6 +1891,60 @@ export component AppWindow inherits Window {
                                 icon-commands: RemixIcons.history-line;
                                 active: root.active-panel == "history" || root.active-panel == "clear-history" || root.active-page-url == Theme.url-history;
                                 clicked => { root.toggle-panel("history"); }
+                            }
+
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                background: transparent;
+
+                                SvgIconButton {
+                                    width: 26px;
+                                    height: 26px;
+                                    corner-radius: 13px;
+                                    icon-size: 15px;
+                                    icon-commands: root.has-playing-media ? RemixIcons.pause-line : RemixIcons.play-line;
+                                    active: root.active-panel == "media-hub" || root.has-playing-media;
+                                    clicked => { root.toggle-panel("media-hub"); }
+                                }
+
+                                if root.has-playing-media : Rectangle {
+                                    x: 18px;
+                                    y: 3px;
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: Theme.radius-dot;
+                                    background: Theme.accent-primary;
+                                    border-width: 1px;
+                                    border-color: Theme.bg-canvas;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                background: transparent;
+
+                                SvgIconButton {
+                                    width: 26px;
+                                    height: 26px;
+                                    corner-radius: 13px;
+                                    icon-size: 15px;
+                                    icon-commands: RemixIcons.file-text-line;
+                                    active: root.active-panel == "reading-list";
+                                    clicked => { root.toggle-panel("reading-list"); }
+                                }
+
+                                if root.reading-list-unread-count > 0 : Rectangle {
+                                    x: 18px;
+                                    y: 3px;
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: Theme.radius-dot;
+                                    background: Theme.accent-primary;
+                                    border-width: 1px;
+                                    border-color: Theme.bg-canvas;
+                                }
                             }
 
                             SvgIconButton {
@@ -1970,6 +2189,7 @@ export component AppWindow inherits Window {
                         height: 100%;
                         active-page: root.active-page-url == Theme.url-store ? "store" : "installed";
                         filtered-extensions: root.filtered-extensions;
+                        command-items: root.extension-commands;
                         store-items: root.store-items;
                         active-extension-count: root.active-extension-count;
                         developer-mode: root.developer-mode;
@@ -1991,10 +2211,19 @@ export component AppWindow inherits Window {
                         toggle-pin-extension(id) => { root.toggle-pin-extension-requested(id); }
                         open-extension-popup(id) => { root.open-extension-popup-requested(id); }
                         open-extension-options(id) => { root.open-extension-options-requested(id); }
+                        open-extension-side-panel(id) => { root.open-extension-side-panel-requested(id); }
+                        inspect-extension-service-worker(id) => { root.inspect-extension-target-requested(id, "bg"); }
+                        save-command-shortcut(eid, cname, sc) => { root.save-ext-command-shortcut-requested(eid, cname, sc); }
+                        trigger-command(eid, cname) => { root.trigger-ext-command-requested(eid, cname); }
                         uninstall-extension(id) => { root.uninstall-extension-requested(id); }
                         toggle-ext-incognito(id, val) => { root.toggle-ext-incognito-requested(id, val); }
                         toggle-ext-file-urls(id, val) => { root.toggle-ext-file-urls-requested(id, val); }
+                        toggle-ext-user-scripts(id, val) => { root.toggle-ext-user-scripts-requested(id, val); }
                         cycle-ext-site-access(id) => { root.cycle-ext-site-access-requested(id); }
+                        add-ext-specific-site(id, site) => { root.add-ext-specific-site-requested(id, site); }
+                        remove-ext-specific-site(id, site) => { root.remove-ext-specific-site-requested(id, site); }
+                        open-extension-folder(id) => { root.open-extension-folder-requested(id); }
+                        copy-text(txt) => { root.copy-text-requested(txt); }
                         install-store-extension(id) => { root.install-store-extension-requested(id); }
                         install-chromium-extension(target) => { root.install-chromium-extension-requested(target); }
                     }
@@ -2058,6 +2287,9 @@ export component AppWindow inherits Window {
                         bookmarks-search-edited(q) => { root.bookmarks-search-edited(q); }
                         add-bookmark-manual(u, t) => { root.add-bookmark-manual-requested(u, t); }
                         remove-bookmark(url) => { root.remove-bookmark-requested(url); }
+                        import-bookmarks => { root.import-bookmarks-requested(); }
+                        export-bookmarks-html => { root.export-bookmarks-html-requested(); }
+                        export-bookmarks-json => { root.export-bookmarks-json-requested(); }
                         downloads-search-edited(q) => { root.downloads-search-edited(q); }
                         downloads-filter-changed(f) => { root.downloads-filter-changed(f); }
                         download-url-requested(u) => { root.download-url-requested(u); }
@@ -2370,6 +2602,123 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+
+                // Native Resizable Extension Side Panel (__ext_side_panel__)
+                if root.side-panel-open : Rectangle {
+                    width: 4px;
+                    background: sp-drag.has-hover || sp-drag.pressed ? Theme.accent-primary.with-alpha(0.45) : Theme.border-hairline;
+                    animate background { duration: Theme.anim-fast; }
+
+                    sp-drag := TouchArea {
+                        property <length> drag-start-w: 380px;
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: col-resize;
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down) {
+                                self.drag-start-w = root.side-panel-width;
+                            }
+                        }
+                        moved => {
+                            if (self.pressed) {
+                                root.resize-ext-side-panel-requested((self.drag-start-w - (self.mouse-x - self.pressed-x)) / 1px);
+                            }
+                        }
+                    }
+                }
+
+                if root.side-panel-open : Rectangle {
+                    width: max(280px, min(620px, root.side-panel-width));
+                    background: Theme.bg-card;
+                    clip: true;
+
+                    VerticalLayout {
+                        spacing: 0px;
+
+                        // Side Panel Header (Icon + Name + Inspect + Close)
+                        Rectangle {
+                            height: 40px;
+                            background: Theme.bg-chrome;
+                            border-width: Theme.border-thin;
+                            border-color: Theme.border-hairline;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 6px;
+                                spacing: 6px;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 22px;
+                                        height: 22px;
+                                        border-radius: Theme.radius-sm;
+                                        background: Theme.accent-subtle;
+
+                                        if root.side-panel-has-icon : Image {
+                                            source: root.side-panel-icon;
+                                            width: 14px;
+                                            height: 14px;
+                                            x: 4px;
+                                            y: 4px;
+                                            image-fit: contain;
+                                        }
+
+                                        if !root.side-panel-has-icon : Text {
+                                            text: root.side-panel-monogram;
+                                            color: Theme.accent-primary;
+                                            font-size: Theme.font-2xs;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.side-panel-ext-name != "" ? root.side-panel-ext-name : "Side Panel";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.font-ui;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 2px;
+
+                                        SvgIconButton {
+                                            width: 24px;
+                                            height: 24px;
+                                            corner-radius: 6px;
+                                            icon-size: 13px;
+                                            icon-commands: RemixIcons.code-s-slash-line;
+                                            clicked => { root.inspect-extension-target-requested(root.side-panel-ext-id, "side_panel"); }
+                                        }
+
+                                        SvgIconButton {
+                                            width: 24px;
+                                            height: 24px;
+                                            corner-radius: 6px;
+                                            icon-size: 13px;
+                                            icon-commands: RemixIcons.close-line;
+                                            clicked => { root.close-ext-side-panel-requested(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Native CEF __ext_side_panel__ host region
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Theme.bg-canvas;
+                        }
+                    }
+                }
                 }
             }
         }
@@ -2473,17 +2822,23 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Click-outside scrim closes any open relative popup
-        if root.has-visible-popup : TouchArea {
+        // Click-outside scrim closes any open overlay; true modal dialogs use a subtle dimmed backdrop.
+        if root.has-visible-popup : Rectangle {
             x: 0px;
-            y: root.is-fullscreen ? 0px : (
+            y: (root.is-fullscreen || root.is-modal-panel || root.active-panel == "page-menu") ? 0px : (
                 (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager")
                     ? Theme.top-bar-height
                     : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px))
             );
             width: 100%;
             height: parent.height - self.y;
-            clicked => { root.toggle-panel(""); }
+            background: root.is-modal-panel ? Theme.scrim-modal : transparent;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => { root.toggle-panel(""); }
+            }
         }
 
         // Relative floating popup anchored beneath Omnibox / Context Menus / Tab Manager / Extensions / Downloads / Users / 3-Dot
@@ -2493,14 +2848,17 @@ export component AppWindow inherits Window {
             width: root.active-panel == "page-menu" ? 268px :
                    root.active-panel == "tab-menu" ? 256px :
                    root.active-panel == "url-menu" ? 244px :
+                   root.active-panel == "reload-menu" ? 276px :
                    root.active-panel == "tab-group-menu" ? 290px :
                    root.active-panel == "tab-manager" ? 356px :
-                   root.active-panel == "site-info" ? 316px :
+                   root.active-panel == "site-info" ? 392px :
                    root.active-panel == "omnibox" ? max(320px, min(680px, root.width - (root.show-home-button ? 132px : 102px) - 180px)) :
                    root.active-panel == "ext-popup" ? (root.active-ext-popup-has-html ? min(max(260px, root.active-ext-popup-width + 2px), min(802px, root.width - 24px)) : 360px) :
                    root.active-panel == "extensions" ? 344px :
                    root.active-panel == "ext-installed" ? 336px :
                    root.active-panel == "downloads" ? 356px :
+                   root.active-panel == "media-hub" ? 356px :
+                   root.active-panel == "reading-list" ? 356px :
                    root.active-panel == "passwords" ? 344px :
                    root.active-panel == "save-login" ? 336px :
                    root.active-panel == "history" ? 368px :
@@ -2509,15 +2867,15 @@ export component AppWindow inherits Window {
                    root.active-panel == "add-shortcut" ? min(380px, root.width - 32px) :
                    root.active-panel == "cert-warning" ? 430px :
                    root.active-panel == "js-dialog" ? 420px :
-                   root.active-panel == "site-permission" ? 420px :
+                   root.active-panel == "site-permission" ? min(376px, root.width - 24px) :
                    root.active-panel == "external-protocol" ? 430px :
                    root.active-panel == "crash-report" ? min(560px, root.width - 32px) :
-                   root.active-panel == "users" ? 264px :
+                   root.active-panel == "users" ? 296px :
                    root.active-panel == "menu" ? 292px :
                                                    320px;
             height: root.has-ext-popup-view
                 ? root.ext-popup-card-height
-                : min(max(165px, root.height - 92px), popup-body.preferred-height);
+                : min(max(120px, root.height - 92px), popup-body.preferred-height);
             y: root.active-panel == "customize"
                 ? max((root.is-fullscreen ? 12px : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 8px)), root.height - self.height - 62px)
                 : (root.active-panel == "add-shortcut"
@@ -2527,7 +2885,7 @@ export component AppWindow inherits Window {
                         : (root.is-fullscreen
                             ? 12px
                             : ((root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager") ? (Theme.top-bar-height + 4px) :
-                               (root.active-panel == "url-menu" || root.active-panel == "site-info") ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
+                               (root.active-panel == "url-menu" || root.active-panel == "reload-menu" || root.active-panel == "site-info" || root.active-panel == "site-permission") ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
                                root.active-panel == "omnibox"   ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
                                                                   (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 6px)))));
             x: root.active-panel == "tab-menu"
@@ -2536,29 +2894,33 @@ export component AppWindow inherits Window {
                     ? max(8px, min(root.width - self.width - 8px, root.group-menu-anchor-x - 16px))
                     : (root.active-panel == "tab-manager"
                         ? max(8px, min(root.width - self.width - 8px, root.width - self.width - 126px))
-                        : ((root.active-panel == "cert-warning" || root.active-panel == "js-dialog" || root.active-panel == "site-permission" || root.active-panel == "external-protocol" || root.active-panel == "crash-report" || root.active-panel == "add-shortcut")
+                        : ((root.active-panel == "cert-warning" || root.active-panel == "js-dialog" || root.active-panel == "external-protocol" || root.active-panel == "crash-report" || root.active-panel == "add-shortcut")
                             ? max(8px, (root.width - self.width) / 2)
                             : (root.active-panel == "url-menu"
                                 ? max(8px, min(root.width - self.width - 8px, root.url-menu-anchor-x - 16px))
-                                : (root.active-panel == "page-menu"
-                                    ? max(8px, min(root.width - self.width - 8px, root.ctx-page-x * 1px))
-                                    : ((root.active-panel == "omnibox" || root.active-panel == "site-info")
-                                        ? max(8px, min(root.width - self.width - 8px, root.show-home-button ? 132px : 102px))
-                                        : max(12px, min(root.width - self.width - 8px,
-                                            (root.active-panel == "extensions" || root.active-panel == "ext-popup" || root.active-panel == "ext-installed") ? root.width - self.width - 162px :
-                                            root.active-panel == "downloads"  ? root.width - self.width - 134px :
-                                            (root.active-panel == "passwords" || root.active-panel == "save-login") ? root.width - self.width - 122px :
-                                            (root.active-panel == "history" || root.active-panel == "clear-history") ? root.width - self.width - 106px :
-                                            root.active-panel == "customize"  ? root.width - self.width - 20px :
-                                            root.active-panel == "users"      ? root.width - self.width - 40px :
-                                                                                root.width - self.width - 8px))))))));
+                                : (root.active-panel == "reload-menu"
+                                    ? max(8px, min(root.width - self.width - 8px, root.reload-menu-anchor-x))
+                                    : (root.active-panel == "page-menu"
+                                        ? max(8px, min(root.width - self.width - 8px, root.ctx-page-x * 1px))
+                                        : ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "site-permission")
+                                            ? max(8px, min(root.width - self.width - 8px, root.show-home-button ? 132px : 102px))
+                                            : max(12px, min(root.width - self.width - 8px,
+                                                (root.active-panel == "extensions" || root.active-panel == "ext-popup" || root.active-panel == "ext-installed") ? root.width - self.width - 162px :
+                                                root.active-panel == "downloads"  ? root.width - self.width - 134px :
+                                                root.active-panel == "media-hub"  ? root.width - self.width - 78px :
+                                                root.active-panel == "reading-list" ? root.width - self.width - 52px :
+                                                (root.active-panel == "passwords" || root.active-panel == "save-login") ? root.width - self.width - 122px :
+                                                (root.active-panel == "history" || root.active-panel == "clear-history") ? root.width - self.width - 106px :
+                                                root.active-panel == "customize"  ? root.width - self.width - 20px :
+                                                root.active-panel == "users"      ? root.width - self.width - 40px :
+                                                                                    root.width - self.width - 8px)))))))));
 
             popup-body := VerticalLayout {
                 padding: root.active-panel == "ext-popup" ? 0px :
-                         ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? Theme.popup-padding-menu :
+                         ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "reload-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? Theme.popup-padding-menu :
                           root.active-panel == "tab-manager" ? Theme.popup-padding-compact : Theme.popup-padding-panel);
                 spacing: root.active-panel == "ext-popup" ? 0px :
-                         ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? Theme.popup-item-spacing : Theme.popup-section-spacing);
+                         ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "reload-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? Theme.popup-item-spacing : Theme.popup-section-spacing);
                 alignment: start;
 
                 // OMNIBOX SUGGESTIONS
@@ -2765,6 +3127,14 @@ export component AppWindow inherits Window {
                     }
                     if !root.context-tab-is-start : MenuRowButton {
                         compact: true;
+                        icon-commands: RemixIcons.image-line;
+                        title: "Site details & media";
+                        clicked => {
+                            root.open-site-info-for-tab-requested(root.context-tab-id);
+                        }
+                    }
+                    if !root.context-tab-is-start : MenuRowButton {
+                        compact: true;
                         icon-commands: RemixIcons.file-copy-line;
                         title: "Copy Tab URL";
                         clicked => {
@@ -2778,6 +3148,15 @@ export component AppWindow inherits Window {
                         title: "Open in Split View";
                         clicked => {
                             root.open-tab-in-split-requested(root.context-tab-id);
+                            root.toggle-panel("");
+                        }
+                    }
+                    if !root.context-tab-is-start && !root.context-tab-pinned : MenuRowButton {
+                        compact: true;
+                        icon-commands: RemixIcons.pause-line;
+                        title: "Put Tab to Sleep";
+                        clicked => {
+                            root.sleep-tab-requested(root.context-tab-id);
                             root.toggle-panel("");
                         }
                     }
@@ -3680,6 +4059,42 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // REFRESH BUTTON HOLD / RIGHT-CLICK MENU (Edge/Brave/Chrome style)
+                if root.active-panel == "reload-menu" : VerticalLayout {
+                    spacing: 1px;
+
+                    MenuRowButton {
+                        compact: true;
+                        icon-commands: RemixIcons.refresh-line;
+                        title: "Normal Reload";
+                        shortcut: "Ctrl+R";
+                        clicked => {
+                            root.reload-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuRowButton {
+                        compact: true;
+                        icon-commands: RemixIcons.refresh-line;
+                        title: "Hard Reload";
+                        shortcut: "Ctrl+Shift+R";
+                        clicked => {
+                            root.hard-reload-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                    MenuDivider {}
+                    MenuRowButton {
+                        compact: true;
+                        icon-commands: RemixIcons.delete-bin-line;
+                        title: "Empty Cache and Hard Reload";
+                        clicked => {
+                            root.empty-cache-hard-reload-requested();
+                            root.toggle-panel("");
+                        }
+                    }
+                }
+
                 // URL BAR RIGHT-CLICK CONTEXT MENU
                 if root.active-panel == "url-menu" : VerticalLayout {
                     spacing: 1px;
@@ -3765,23 +4180,24 @@ export component AppWindow inherits Window {
                     if !root.is-internal-page : MenuRowButton {
                         compact: true;
                         icon-commands: RemixIcons.shield-check-line;
-                        title: "Site info & permissions";
+                        title: "Site details & media";
                         clicked => {
                             root.open-site-info-requested();
                         }
                     }
                 }
 
-                // SITE MANAGEMENT & PERMISSIONS POPOVER (Address bar Lock/Info icon)
+                // YANDEX-STYLE MODERN MINIMAL SITE DETAILS, PREVIEW & MEDIA POPOVER
                 if root.active-panel == "site-info" : VerticalLayout {
-                    spacing: 2px;
+                    spacing: 6px;
+                    padding: 2px;
 
                     DrawerHeader {
                         compact: true;
                         title: root.site-info-host != "" ? root.site-info-host : "Kestrel Browser";
                         subtitle: root.site-info-is-internal
                             ? "Internal Kestrel page"
-                            : (root.site-info-is-secure ? "Connection is secure (HTTPS)" : "Not secure (HTTP)");
+                            : (root.site-info-is-secure ? "Connection is secure · HTTPS" : "Not secure · HTTP");
                         subtitle-color: root.site-info-is-internal
                             ? Theme.text-secondary
                             : (root.site-info-is-secure ? Theme.status-success : Theme.status-warning);
@@ -3805,9 +4221,8 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             padding-left: 8px;
                             padding-right: 8px;
-                            spacing: 6px;
                             Text {
-                                text: "Incognito · Permissions apply to this session only";
+                                text: "Incognito · Session only";
                                 color: Theme.incognito-text;
                                 font-size: Theme.font-xs;
                                 font-weight: Theme.weight-medium;
@@ -3817,22 +4232,400 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if !root.site-info-is-internal : VerticalLayout {
-                        spacing: 1px;
+                    // Clean 3-tab segmented switcher (Overview / Media / Permissions)
+                    if !root.site-info-is-internal : Rectangle {
+                        height: 30px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-surface-hover;
+
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 3px;
+
+                            SegmentedTabButton {
+                                horizontal-stretch: 1;
+                                label: "Overview";
+                                active: root.site-info-tab == "overview" || root.site-info-tab == "";
+                                clicked => { root.site-info-tab = "overview"; }
+                            }
+                            SegmentedTabButton {
+                                horizontal-stretch: 1;
+                                label: (root.site-info-image-count + root.site-info-file-count) > 0
+                                    ? "Media (" + (root.site-info-image-count + root.site-info-file-count) + ")"
+                                    : "Media";
+                                active: root.site-info-tab == "media";
+                                clicked => { root.site-info-tab = "media"; }
+                            }
+                            SegmentedTabButton {
+                                horizontal-stretch: 1;
+                                label: "Permissions";
+                                active: root.site-info-tab == "permissions";
+                                clicked => { root.site-info-tab = "permissions"; }
+                            }
+                        }
+                    }
+
+                    // TAB 1: OVERVIEW (Page Preview Banner + Metrics + Quick Actions)
+                    if root.site-info-is-internal || root.site-info-tab == "overview" || root.site-info-tab == "" : VerticalLayout {
+                        spacing: 6px;
+
+                        if !root.site-info-is-internal : Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-surface;
+                            border-width: Theme.border-thin;
+                            border-color: Theme.border-hairline;
+                            clip: true;
+
+                            VerticalLayout {
+                                spacing: 0px;
+
+                                // 16:9 minimal preview banner
+                                Rectangle {
+                                    height: 118px;
+                                    background: Theme.bg-popover-muted;
+                                    clip: true;
+
+                                    if root.site-info-has-preview : Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: root.site-info-preview-image;
+                                        image-fit: cover;
+                                    }
+
+                                    if !root.site-info-has-preview : VerticalLayout {
+                                        alignment: center;
+                                        spacing: 4px;
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            VectorIcon {
+                                                width: 28px;
+                                                height: 28px;
+                                                icon-size: 22px;
+                                                icon-commands: RemixIcons.global-line;
+                                                icon-color: Theme.text-muted;
+                                            }
+                                        }
+                                        Text {
+                                            text: root.site-info-media-loading ? "Generating preview..." : root.site-info-host;
+                                            color: Theme.text-muted;
+                                            font-size: Theme.font-xs;
+                                            horizontal-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                // Page title & description caption
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 3px;
+
+                                    Text {
+                                        text: root.site-info-page-title != "" ? root.site-info-page-title : root.site-info-host;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-ui;
+                                        font-weight: Theme.weight-semibold;
+                                        overflow: elide;
+                                    }
+
+                                    if root.site-info-page-desc != "" : Text {
+                                        text: root.site-info-page-desc;
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+
+                                    // Compact 3-cell stats strip
+                                    HorizontalLayout {
+                                        padding-top: 6px;
+                                        spacing: 6px;
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 40px;
+                                            border-radius: Theme.radius-sm;
+                                            background: Theme.bg-popover-muted;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                spacing: 1px;
+                                                Text {
+                                                    text: root.site-info-image-count;
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: Theme.weight-bold;
+                                                    horizontal-alignment: center;
+                                                }
+                                                Text {
+                                                    text: "Images";
+                                                    color: Theme.text-muted;
+                                                    font-size: Theme.font-2xs;
+                                                    horizontal-alignment: center;
+                                                }
+                                            }
+
+                                            TouchArea {
+                                                width: 100%;
+                                                height: 100%;
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.site-info-tab = "media";
+                                                    root.set-site-info-media-filter-requested("image");
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 40px;
+                                            border-radius: Theme.radius-sm;
+                                            background: Theme.bg-popover-muted;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                spacing: 1px;
+                                                Text {
+                                                    text: root.site-info-file-count;
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: Theme.weight-bold;
+                                                    horizontal-alignment: center;
+                                                }
+                                                Text {
+                                                    text: "Files & Media";
+                                                    color: Theme.text-muted;
+                                                    font-size: Theme.font-2xs;
+                                                    horizontal-alignment: center;
+                                                }
+                                            }
+
+                                            TouchArea {
+                                                width: 100%;
+                                                height: 100%;
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.site-info-tab = "media";
+                                                    root.set-site-info-media-filter-requested("file");
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 40px;
+                                            border-radius: Theme.radius-sm;
+                                            background: Theme.bg-popover-muted;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                spacing: 1px;
+                                                Text {
+                                                    text: root.site-info-is-secure ? "HTTPS" : "HTTP";
+                                                    color: root.site-info-is-secure ? Theme.status-success : Theme.status-warning;
+                                                    font-size: Theme.font-sm;
+                                                    font-weight: Theme.weight-bold;
+                                                    horizontal-alignment: center;
+                                                }
+                                                Text {
+                                                    text: root.site-info-is-secure ? "Encrypted" : "Plaintext";
+                                                    color: Theme.text-muted;
+                                                    font-size: Theme.font-2xs;
+                                                    horizontal-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !root.site-info-is-internal : MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.image-line;
+                            title: (root.site-info-image-count + root.site-info-file-count) > 0
+                                ? "Inspect images, dimensions & downloads (" + (root.site-info-image-count + root.site-info-file-count) + ")"
+                                : "Inspect images & direct download links";
+                            clicked => {
+                                root.site-info-tab = "media";
+                                root.set-site-info-media-filter-requested("all");
+                            }
+                        }
 
                         MenuDivider {}
 
-                        HorizontalLayout {
-                            height: 18px;
-                            padding-left: 8px;
-                            Text {
-                                text: "Permissions";
-                                color: Theme.text-muted;
-                                font-size: Theme.font-xs;
-                                font-weight: Theme.weight-semibold;
-                                vertical-alignment: center;
+                        VerticalLayout {
+                            spacing: 1px;
+
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.file-copy-line;
+                                title: "Copy page URL";
+                                enabled: !root.site-info-is-internal;
+                                clicked => {
+                                    root.copy-url-requested();
+                                    root.toggle-panel("");
+                                }
+                            }
+
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: root.is-bookmarked ? RemixIcons.star-fill : RemixIcons.star-line;
+                                title: root.is-bookmarked ? "Remove bookmark" : "Bookmark this page";
+                                active: root.is-bookmarked;
+                                enabled: !root.site-info-is-internal;
+                                clicked => {
+                                    root.toggle-bookmark-requested();
+                                    root.toggle-panel("");
+                                }
+                            }
+
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.refresh-line;
+                                title: "Reload page";
+                                shortcut: "Ctrl+R";
+                                enabled: !root.site-info-is-internal;
+                                clicked => {
+                                    root.reload-requested();
+                                    root.toggle-panel("");
+                                }
+                            }
+
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.settings-3-line;
+                                title: "All site settings";
+                                clicked => {
+                                    root.navigate-requested(Theme.url-settings);
+                                    root.toggle-panel("");
+                                }
                             }
                         }
+                    }
+
+                    // TAB 2: MEDIA (Image previews, dimensions, format, size & direct download links)
+                    if !root.site-info-is-internal && root.site-info-tab == "media" : VerticalLayout {
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: space-between;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 28px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-surface-hover;
+
+                                HorizontalLayout {
+                                    padding: 2px;
+                                    spacing: 2px;
+
+                                    SegmentedTabButton {
+                                        horizontal-stretch: 1;
+                                        height: 24px;
+                                        label: "All";
+                                        active: root.site-info-media-filter == "all" || root.site-info-media-filter == "";
+                                        clicked => { root.set-site-info-media-filter-requested("all"); }
+                                    }
+                                    SegmentedTabButton {
+                                        horizontal-stretch: 1;
+                                        height: 24px;
+                                        label: "Images";
+                                        active: root.site-info-media-filter == "image";
+                                        clicked => { root.set-site-info-media-filter-requested("image"); }
+                                    }
+                                    SegmentedTabButton {
+                                        horizontal-stretch: 1;
+                                        height: 24px;
+                                        label: "Files";
+                                        active: root.site-info-media-filter == "file";
+                                        clicked => { root.set-site-info-media-filter-requested("file"); }
+                                    }
+                                }
+                            }
+
+                            SvgIconButton {
+                                width: 28px;
+                                height: 28px;
+                                corner-radius: Theme.radius-sm;
+                                icon-size: 14px;
+                                icon-commands: RemixIcons.refresh-line;
+                                clicked => { root.refresh-site-info-media-requested(); }
+                            }
+
+                            if root.site-info-media-items.length > 0 : CompactActionButton {
+                                height: 28px;
+                                min-width: 78px;
+                                primary: true;
+                                label: "Save All";
+                                clicked => { root.download-all-site-media-requested(); }
+                            }
+                        }
+
+                        if root.site-info-media-items.length == 0 : Rectangle {
+                            height: 120px;
+                            border-radius: Theme.radius-md;
+                            background: Theme.bg-surface;
+                            border-width: Theme.border-thin;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    VectorIcon {
+                                        width: 24px;
+                                        height: 24px;
+                                        icon-size: 20px;
+                                        icon-commands: RemixIcons.image-line;
+                                        icon-color: Theme.text-muted;
+                                    }
+                                }
+                                Text {
+                                    text: root.site-info-media-loading
+                                        ? "Scanning images & download links..."
+                                        : "No media or direct download links found";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.font-xs;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+
+                        if root.site-info-media-items.length > 0 : ScrollView {
+                            height: min(320px, max(140px, root.height - 290px));
+
+                            VerticalLayout {
+                                spacing: 6px;
+                                padding-right: 10px;
+                                alignment: start;
+
+                                for m in root.site-info-media-items : SiteMediaRow {
+                                    item: m;
+                                    open-requested(u) => {
+                                        root.open-url-new-tab-requested(u);
+                                        root.toggle-panel("");
+                                    }
+                                    copy-requested(u) => {
+                                        root.copy-text-requested(u);
+                                        root.site-info-status-note = "Direct link copied to clipboard";
+                                        root.site-info-needs-reload = false;
+                                    }
+                                    download-requested(u) => {
+                                        root.download-url-requested(u);
+                                        root.site-info-status-note = "Started download";
+                                        root.site-info-needs-reload = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 3: PERMISSIONS & SITE DATA
+                    if !root.site-info-is-internal && root.site-info-tab == "permissions" : VerticalLayout {
+                        spacing: 1px;
 
                         SitePermissionRow {
                             label: "Camera";
@@ -3889,6 +4682,37 @@ export component AppWindow inherits Window {
                             active: root.active-tab-muted;
                             clicked => { root.toggle-mute-active-tab-requested(); }
                         }
+
+                        MenuDivider {}
+
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.delete-bin-line;
+                            title: "Clear cookies & site data";
+                            danger: true;
+                            clicked => {
+                                root.clear-current-site-data-requested();
+                            }
+                        }
+
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.arrow-go-back-line;
+                            title: "Reset permissions for this site";
+                            clicked => {
+                                root.reset-current-site-permissions-requested();
+                            }
+                        }
+
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.shield-check-line;
+                            title: "Manage all site data...";
+                            clicked => {
+                                root.open-site-data-manager-for-host(root.site-info-host);
+                                root.toggle-panel("");
+                            }
+                        }
                     }
 
                     if root.site-info-status-note != "" : Rectangle {
@@ -3927,88 +4751,6 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                        }
-                    }
-
-                    if !root.site-info-is-internal : VerticalLayout {
-                        spacing: 1px;
-
-                        MenuDivider {}
-
-                        MenuRowButton {
-                            compact: true;
-                            icon-commands: RemixIcons.delete-bin-line;
-                            title: "Clear cookies & site data";
-                            danger: true;
-                            clicked => {
-                                root.clear-current-site-data-requested();
-                            }
-                        }
-
-                        MenuRowButton {
-                            compact: true;
-                            icon-commands: RemixIcons.arrow-go-back-line;
-                            title: "Reset permissions for this site";
-                            clicked => {
-                                root.reset-current-site-permissions-requested();
-                            }
-                        }
-
-                        MenuRowButton {
-                            compact: true;
-                            icon-commands: RemixIcons.shield-check-line;
-                            title: "Manage all site data...";
-                            clicked => {
-                                root.open-site-data-manager-for-host(root.site-info-host);
-                                root.toggle-panel("");
-                            }
-                        }
-                    }
-
-                    MenuDivider {}
-
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: RemixIcons.file-copy-line;
-                        title: "Copy page URL";
-                        enabled: !root.site-info-is-internal;
-                        clicked => {
-                            root.copy-url-requested();
-                            root.toggle-panel("");
-                        }
-                    }
-
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: root.is-bookmarked ? RemixIcons.star-fill : RemixIcons.star-line;
-                        title: root.is-bookmarked ? "Remove bookmark" : "Bookmark this page";
-                        active: root.is-bookmarked;
-                        enabled: !root.site-info-is-internal;
-                        clicked => {
-                            root.toggle-bookmark-requested();
-                            root.toggle-panel("");
-                        }
-                    }
-
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: RemixIcons.refresh-line;
-                        title: "Reload page";
-                        shortcut: "Ctrl+R";
-                        enabled: !root.site-info-is-internal;
-                        clicked => {
-                            root.reload-requested();
-                            root.toggle-panel("");
-                        }
-                    }
-
-                    MenuRowButton {
-                        compact: true;
-                        icon-commands: RemixIcons.settings-3-line;
-                        title: "All site settings";
-                        clicked => {
-                            root.navigate-requested(Theme.url-settings);
-                            root.toggle-panel("");
                         }
                     }
                 }
@@ -4714,6 +5456,17 @@ export component AppWindow inherits Window {
                                         clicked => {
                                             root.open-extension-options-requested(root.active-ext-popup-id);
                                             root.toggle-panel("");
+                                        }
+                                    }
+
+                                    if root.active-ext-popup-has-html : SvgIconButton {
+                                        width: 26px;
+                                        height: 26px;
+                                        corner-radius: 6px;
+                                        icon-size: 13px;
+                                        icon-commands: RemixIcons.code-s-slash-line;
+                                        clicked => {
+                                            root.inspect-extension-target-requested(root.active-ext-popup-id, "popup");
                                         }
                                     }
 
@@ -5700,9 +6453,205 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // MEDIA CONTROL HUB POPOVER
+                if root.active-panel == "media-hub" : VerticalLayout {
+                    spacing: 8px;
+
+                    DrawerHeader {
+                        compact: true;
+                        title: "Media Controls";
+                        close-requested => { root.toggle-panel(""); }
+                    }
+
+                    MenuDivider {}
+
+                    if root.media-tabs.length == 0 : Text {
+                        text: "No tabs are playing audio or video right now.";
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-ui-sm;
+                        wrap: word-wrap;
+                    }
+
+                    for mtab in root.media-tabs : Rectangle {
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-popover-muted;
+                        border-width: 1px;
+                        border-color: Theme.border-hairline;
+
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: mtab.title;
+                                    color: Theme.text-primary;
+                                    font-size: Theme.font-ui-sm;
+                                    font-weight: Theme.weight-semibold;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                if mtab.is-pip : BadgeChip {
+                                    label: "PiP";
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 4px;
+
+                                SvgIconButton {
+                                    width: 28px;
+                                    height: 26px;
+                                    corner-radius: Theme.radius-xs;
+                                    icon-size: 14px;
+                                    icon-commands: mtab.is-playing ? RemixIcons.pause-line : RemixIcons.play-line;
+                                    clicked => { root.toggle-media-play-pause-requested(mtab.id); }
+                                }
+                                SvgIconButton {
+                                    width: 28px;
+                                    height: 26px;
+                                    corner-radius: Theme.radius-xs;
+                                    icon-size: 14px;
+                                    icon-commands: mtab.is-muted ? RemixIcons.volume-mute-line : RemixIcons.volume-up-line;
+                                    active: mtab.is-muted;
+                                    clicked => { root.toggle-tab-mute-by-id-requested(mtab.id); }
+                                }
+                                SvgIconButton {
+                                    width: 28px;
+                                    height: 26px;
+                                    corner-radius: Theme.radius-xs;
+                                    icon-size: 14px;
+                                    icon-commands: RemixIcons.window-line;
+                                    active: mtab.is-pip;
+                                    clicked => { root.toggle-tab-pip-requested(mtab.id); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                CompactActionButton {
+                                    label: "Focus Tab";
+                                    clicked => {
+                                        root.select-tab-requested(mtab.id);
+                                        root.toggle-panel("");
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    MenuDivider {}
+
+                    CompactActionButton {
+                        label: "Toggle PiP on Active Tab (Alt+P)";
+                        clicked => {
+                            root.toggle-tab-pip-requested("");
+                            root.toggle-panel("");
+                        }
+                    }
+                }
+
+                // READING LIST POPOVER
+                if root.active-panel == "reading-list" : VerticalLayout {
+                    spacing: 8px;
+
+                    DrawerHeader {
+                        compact: true;
+                        title: root.reading-list-unread-count > 0
+                            ? ("Reading List (" + root.reading-list-unread-count + ")")
+                            : "Reading List";
+                        close-requested => { root.toggle-panel(""); }
+                    }
+
+                    CompactActionButton {
+                        label: "Save Current Page to Reading List";
+                        enabled: !root.is-internal-page;
+                        clicked => {
+                            root.add-to-reading-list-requested();
+                        }
+                    }
+
+                    MenuDivider {}
+
+                    if root.reading-list.length == 0 : Text {
+                        text: "No saved pages yet. Save articles to read later, offline-ready in this profile.";
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-ui-sm;
+                        wrap: word-wrap;
+                    }
+
+                    if root.reading-list.length > 0 : ScrollView {
+                        height: min(320px, max(90px, root.reading-list.length * 58px));
+
+                        VerticalLayout {
+                            spacing: 6px;
+                            padding-right: 10px;
+                            alignment: start;
+
+                            for item in root.reading-list : Rectangle {
+                                border-radius: Theme.radius-sm;
+                                background: Theme.bg-popover-muted;
+                                border-width: 1px;
+                                border-color: Theme.border-hairline;
+
+                                HorizontalLayout {
+                                    padding: 8px;
+                                    spacing: 6px;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.navigate-requested(item.url);
+                                                root.toggle-panel("");
+                                            }
+                                            VerticalLayout {
+                                                spacing: 1px;
+                                                Text {
+                                                    text: item.title;
+                                                    color: item.read ? Theme.text-muted : Theme.text-primary;
+                                                    font-size: Theme.font-ui-sm;
+                                                    font-weight: item.read ? Theme.weight-medium : Theme.weight-semibold;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: item.domain + (item.read ? " · Read" : "");
+                                                    color: Theme.text-muted;
+                                                    font-size: 11px;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    SvgIconButton {
+                                        width: 24px;
+                                        height: 24px;
+                                        corner-radius: Theme.radius-xs;
+                                        icon-size: 13px;
+                                        icon-commands: RemixIcons.check-line;
+                                        active: item.read;
+                                        clicked => { root.toggle-reading-list-read-requested(item.id); }
+                                    }
+                                    SvgIconButton {
+                                        width: 24px;
+                                        height: 24px;
+                                        corner-radius: Theme.radius-xs;
+                                        icon-size: 13px;
+                                        icon-commands: RemixIcons.delete-bin-line;
+                                        clicked => { root.remove-reading-list-item-requested(item.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // PROFILES POPOVER
                 if root.active-panel == "users" : VerticalLayout {
-                    spacing: 2px;
+                    spacing: 4px;
 
                     DrawerHeader {
                         compact: true;
@@ -5712,12 +6661,69 @@ export component AppWindow inherits Window {
 
                     MenuDivider {}
 
-                    for prof in root.profiles : MenuRowButton {
-                        icon-commands: prof.active ? RemixIcons.user-3-fill : RemixIcons.user-3-line;
-                        title: prof.name;
-                        subtitle: prof.role;
-                        active: prof.active;
-                        clicked => { root.select-profile-requested(prof.id); }
+                    for prof in root.profiles : HorizontalLayout {
+                        spacing: 4px;
+                        alignment: stretch;
+
+                        MenuRowButton {
+                            horizontal-stretch: 1;
+                            icon-commands: prof.active ? RemixIcons.user-3-fill : RemixIcons.user-3-line;
+                            title: prof.name;
+                            subtitle: prof.active ? (prof.role + " · Current window") : prof.role;
+                            active: prof.active;
+                            clicked => {
+                                root.select-profile-requested(prof.id);
+                                root.toggle-panel("");
+                            }
+                        }
+
+                        if prof.id != "default" && !prof.active : VerticalLayout {
+                            alignment: center;
+                            SvgIconButton {
+                                width: 26px;
+                                height: 26px;
+                                corner-radius: 13px;
+                                icon-size: 13px;
+                                icon-commands: RemixIcons.delete-bin-line;
+                                clicked => { root.delete-profile-requested(prof.id); }
+                            }
+                        }
+                    }
+
+                    MenuDivider {}
+
+                    VerticalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        padding-top: 2px;
+                        padding-bottom: 4px;
+                        spacing: 6px;
+
+                        FormField {
+                            label: "New Isolated Profile";
+                            text <=> root.new-profile-name;
+                            placeholder: "e.g. Work, Study...";
+                            submitted(txt) => {
+                                if (txt != "") {
+                                    root.create-profile-requested(txt, "Isolated Profile");
+                                    root.new-profile-name = "";
+                                    root.toggle-panel("");
+                                }
+                            }
+                        }
+
+                        CompactActionButton {
+                            label: "Create & Open Window";
+                            primary: true;
+                            enabled: root.new-profile-name != "";
+                            clicked => {
+                                if (root.new-profile-name != "") {
+                                    root.create-profile-requested(root.new-profile-name, "Isolated Profile");
+                                    root.new-profile-name = "";
+                                    root.toggle-panel("");
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -6091,6 +7097,48 @@ export component AppWindow inherits Window {
                             }
                             MenuRowButton {
                                 compact: true;
+                                icon-commands: RemixIcons.file-text-line;
+                                title: "Reading Mode";
+                                shortcut: "Alt+R";
+                                enabled: !root.is-internal-page;
+                                clicked => {
+                                    root.toggle-panel("");
+                                    root.toggle-reader-mode-requested();
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.file-download-line;
+                                title: "Save Page as PDF...";
+                                shortcut: "Ctrl+Shift+D";
+                                enabled: !root.is-internal-page;
+                                clicked => {
+                                    root.toggle-panel("");
+                                    root.save-page-pdf-requested();
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.image-line;
+                                title: "Capture Full Screenshot...";
+                                enabled: !root.is-internal-page;
+                                clicked => {
+                                    root.toggle-panel("");
+                                    root.capture-screenshot-requested();
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.pause-line;
+                                title: "Sleep Inactive Tabs";
+                                shortcut: "Alt+S";
+                                clicked => {
+                                    root.toggle-panel("");
+                                    root.sleep-inactive-tabs-requested();
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
                                 icon-commands: root.active-tab-muted ? RemixIcons.volume-up-line : RemixIcons.volume-mute-line;
                                 title: root.active-tab-muted ? "Unmute Current Tab" : "Mute Current Tab";
                                 enabled: !root.is-internal-page;
@@ -6131,6 +7179,16 @@ export component AppWindow inherits Window {
                                 shortcut: "Ctrl+Shift+L";
                                 clicked => {
                                     root.navigate-requested(Theme.url-passwords);
+                                    root.toggle-panel("");
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.file-text-line;
+                                title: "Autofill Vault";
+                                shortcut: "Alt+Shift+A";
+                                clicked => {
+                                    root.navigate-requested(Theme.url-autofill);
                                     root.toggle-panel("");
                                 }
                             }
@@ -6425,108 +7483,22 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // SITE PERMISSIONS PROMPT (Camera, Mic, Screen Share, Location, Notifications, Clipboard)
-                if root.active-panel == "site-permission" : VerticalLayout {
-                    spacing: Theme.space-md;
-
-                    DrawerHeader {
-                        title: root.perm-prompt-origin != "" ? root.perm-prompt-origin : "Site Permission";
-                        close-requested => {
-                            root.respond-site-permission-requested(root.perm-prompt-id, "dismiss", false);
-                        }
+                // SITE PERMISSIONS PROMPT — Centralized reusable component anchored beneath address bar lock icon
+                if root.active-panel == "site-permission" : PermissionPromptCard {
+                    origin: root.perm-prompt-origin;
+                    summary: root.perm-prompt-summary;
+                    detail: root.perm-prompt-detail;
+                    category: root.perm-prompt-category;
+                    is-incognito: root.perm-prompt-is-incognito;
+                    remember <=> root.perm-prompt-remember;
+                    dismiss-clicked => {
+                        root.respond-site-permission-requested(root.perm-prompt-id, "dismiss", false);
                     }
-
-                    SurfaceCard {
-                        card-radius: Theme.radius-md;
-                        card-bg: Theme.bg-surface;
-                        card-border: Theme.border-hairline;
-
-                        HorizontalLayout {
-                            padding: Theme.space-lg;
-                            spacing: Theme.space-md;
-                            alignment: start;
-
-                            Rectangle {
-                                width: 34px;
-                                height: 34px;
-                                border-radius: Theme.radius-sm;
-                                background: Theme.accent-subtle;
-
-                                VectorIcon {
-                                    width: 34px;
-                                    height: 34px;
-                                    icon-size: Theme.icon-md;
-                                    icon-commands: root.perm-prompt-category == "media"
-                                        ? RemixIcons.volume-up-line
-                                        : (root.perm-prompt-category == "screen"
-                                            ? RemixIcons.window-line
-                                            : (root.perm-prompt-category == "location"
-                                                ? RemixIcons.global-line
-                                                : (root.perm-prompt-category == "notifications"
-                                                    ? RemixIcons.error-warning-line
-                                                    : (root.perm-prompt-category == "clipboard"
-                                                        ? RemixIcons.file-copy-line
-                                                        : (root.perm-prompt-category == "downloads"
-                                                            ? RemixIcons.download-2-line
-                                                            : RemixIcons.shield-check-line)))));
-                                    icon-color: Theme.accent-primary;
-                                }
-                            }
-
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: Theme.space-2xs;
-                                alignment: center;
-
-                                HorizontalLayout {
-                                    spacing: Theme.space-sm;
-
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: root.perm-prompt-summary;
-                                        color: Theme.text-primary;
-                                        font-size: Theme.font-md;
-                                        font-weight: 700;
-                                        wrap: word-wrap;
-                                    }
-
-                                    if root.perm-prompt-is-incognito : BadgeChip {
-                                        label: "Incognito";
-                                        incognito: true;
-                                    }
-                                }
-
-                                Text {
-                                    text: root.perm-prompt-detail;
-                                    color: Theme.text-secondary;
-                                    font-size: Theme.font-body;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
+                    block-clicked(rem) => {
+                        root.respond-site-permission-requested(root.perm-prompt-id, "block", rem);
                     }
-
-                    if !root.perm-prompt-is-incognito : SettingToggleRow {
-                        title: "Remember this decision for this site";
-                        checked: root.perm-prompt-remember;
-                        toggled(val) => { root.perm-prompt-remember = val; }
-                    }
-
-                    if root.perm-prompt-is-incognito : StatusBanner {
-                        message: "Private session: your decision will not be saved to disk.";
-                        icon-commands: RemixIcons.spy-line;
-                    }
-
-                    DialogFooter {
-                        cancel-label: "Block";
-                        cancel-danger: true;
-                        confirm-label: "Allow";
-                        cancel-clicked => {
-                            root.respond-site-permission-requested(root.perm-prompt-id, "block", root.perm-prompt-remember);
-                        }
-                        confirm-clicked => {
-                            root.respond-site-permission-requested(root.perm-prompt-id, "allow", root.perm-prompt-remember);
-                        }
+                    allow-clicked(rem) => {
+                        root.respond-site-permission-requested(root.perm-prompt-id, "allow", rem);
                     }
                 }
 

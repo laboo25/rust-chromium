@@ -79,12 +79,22 @@ pub struct BrowserTab {
     pub is_incognito: bool,
     #[serde(default)]
     pub is_muted: bool,
+    #[serde(skip)]
+    pub has_media: bool,
+    #[serde(skip)]
+    pub is_media_playing: bool,
+    #[serde(skip)]
+    pub is_pip: bool,
     #[serde(default = "default_zoom_percent")]
     pub zoom_percent: i32,
     #[serde(skip)]
     pub cef_history_anchor: Option<usize>,
     #[serde(skip)]
     pub cef_history_len: usize,
+    #[serde(skip)]
+    pub is_sleeping: bool,
+    #[serde(skip)]
+    pub last_active_unix: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -202,9 +212,14 @@ impl TabManagerModule {
             group_id: None,
             is_incognito: false,
             is_muted: false,
+            has_media: false,
+            is_media_playing: false,
+            is_pip: false,
             zoom_percent: 100,
             cef_history_anchor: None,
             cef_history_len: 0,
+            is_sleeping: false,
+            last_active_unix: unix_now_secs(),
         };
         Self {
             tabs: RwLock::new(vec![initial_tab]),
@@ -316,6 +331,8 @@ impl TabManagerModule {
             tab.can_go_forward = tab.history_index + 1 < tab.history.len();
             tab.cef_history_anchor = None;
             tab.cef_history_len = 0;
+            tab.is_sleeping = false;
+            tab.last_active_unix = unix_now_secs();
             tab.is_loading = !tab.url.starts_with("kestrel://");
             tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         }
@@ -405,9 +422,14 @@ impl TabManagerModule {
             group_id: group_id.clone(),
             is_incognito: eff_incognito,
             is_muted: false,
+            has_media: false,
+            is_media_playing: false,
+            is_pip: false,
             zoom_percent: 100,
             cef_history_anchor: if is_web { Some(0) } else { None },
             cef_history_len: if is_web { 1 } else { 0 },
+            is_sleeping: false,
+            last_active_unix: unix_now_secs(),
         };
         if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
             if let Some(gid) = group_id.as_deref() {
@@ -485,9 +507,14 @@ impl TabManagerModule {
             group_id: anchor_group,
             is_incognito: anchor_incognito,
             is_muted: false,
+            has_media: false,
+            is_media_playing: false,
+            is_pip: false,
             zoom_percent: 100,
             cef_history_anchor: if is_web { Some(0) } else { None },
             cef_history_len: if is_web { 1 } else { 0 },
+            is_sleeping: false,
+            last_active_unix: unix_now_secs(),
         };
         if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
             let first_unpinned = list.iter().position(|t| !t.is_pinned).unwrap_or(list.len());
@@ -520,6 +547,94 @@ impl TabManagerModule {
         tab.is_muted = !tab.is_muted;
         self.bump_epoch();
         Some(tab.is_muted)
+    }
+
+    pub fn set_tab_media_state(
+        &self,
+        tab_id: &str,
+        has_media: bool,
+        is_playing: bool,
+        is_pip: bool,
+    ) -> bool {
+        let mut changed = false;
+        if let Ok(mut list) = self.tabs.write() {
+            if let Some(tab) = list.iter_mut().find(|t| t.id == tab_id) {
+                if tab.has_media != has_media
+                    || tab.is_media_playing != is_playing
+                    || tab.is_pip != is_pip
+                {
+                    tab.has_media = has_media;
+                    tab.is_media_playing = is_playing;
+                    tab.is_pip = is_pip;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.bump_epoch();
+        }
+        changed
+    }
+
+    pub fn set_tab_sleeping(&self, tab_id: &str, sleeping: bool) -> bool {
+        let mut changed = false;
+        let active_id = self.active_tab_id.read().ok().and_then(|a| a.clone());
+        if let Ok(mut list) = self.tabs.write() {
+            if let Some(tab) = list.iter_mut().find(|t| t.id == tab_id) {
+                if sleeping
+                    && (active_id.as_deref() == Some(tab_id)
+                        || tab.is_pinned
+                        || tab.is_incognito
+                        || tab.is_media_playing
+                        || tab.is_pip
+                        || is_internal_url(&tab.url))
+                {
+                    return false;
+                }
+                if tab.is_sleeping != sleeping {
+                    tab.is_sleeping = sleeping;
+                    if sleeping {
+                        tab.is_loading = false;
+                        tab.loading_progress = 0.0;
+                    } else {
+                        tab.last_active_unix = unix_now_secs();
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.bump_epoch();
+        }
+        changed
+    }
+
+    pub fn list_sleepable_tabs(
+        &self,
+        timeout_secs: u64,
+        protected_ids: &HashSet<String>,
+    ) -> Vec<String> {
+        let active_id = self.active_tab_id.read().ok().and_then(|a| a.clone());
+        let now = unix_now_secs();
+        self.tabs
+            .read()
+            .map(|list| {
+                list.iter()
+                    .filter(|t| {
+                        !t.is_sleeping
+                            && !t.is_pinned
+                            && !t.is_incognito
+                            && !t.is_media_playing
+                            && !t.is_pip
+                            && !is_internal_url(&t.url)
+                            && active_id.as_deref() != Some(t.id.as_str())
+                            && !protected_ids.contains(&t.id)
+                            && now.saturating_sub(t.last_active_unix) >= timeout_secs
+                    })
+                    .map(|t| t.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn duplicate_tab(&self, tab_id: &str) -> Option<BrowserTab> {
@@ -687,7 +802,12 @@ impl TabManagerModule {
                         only.group_id = None;
                         only.is_incognito = is_incog_win;
                         only.is_muted = false;
+                        only.has_media = false;
+                        only.is_media_playing = false;
+                        only.is_pip = false;
                         only.zoom_percent = 100;
+                        only.is_sleeping = false;
+                        only.last_active_unix = unix_now_secs();
                         groups.clear();
                         if let Ok(mut active) = self.active_tab_id.write() {
                             *active = Some(fresh_id);
@@ -1100,9 +1220,14 @@ impl TabManagerModule {
                     group_id: None,
                     is_incognito: is_incog_win,
                     is_muted: false,
+                    has_media: false,
+                    is_media_playing: false,
+                    is_pip: false,
                     zoom_percent: 100,
                     cef_history_anchor: None,
                     cef_history_len: 0,
+                    is_sleeping: false,
+                    last_active_unix: unix_now_secs(),
                 });
                 if let Ok(mut active) = self.active_tab_id.write() {
                     *active = Some(fresh_id);
@@ -1478,6 +1603,16 @@ impl TabManagerModule {
                 }
             }
         }
+        if let Ok(mut list) = self.tabs.write() {
+            if let Some(t) = list.iter_mut().find(|t| t.id == next_id) {
+                t.last_active_unix = unix_now_secs();
+                if t.is_sleeping {
+                    t.is_sleeping = false;
+                    t.is_loading = !t.url.starts_with("kestrel://");
+                    t.loading_progress = if t.is_loading { 0.08 } else { 0.0 };
+                }
+            }
+        }
         if let Ok(mut active) = self.active_tab_id.write() {
             *active = Some(next_id);
         }
@@ -1515,6 +1650,8 @@ impl TabManagerModule {
         }
         tab.url = target.clone();
         tab.title = derive_tab_title(&target);
+        tab.is_sleeping = false;
+        tab.last_active_unix = unix_now_secs();
         tab.is_loading = !target.starts_with("kestrel://");
         tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         tab.can_go_back = tab.history_index > 0;
@@ -1546,6 +1683,17 @@ impl TabManagerModule {
             if let Ok(mut groups) = self.groups.write() {
                 if let Some(g) = groups.iter_mut().find(|g| g.id == gid) {
                     g.collapsed = false;
+                }
+            }
+        }
+        if let Ok(mut list) = self.tabs.write() {
+            if let Some(t) = list.iter_mut().find(|t| t.id == tab_id) {
+                t.last_active_unix = unix_now_secs();
+                if t.is_sleeping {
+                    t.is_sleeping = false;
+                    t.is_loading = !t.url.starts_with("kestrel://");
+                    t.loading_progress = if t.is_loading { 0.08 } else { 0.0 };
+                    self.bump_epoch();
                 }
             }
         }
@@ -1973,6 +2121,7 @@ pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String 
             "extensions/store" | "store" => internal_url("store"),
             "extensions" => internal_url("extensions"),
             "passwords" | "password-manager" => internal_url("passwords"),
+            "autofill" | "wallet" | "cards" | "addresses" => internal_url("autofill"),
             "settings" => internal_url("settings"),
             "site-data" | "sitedata" | "cookies" | "settings/content/all" => internal_url("site-data"),
             "history" => internal_url("history"),
@@ -1991,6 +2140,7 @@ pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String 
             "extensions" => return internal_url("extensions"),
             "extensions/store" => return internal_url("store"),
             "passwords" | "password-manager" => return internal_url("passwords"),
+            "autofill" | "wallet" | "cards" | "addresses" => return internal_url("autofill"),
             "settings" => return internal_url("settings"),
             "site-data" | "sitedata" | "cookies" | "settings/content/all" => {
                 return internal_url("site-data")
@@ -2060,6 +2210,8 @@ pub fn derive_tab_title(url: &str) -> String {
             "start" => return "New Tab".to_string(),
             "extensions" => return "Extensions".to_string(),
             "store" => return "Extension Store".to_string(),
+            "passwords" => return "Passwords".to_string(),
+            "autofill" => return "Autofill Vault".to_string(),
             "settings" => return "Settings".to_string(),
             "site-data" => return "Site Data & Cookies".to_string(),
             "history" => return "History".to_string(),

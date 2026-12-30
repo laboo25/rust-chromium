@@ -228,6 +228,51 @@ pub struct CefTask {
     pub execute: Option<unsafe extern "system" fn(self_: *mut CefTask)>,
 }
 
+/// Exact `_cef_dev_tools_message_observer_t` layout for CEF 131 (branch 6778).
+#[repr(C)]
+pub struct CefDevToolsMessageObserver {
+    pub base: CefBaseRefCounted,
+    pub on_dev_tools_message: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDevToolsMessageObserver,
+            browser: *mut CefBrowser,
+            message: *const c_void,
+            message_size: usize,
+        ) -> c_int,
+    >,
+    pub on_dev_tools_method_result: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDevToolsMessageObserver,
+            browser: *mut CefBrowser,
+            message_id: c_int,
+            success: c_int,
+            result: *const c_void,
+            result_size: usize,
+        ),
+    >,
+    pub on_dev_tools_event: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDevToolsMessageObserver,
+            browser: *mut CefBrowser,
+            method: *const CefStringUtf16,
+            params: *const c_void,
+            params_size: usize,
+        ),
+    >,
+    pub on_dev_tools_agent_attached: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDevToolsMessageObserver,
+            browser: *mut CefBrowser,
+        ),
+    >,
+    pub on_dev_tools_agent_detached: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefDevToolsMessageObserver,
+            browser: *mut CefBrowser,
+        ),
+    >,
+}
+
 #[repr(C)]
 pub struct CefNavigationEntry {
     pub base: CefBaseRefCounted,
@@ -397,7 +442,12 @@ pub struct CefBrowserHost {
         ) -> c_int,
     >,
     pub execute_dev_tools_method: *const c_void,
-    pub add_dev_tools_message_observer: *const c_void,
+    pub add_dev_tools_message_observer: Option<
+        unsafe extern "system" fn(
+            self_: *mut CefBrowserHost,
+            observer: *mut CefDevToolsMessageObserver,
+        ) -> *mut CefBaseRefCounted,
+    >,
     pub get_navigation_entries: Option<
         unsafe extern "system" fn(
             self_: *mut CefBrowserHost,

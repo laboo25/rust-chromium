@@ -421,6 +421,51 @@ impl HistoryStoreModule {
         removed
     }
 
+    pub fn export_json(&self) -> Result<String, String> {
+        let list = self.entries.read().map_err(|_| "History lock poisoned")?;
+        serde_json::to_string_pretty(&*list).map_err(|e| e.to_string())
+    }
+
+    pub fn export_csv(&self) -> String {
+        let esc = |s: &str| {
+            if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+                format!("\"{}\"", s.replace('"', "\"\""))
+            } else {
+                s.to_string()
+            }
+        };
+        let mut out = String::from("url,title,visited_at_unix,visit_count\n");
+        if let Ok(list) = self.entries.read() {
+            for e in list.iter() {
+                out.push_str(&format!(
+                    "{},{},{},{}\n",
+                    esc(&e.url),
+                    esc(&e.title),
+                    e.visited_at_unix,
+                    e.visit_count
+                ));
+            }
+        }
+        out
+    }
+
+    pub fn import_json(&self, raw: &str) -> Result<usize, String> {
+        let incoming: Vec<HistoryEntry> =
+            serde_json::from_str(raw).map_err(|e| format!("Invalid history JSON: {}", e))?;
+        let mut added = 0usize;
+        if let Ok(mut list) = self.entries.write() {
+            let before = list.len();
+            let mut combined = list.clone();
+            combined.extend(incoming);
+            let (cleaned, _) = sanitize_and_dedup_entries(combined);
+            added = cleaned.len().saturating_sub(before);
+            *list = cleaned;
+        }
+        self.change_epoch.fetch_add(1, Ordering::Relaxed);
+        let _ = self.persist();
+        Ok(added)
+    }
+
     fn persist(&self) -> Result<(), String> {
         let list = self.entries.read().map_err(|_| "History lock poisoned")?;
         atomic_write_json_file(&self.storage_file, &*list)

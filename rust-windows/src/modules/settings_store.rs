@@ -15,7 +15,11 @@ use crate::registry::{
 pub struct ExtensionPermissionPrefs {
     pub allow_incognito: bool,
     pub allow_file_urls: bool,
+    #[serde(default)]
+    pub allow_user_scripts: bool,
     pub site_access: String,
+    #[serde(default)]
+    pub specific_sites: Vec<String>,
     #[serde(default)]
     pub granted_permissions: Vec<String>,
     #[serde(default)]
@@ -27,7 +31,9 @@ impl Default for ExtensionPermissionPrefs {
         Self {
             allow_incognito: false,
             allow_file_urls: false,
+            allow_user_scripts: false,
             site_access: "On all sites".to_string(),
+            specific_sites: Vec::new(),
             granted_permissions: Vec::new(),
             granted_origins: Vec::new(),
         }
@@ -168,11 +174,141 @@ pub struct BrowserSettings {
     #[serde(default)]
     pub download_max_parallel_files: u8, // 0 = Auto (by internet speed), 1..=6
     pub extension_prefs: HashMap<String, ExtensionPermissionPrefs>,
+    #[serde(default)]
+    pub extension_command_shortcuts: HashMap<String, HashMap<String, String>>,
     pub disabled_extensions: Vec<String>,
     pub pinned_extensions: Vec<String>,
     pub site_permissions: HashMap<String, HashMap<String, String>>,
     #[serde(default)]
     pub external_protocol_allowlist: Vec<String>,
+    #[serde(default = "default_true")]
+    pub spellcheck_enabled: bool,
+    #[serde(default = "default_spellcheck_language")]
+    pub spellcheck_language: String,
+    #[serde(default)]
+    pub custom_shortcuts: HashMap<String, String>,
+    #[serde(default)]
+    pub update_repo: String,
+    #[serde(default = "default_true")]
+    pub memory_saver_enabled: bool,
+    #[serde(default = "default_memory_saver_timeout")]
+    pub memory_saver_timeout_minutes: u16,
+    #[serde(default = "default_true")]
+    pub autofill_addresses_enabled: bool,
+    #[serde(default = "default_true")]
+    pub autofill_cards_enabled: bool,
+}
+
+fn default_spellcheck_language() -> String {
+    "en-US".to_string()
+}
+
+fn default_memory_saver_timeout() -> u16 {
+    15
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileRecord {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    #[serde(default = "default_profile_rgb")]
+    pub accent_rgb: (u8, u8, u8),
+}
+
+fn default_profile_rgb() -> (u8, u8, u8) {
+    (37, 99, 235)
+}
+
+pub fn default_profiles_list() -> Vec<ProfileRecord> {
+    vec![
+        ProfileRecord {
+            id: "default".to_string(),
+            name: "Personal".to_string(),
+            role: "Default profile".to_string(),
+            accent_rgb: (37, 99, 235),
+        },
+        ProfileRecord {
+            id: "work".to_string(),
+            name: "Work".to_string(),
+            role: "Isolated workspace".to_string(),
+            accent_rgb: (14, 116, 144),
+        },
+    ]
+}
+
+pub fn sanitize_profile_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(40)
+        .collect();
+    if cleaned.is_empty() {
+        "default".to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn load_profiles_registry(root_data_dir: &std::path::Path) -> Vec<ProfileRecord> {
+    let path = root_data_dir.join("profiles.json");
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(mut list) = serde_json::from_str::<Vec<ProfileRecord>>(&raw) {
+            if !list.iter().any(|p| p.id == "default") {
+                list.insert(0, default_profiles_list()[0].clone());
+            }
+            if !list.is_empty() {
+                return list;
+            }
+        }
+    }
+    default_profiles_list()
+}
+
+pub fn save_profiles_registry(
+    root_data_dir: &std::path::Path,
+    profiles: &[ProfileRecord],
+) -> Result<(), String> {
+    let path = root_data_dir.join("profiles.json");
+    atomic_write_json_file(&path, profiles)
+}
+
+pub fn profile_data_dir(root_data_dir: &std::path::Path, profile_id: &str) -> PathBuf {
+    let safe = sanitize_profile_id(profile_id);
+    if safe == "default" {
+        root_data_dir.to_path_buf()
+    } else {
+        root_data_dir.join("profiles").join(safe)
+    }
+}
+
+pub fn default_browser_shortcuts() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        ("new-tab", "New Tab", "Ctrl+T"),
+        ("close-tab", "Close Tab", "Ctrl+W"),
+        ("reopen-tab", "Reopen Closed Tab", "Ctrl+Shift+T"),
+        ("reload", "Reload Page", "Ctrl+R"),
+        ("find", "Find in Page", "Ctrl+F"),
+        ("bookmarks", "Bookmarks Manager", "Ctrl+Shift+O"),
+        ("history", "Browsing History", "Ctrl+H"),
+        ("downloads", "Downloads Manager", "Ctrl+J"),
+        ("settings", "Settings", "Ctrl+,"),
+        ("devtools", "Developer Tools", "Ctrl+Shift+I"),
+        ("split-view", "Toggle Split Screen", "Ctrl+Shift+S"),
+        ("mute-tab", "Mute / Unmute Tab", "Ctrl+M"),
+        ("pip-toggle", "Picture-in-Picture", "Alt+P"),
+        ("media-hub", "Media Control Hub", "Ctrl+Shift+M"),
+        ("reader-mode", "Toggle Reading Mode", "Alt+R"),
+        ("reading-list", "Reading List", "Alt+Shift+R"),
+        ("save-pdf", "Save Page as PDF", "Ctrl+Shift+D"),
+        ("sleep-tabs", "Sleep Inactive Tabs", "Alt+S"),
+        ("autofill", "Autofill Vault", "Alt+Shift+A"),
+        ("zoom-in", "Zoom In", "Ctrl+="),
+        ("zoom-out", "Zoom Out", "Ctrl+-"),
+        ("zoom-reset", "Reset Zoom", "Ctrl+0"),
+    ]
 }
 
 impl Default for BrowserSettings {
@@ -209,10 +345,19 @@ impl Default for BrowserSettings {
             download_smart_parallel: true,
             download_max_parallel_files: 0,
             extension_prefs: HashMap::new(),
+            extension_command_shortcuts: HashMap::new(),
             disabled_extensions: Vec::new(),
             pinned_extensions: Vec::new(),
             site_permissions: HashMap::new(),
             external_protocol_allowlist: Vec::new(),
+            spellcheck_enabled: true,
+            spellcheck_language: default_spellcheck_language(),
+            custom_shortcuts: HashMap::new(),
+            update_repo: String::new(),
+            memory_saver_enabled: true,
+            memory_saver_timeout_minutes: default_memory_saver_timeout(),
+            autofill_addresses_enabled: true,
+            autofill_cards_enabled: true,
         }
     }
 }
@@ -426,6 +571,71 @@ impl SettingsStoreModule {
             .unwrap_or_default()
     }
 
+    pub fn ext_command_shortcut(&self, ext_id: &str, command_name: &str) -> Option<String> {
+        self.settings
+            .read()
+            .ok()
+            .and_then(|s| {
+                s.extension_command_shortcuts
+                    .get(ext_id)
+                    .and_then(|m| m.get(command_name))
+                    .cloned()
+            })
+    }
+
+    pub fn set_ext_command_shortcut(
+        &self,
+        ext_id: &str,
+        command_name: &str,
+        shortcut: Option<String>,
+    ) -> BrowserSettings {
+        self.update(|s| {
+            match shortcut {
+                Some(val) => {
+                    s.extension_command_shortcuts
+                        .entry(ext_id.to_string())
+                        .or_default()
+                        .insert(command_name.to_string(), val);
+                }
+                None => {
+                    if let Some(map) = s.extension_command_shortcuts.get_mut(ext_id) {
+                        map.remove(command_name);
+                        if map.is_empty() {
+                            s.extension_command_shortcuts.remove(ext_id);
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    pub fn set_browser_shortcut(&self, id: &str, shortcut: Option<String>) -> BrowserSettings {
+        self.update(|s| match shortcut {
+            Some(val) => {
+                s.custom_shortcuts.insert(id.to_string(), val);
+            }
+            None => {
+                s.custom_shortcuts.remove(id);
+            }
+        })
+    }
+
+    pub fn effective_browser_shortcut(&self, id: &str) -> String {
+        let custom = self
+            .settings
+            .read()
+            .ok()
+            .and_then(|s| s.custom_shortcuts.get(id).cloned());
+        if let Some(c) = custom {
+            return c;
+        }
+        default_browser_shortcuts()
+            .into_iter()
+            .find(|(k, _, _)| *k == id)
+            .map(|(_, _, d)| d.to_string())
+            .unwrap_or_default()
+    }
+
     fn persist_value(&self, value: &BrowserSettings) -> Result<(), String> {
         atomic_write_json_file(&self.storage_file, value)
     }
@@ -503,6 +713,103 @@ pub fn pick_wallpaper_image_file(owner_hwnd: isize) -> Option<PathBuf> {
 
 #[cfg(not(target_os = "windows"))]
 pub fn pick_wallpaper_image_file(_owner_hwnd: isize) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn pick_import_file(owner_hwnd: isize, title: &str, filter: &str) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+
+    let mut file_buf = vec![0u16; 1024];
+    let filter_w: Vec<u16> = filter.encode_utf16().collect();
+    let mut title_w: Vec<u16> = title.encode_utf16().collect();
+    title_w.push(0);
+
+    unsafe {
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner_hwnd as HWND;
+        ofn.lpstrFilter = filter_w.as_ptr();
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrTitle = title_w.as_ptr();
+        ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+
+        if GetOpenFileNameW(&mut ofn) != 0 {
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
+            if len > 0 {
+                return Some(PathBuf::from(OsString::from_wide(&file_buf[..len])));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_import_file(_owner_hwnd: isize, _title: &str, _filter: &str) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn pick_save_file(
+    owner_hwnd: isize,
+    title: &str,
+    filter: &str,
+    default_name: &str,
+) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+
+    let mut file_buf = vec![0u16; 1024];
+    for (i, ch) in default_name.encode_utf16().take(1020).enumerate() {
+        file_buf[i] = ch;
+    }
+    let filter_w: Vec<u16> = filter.encode_utf16().collect();
+    let mut title_w: Vec<u16> = title.encode_utf16().collect();
+    title_w.push(0);
+
+    unsafe {
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner_hwnd as HWND;
+        ofn.lpstrFilter = filter_w.as_ptr();
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrTitle = title_w.as_ptr();
+        ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+
+        if GetSaveFileNameW(&mut ofn) != 0 {
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
+            if len > 0 {
+                return Some(PathBuf::from(OsString::from_wide(&file_buf[..len])));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_save_file(
+    _owner_hwnd: isize,
+    _title: &str,
+    _filter: &str,
+    _default_name: &str,
+) -> Option<PathBuf> {
     None
 }
 

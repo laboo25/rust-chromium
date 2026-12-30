@@ -1,6 +1,6 @@
 import { Theme } from "../styles/theme.slint";
 import { RemixIcons } from "../styles/remix_icons.slint";
-import { SpeedDialItemData } from "./types.slint";
+import { SpeedDialItemData, PageMediaItemData } from "./types.slint";
 import { SvgIconButton, ToggleSwitch, VectorIcon, CompactActionButton, SearchPillInput } from "./inputs.slint";
 
 export component SurfaceCard inherits Rectangle {
@@ -289,6 +289,166 @@ export component FloatingTooltipSurface inherits Rectangle {
         background: transparent;
         border-width: Theme.border-popover-width;
         border-color: Theme.border-popover;
+    }
+}
+
+export component PermissionPromptCard inherits VerticalLayout {
+    in property <string> origin: "";
+    in property <string> summary: "";
+    in property <string> detail: "";
+    in property <string> category: "permission";
+    in property <bool> is-incognito: false;
+    in-out property <bool> remember: true;
+
+    callback allow-clicked(bool);
+    callback block-clicked(bool);
+    callback dismiss-clicked();
+
+    spacing: Theme.space-md;
+
+    private property <color> badge-accent:
+        root.category == "notifications" ? Theme.status-warning :
+        root.category == "location" ? Theme.status-success :
+        root.category == "screen" ? Theme.incognito-accent :
+        root.category == "media" ? Theme.accent-primary :
+        root.category == "clipboard" ? Theme.accent-primary :
+        root.category == "downloads" ? Theme.accent-primary :
+        Theme.accent-primary;
+
+    private property <string> category-label:
+        root.category == "media" ? "Camera / Microphone" :
+        root.category == "screen" ? "Screen Sharing" :
+        root.category == "location" ? "Location Access" :
+        root.category == "notifications" ? "Notifications" :
+        root.category == "clipboard" ? "Clipboard Access" :
+        root.category == "downloads" ? "Multiple Downloads" :
+        "Site Permission";
+
+    // Header: tinted icon badge + site origin + category label + close button
+    HorizontalLayout {
+        spacing: Theme.space-md;
+        alignment: start;
+
+        Rectangle {
+            width: 36px;
+            height: 36px;
+            border-radius: Theme.radius-md;
+            background: root.badge-accent.with-alpha(Theme.dark-mode ? 0.22 : 0.13);
+            border-width: Theme.border-thin;
+            border-color: root.badge-accent.with-alpha(Theme.dark-mode ? 0.36 : 0.22);
+
+            VectorIcon {
+                width: 36px;
+                height: 36px;
+                icon-size: Theme.icon-md;
+                icon-commands: root.category == "media"
+                    ? RemixIcons.volume-up-line
+                    : (root.category == "screen"
+                        ? RemixIcons.window-line
+                        : (root.category == "location"
+                            ? RemixIcons.global-line
+                            : (root.category == "notifications"
+                                ? RemixIcons.error-warning-line
+                                : (root.category == "clipboard"
+                                    ? RemixIcons.file-copy-line
+                                    : (root.category == "downloads"
+                                        ? RemixIcons.download-2-line
+                                        : RemixIcons.shield-check-line)))));
+                icon-color: root.badge-accent;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.origin != "" ? root.origin : "This site";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-title-sm;
+                    font-weight: Theme.weight-bold;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+
+                if root.is-incognito : BadgeChip {
+                    label: "Incognito";
+                    incognito: true;
+                }
+            }
+
+            Text {
+                text: root.category-label;
+                color: Theme.text-secondary;
+                font-size: Theme.font-xs;
+                font-weight: Theme.weight-medium;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: start;
+            SvgIconButton {
+                width: 24px;
+                height: 24px;
+                corner-radius: Theme.radius-sm;
+                icon-size: 14px;
+                icon-commands: RemixIcons.close-line;
+                clicked => { root.dismiss-clicked(); }
+            }
+        }
+    }
+
+    // Main permission request body card
+    SurfaceCard {
+        card-radius: Theme.radius-md;
+        card-bg: Theme.bg-popover-muted;
+        card-border: Theme.border-hairline;
+
+        VerticalLayout {
+            padding: Theme.space-lg;
+            spacing: Theme.space-xs;
+
+            Text {
+                text: root.summary != "" ? root.summary : "This site is requesting permission.";
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                font-weight: Theme.weight-semibold;
+                wrap: word-wrap;
+            }
+
+            if root.detail != "" : Text {
+                text: root.detail;
+                color: Theme.text-secondary;
+                font-size: Theme.font-ui;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if !root.is-incognito : SettingToggleRow {
+        title: "Remember my decision for this site";
+        checked: root.remember;
+        toggled(val) => { root.remember = val; }
+    }
+
+    if root.is-incognito : StatusBanner {
+        message: "Incognito session: this choice won't be saved after closing.";
+        icon-commands: RemixIcons.spy-line;
+    }
+
+    DialogFooter {
+        cancel-label: "Block";
+        cancel-danger: true;
+        confirm-label: "Allow";
+        cancel-clicked => { root.block-clicked(root.remember); }
+        confirm-clicked => { root.allow-clicked(root.remember); }
     }
 }
 
@@ -1130,3 +1290,181 @@ export component BackgroundGalleryPicker inherits VerticalLayout {
         }
     }
 }
+
+export component SegmentedTabButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 24px;
+    border-radius: Theme.radius-xs;
+    background: root.active
+        ? Theme.bg-popover
+        : (seg-touch.has-hover ? Theme.bg-hover-subtle : transparent);
+    border-width: root.active ? Theme.border-thin : 0px;
+    border-color: root.active ? Theme.border-hairline : transparent;
+    animate background { duration: Theme.anim-fast; }
+
+    seg-touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.label;
+        color: root.active ? Theme.text-primary : Theme.text-secondary;
+        font-size: Theme.font-xs;
+        font-weight: root.active ? Theme.weight-semibold : Theme.weight-medium;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component SiteMediaRow inherits Rectangle {
+    in property <PageMediaItemData> item;
+    callback open-requested(string);
+    callback copy-requested(string);
+    callback download-requested(string);
+
+    height: 66px;
+    border-radius: Theme.radius-md;
+    background: row-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface;
+    border-width: Theme.border-thin;
+    border-color: row-touch.has-hover ? Theme.border-popover : Theme.border-hairline;
+    animate background, border-color { duration: Theme.anim-fast; }
+
+    row-touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.open-requested(root.item.url); }
+    }
+
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 9px;
+
+        // Thumbnail preview frame
+        Rectangle {
+            width: 54px;
+            height: 54px;
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-popover-muted;
+            border-width: Theme.border-thin;
+            border-color: Theme.border-hairline;
+            clip: true;
+
+            if root.item.has_thumb : Image {
+                width: 100%;
+                height: 100%;
+                source: root.item.thumb;
+                image-fit: cover;
+            }
+
+            if !root.item.has_thumb : VectorIcon {
+                width: 100%;
+                height: 100%;
+                icon-size: 18px;
+                icon-commands: root.item.kind == "video"
+                    ? RemixIcons.play-line
+                    : (root.item.kind == "audio"
+                        ? RemixIcons.volume-up-line
+                        : (root.item.kind == "file" ? RemixIcons.file-download-line : RemixIcons.image-line));
+                icon-color: root.item.kind == "file" ? Theme.accent-primary : Theme.text-muted;
+            }
+        }
+
+        // Metadata column: title, dimensions + format + size, short source
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.item.title;
+                color: Theme.text-primary;
+                font-size: Theme.font-ui-sm;
+                font-weight: Theme.weight-semibold;
+                overflow: elide;
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+
+                if root.item.dimensions != "" : Text {
+                    text: root.item.dimensions;
+                    color: Theme.accent-primary;
+                    font-size: Theme.font-xs;
+                    font-weight: Theme.weight-semibold;
+                    vertical-alignment: center;
+                }
+
+                if root.item.format != "" : Text {
+                    text: root.item.format;
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-2xs;
+                    font-weight: Theme.weight-semibold;
+                    vertical-alignment: center;
+                }
+
+                if root.item.size_label != "" : Text {
+                    text: root.item.size_label;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-2xs;
+                    vertical-alignment: center;
+                }
+            }
+
+            Text {
+                text: root.item.source;
+                color: Theme.text-muted;
+                font-size: Theme.font-2xs;
+                overflow: elide;
+            }
+        }
+
+        // Direct action buttons: Open, Copy direct link, Download
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+
+            HorizontalLayout {
+                spacing: 2px;
+                alignment: end;
+
+                SvgIconButton {
+                    width: 24px;
+                    height: 24px;
+                    corner-radius: Theme.radius-xs;
+                    icon-size: 13px;
+                    icon-commands: RemixIcons.external-link-line;
+                    clicked => { root.open-requested(root.item.url); }
+                }
+
+                SvgIconButton {
+                    width: 24px;
+                    height: 24px;
+                    corner-radius: Theme.radius-xs;
+                    icon-size: 13px;
+                    icon-commands: RemixIcons.file-copy-line;
+                    clicked => { root.copy-requested(root.item.url); }
+                }
+
+                SvgIconButton {
+                    width: 24px;
+                    height: 24px;
+                    corner-radius: Theme.radius-xs;
+                    icon-size: 13px;
+                    active: true;
+                    icon-commands: RemixIcons.download-2-line;
+                    clicked => { root.download-requested(root.item.url); }
+                }
+            }
+        }
+    }
+}
+

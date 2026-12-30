@@ -13,8 +13,8 @@ use crate::registry::{
     ModuleRegistry, APP_VERSION,
 };
 
-const VAULT_FILE_VERSION: u32 = 1;
-const PBKDF2_ITERATIONS: u32 = 60_000;
+pub(crate) const VAULT_FILE_VERSION: u32 = 1;
+pub(crate) const PBKDF2_ITERATIONS: u32 = 60_000;
 const MAX_PASSWORD_HISTORY: usize = 5;
 const STALE_PASSWORD_SECS: u64 = 180 * 24 * 60 * 60;
 
@@ -76,7 +76,7 @@ const PASSPHRASE_WORDS: &[&str] = &[
 // =========================================================================
 
 #[inline]
-fn now_unix() -> u64 {
+pub(crate) fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -84,7 +84,7 @@ fn now_unix() -> u64 {
 }
 
 #[inline]
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -95,7 +95,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn zeroize_bytes(buf: &mut [u8]) {
+pub(crate) fn zeroize_bytes(buf: &mut [u8]) {
     for b in buf.iter_mut() {
         unsafe { std::ptr::write_volatile(b, 0) };
     }
@@ -113,18 +113,18 @@ fn random_bytes_vec(len: usize) -> Vec<u8> {
     out
 }
 
-fn random_bytes_16() -> [u8; 16] {
+pub(crate) fn random_bytes_16() -> [u8; 16] {
     *Uuid::new_v4().as_bytes()
 }
 
-fn random_bytes_32() -> [u8; 32] {
+pub(crate) fn random_bytes_32() -> [u8; 32] {
     let mut out = [0u8; 32];
     out[..16].copy_from_slice(Uuid::new_v4().as_bytes());
     out[16..].copy_from_slice(Uuid::new_v4().as_bytes());
     out
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -134,7 +134,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-fn b64_encode(input: &[u8]) -> String {
+pub(crate) fn b64_encode(input: &[u8]) -> String {
     const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
     let mut i = 0;
@@ -152,7 +152,7 @@ fn b64_encode(input: &[u8]) -> String {
     out
 }
 
-fn b64_decode(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn b64_decode(input: &str) -> Option<Vec<u8>> {
     fn val(c: u8) -> Option<u32> {
         match c {
             b'A'..=b'Z' => Some((c - b'A') as u32),
@@ -300,7 +300,7 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     out
 }
 
-fn pbkdf2_hmac_sha256_32(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
+pub(crate) fn pbkdf2_hmac_sha256_32(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
     let mut msg = Vec::with_capacity(salt.len() + 4);
     msg.extend_from_slice(salt);
     msg.extend_from_slice(&1u32.to_be_bytes());
@@ -513,7 +513,7 @@ fn aes256_ctr_xor(key: &[u8; 32], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn encrypt_etm(master_key: &[u8; 32], plaintext: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+pub(crate) fn encrypt_etm(master_key: &[u8; 32], plaintext: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut enc_key = hmac_sha256(master_key, b"kestrel-pm-enc-v1");
     let mut mac_key = hmac_sha256(master_key, b"kestrel-pm-mac-v1");
     let iv = random_bytes_16();
@@ -528,7 +528,7 @@ fn encrypt_etm(master_key: &[u8; 32], plaintext: &[u8]) -> (Vec<u8>, Vec<u8>, Ve
     (iv.to_vec(), ciphertext, mac.to_vec())
 }
 
-fn decrypt_etm(
+pub(crate) fn decrypt_etm(
     master_key: &[u8; 32],
     iv: &[u8],
     ciphertext: &[u8],
@@ -2336,7 +2336,7 @@ impl PasswordStoreModule {
     }
 }
 
-fn wrap_device_key(key: &[u8; 32]) -> (String, String) {
+pub(crate) fn wrap_device_key(key: &[u8; 32]) -> (String, String) {
     if let Some(protected) = win_dpapi::protect(key) {
         ("dpapi".to_string(), b64_encode(&protected))
     } else {
@@ -2344,7 +2344,7 @@ fn wrap_device_key(key: &[u8; 32]) -> (String, String) {
     }
 }
 
-fn unwrap_device_key(key_mode: &str, wrapped_b64: &str) -> Option<[u8; 32]> {
+pub(crate) fn unwrap_device_key(key_mode: &str, wrapped_b64: &str) -> Option<[u8; 32]> {
     let raw = b64_decode(wrapped_b64)?;
     let bytes = if key_mode == "dpapi" {
         win_dpapi::unprotect(&raw)?

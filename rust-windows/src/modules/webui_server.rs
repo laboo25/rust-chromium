@@ -9,12 +9,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::modules::autofill_store::{
+    AutofillStoreModule, UpsertAddressInput, UpsertCardInput, UpsertNoteInput,
+};
 use crate::modules::bookmark_store::BookmarkStoreModule;
 use crate::modules::download_engine::{network_snapshot, notify_download_queue};
 use crate::modules::download_store::{format_bytes, format_eta, format_speed, DownloadStoreModule};
 use crate::modules::extension_host::{
     build_extension_polyfill_js, replace_msg_tokens, BackgroundSpec, ExtensionHostModule,
-    ExtensionPolyfillContext,
+    ExtensionPolyfillContext, UserScriptRecord,
 };
 use crate::modules::favicon_cache::{percent_encode_component, resolve_site_icon_for_shortcut};
 use crate::modules::history_store::{matches_history_filter, HistoryStoreModule};
@@ -24,12 +27,12 @@ use crate::modules::password_store::{
 };
 use crate::modules::settings_store::{
     activate_recent_wallpaper, active_recent_wallpaper_id, builtin_wallpaper_bytes,
-    builtin_wallpaper_thumb_bytes, detect_system_dark_mode, effective_download_dir,
-    is_builtin_wallpaper_preset, is_valid_bg_preset, prune_and_migrate_recent_wallpapers,
-    recent_wallpaper_path, recent_wallpaper_thumb_path, remove_old_wallpaper_files,
-    remove_recent_wallpaper, reset_appearance_defaults, resolve_effective_dark_mode,
-    save_recent_wallpaper_bytes, BrowserSettings, SettingsStoreModule, MAX_NEWTAB_SHORTCUTS,
-    WALLPAPER_MAX_RECENT,
+    builtin_wallpaper_thumb_bytes, default_browser_shortcuts, detect_system_dark_mode,
+    effective_download_dir, is_builtin_wallpaper_preset, is_valid_bg_preset,
+    prune_and_migrate_recent_wallpapers, recent_wallpaper_path, recent_wallpaper_thumb_path,
+    remove_old_wallpaper_files, remove_recent_wallpaper, reset_appearance_defaults,
+    resolve_effective_dark_mode, save_recent_wallpaper_bytes, BrowserSettings,
+    SettingsStoreModule, MAX_NEWTAB_SHORTCUTS, WALLPAPER_MAX_RECENT,
 };
 use crate::modules::tab_manager::{
     derive_tab_title, normalize_omnibox_input_with_engine, TabManagerModule,
@@ -41,6 +44,7 @@ use crate::registry::{
 
 const HISTORY_HTML_TEMPLATE: &str = include_str!("../../assets/webui/history.html");
 const PASSWORDS_HTML_TEMPLATE: &str = include_str!("../../assets/webui/passwords.html");
+const AUTOFILL_HTML_TEMPLATE: &str = include_str!("../../assets/webui/autofill.html");
 const SITE_DATA_HTML_TEMPLATE: &str = include_str!("../../assets/webui/site-data.html");
 const SETTINGS_HTML_TEMPLATE: &str = include_str!("../../assets/webui/settings.html");
 const START_HTML_TEMPLATE: &str = include_str!("../../assets/webui/start.html");
@@ -79,6 +83,11 @@ pub enum WebUiAction {
         all_frames: bool,
     },
     ExtBadgeChanged { ext_id: String },
+    OpenExtSidePanel { ext_id: String, path: String },
+    CloseExtSidePanel,
+    DnrRulesUpdated,
+    UserScriptsUpdated,
+    ExtCommandTriggered { ext_id: String, command: String },
     ClearSiteData {
         hosts: Vec<String>,
         clear_cookies: bool,
@@ -140,6 +149,87 @@ pub enum WebUiAction {
     RevealDownloadFile {
         id: String,
     },
+    ImportBookmarks,
+    ExportBookmarksHtml,
+    ExportBookmarksJson,
+    ExportHistoryJson,
+    ExportHistoryCsv,
+    ImportHistoryJson,
+    ImportPasswordsCsv,
+    ExportPasswordsCsv,
+    CheckUpdates,
+    DownloadUpdate,
+    InstallUpdate,
+    SaveBrowserShortcut {
+        id: String,
+        shortcut: String,
+    },
+    ResetBrowserShortcut {
+        id: String,
+    },
+    SleepInactiveTabs,
+    SavePagePdf,
+    CaptureScreenshot,
+    ToggleReaderMode,
+    AddToReadingList,
+    ToggleReadingListRead {
+        id: String,
+    },
+    RemoveReadingListItem {
+        id: String,
+    },
+    FillAddress {
+        id: String,
+    },
+    FillCard {
+        id: String,
+    },
+}
+
+static UPDATER_SNAPSHOT: OnceLock<Mutex<serde_json::Value>> = OnceLock::new();
+
+pub fn set_updater_snapshot_json(val: serde_json::Value) {
+    let lock = UPDATER_SNAPSHOT.get_or_init(|| {
+        Mutex::new(serde_json::json!({
+            "phase": "idle",
+            "currentVersion": APP_VERSION,
+            "latestVersion": "",
+            "releaseName": "",
+            "releaseUrl": "",
+            "assetName": "",
+            "assetSize": 0,
+            "downloadedBytes": 0,
+            "progressPercent": 0,
+            "message": "Ready to check for updates.",
+            "sha256Verified": false,
+            "downloadedPath": ""
+        }))
+    });
+    if let Ok(mut guard) = lock.lock() {
+        *guard = val;
+    }
+}
+
+fn get_updater_snapshot_json() -> serde_json::Value {
+    let lock = UPDATER_SNAPSHOT.get_or_init(|| {
+        Mutex::new(serde_json::json!({
+            "phase": "idle",
+            "currentVersion": APP_VERSION,
+            "latestVersion": "",
+            "releaseName": "",
+            "releaseUrl": "",
+            "assetName": "",
+            "assetSize": 0,
+            "downloadedBytes": 0,
+            "progressPercent": 0,
+            "message": "Ready to check for updates.",
+            "sha256Verified": false,
+            "downloadedPath": ""
+        }))
+    });
+    lock.lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| serde_json::json!({ "phase": "idle", "currentVersion": APP_VERSION }))
 }
 
 #[derive(Serialize)]
@@ -245,6 +335,8 @@ struct ExtBusEvent {
 pub struct ExtActionState {
     pub badge_text: String,
     pub badge_color: String,
+    pub badge_text_color: String,
+    pub icon_data_url: String,
     pub title: String,
     pub popup: String,
 }
@@ -330,6 +422,10 @@ struct ExtActionUpdateReq {
     badge_text: Option<String>,
     #[serde(default)]
     badge_color: Option<String>,
+    #[serde(default)]
+    badge_text_color: Option<String>,
+    #[serde(default)]
+    icon_data_url: Option<String>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -915,6 +1011,7 @@ pub fn is_cef_webui_url(url: &str) -> bool {
     let settings_url = internal_url("settings");
     url == internal_url("history")
         || url == internal_url("passwords")
+        || url == internal_url("autofill")
         || url == internal_url("site-data")
         || url == settings_url
         || url.starts_with(&format!("{}/", settings_url))
@@ -930,6 +1027,8 @@ pub fn resolve_cef_url_for_internal(url: &str) -> Option<String> {
         Some(format!("{}/history", base))
     } else if url == internal_url("passwords") {
         Some(format!("{}/passwords", base))
+    } else if url == internal_url("autofill") {
+        Some(format!("{}/autofill", base))
     } else if url == internal_url("site-data") {
         Some(format!("{}/site-data", base))
     } else if url == settings_url {
@@ -1007,6 +1106,7 @@ pub struct WebUiServerModule {
     ext_bus: Arc<Mutex<ExtMessageHub>>,
     hs: Arc<HistoryStoreModule>,
     ps: Arc<PasswordStoreModule>,
+    af: Arc<AutofillStoreModule>,
     bs: Arc<BookmarkStoreModule>,
     tm: Arc<TabManagerModule>,
     ds: Arc<DownloadStoreModule>,
@@ -1021,6 +1121,7 @@ impl WebUiServerModule {
     pub fn start(
         hs: Arc<HistoryStoreModule>,
         ps: Arc<PasswordStoreModule>,
+        af: Arc<AutofillStoreModule>,
         bs: Arc<BookmarkStoreModule>,
         tm: Arc<TabManagerModule>,
         ds: Arc<DownloadStoreModule>,
@@ -1055,6 +1156,7 @@ impl WebUiServerModule {
             let act_w = actions.clone();
             let hs_w = hs.clone();
             let ps_w = ps.clone();
+            let af_w = af.clone();
             let bs_w = bs.clone();
             let tm_w = tm.clone();
             let ds_w = ds.clone();
@@ -1091,6 +1193,7 @@ impl WebUiServerModule {
                             &act_w,
                             &hs_w,
                             &ps_w,
+                            &af_w,
                             &bs_w,
                             &tm_w,
                             &ds_w,
@@ -1226,6 +1329,70 @@ impl WebUiServerModule {
             }
         }
     }
+
+    pub fn broadcast_ext_command_event(&self, ext_id: &str, command: &str, url: &str, title: &str) {
+        let payload = serde_json::json!({
+            "kind": "command_event",
+            "command": command,
+            "tab": {
+                "id": 1,
+                "index": 0,
+                "windowId": 1,
+                "active": true,
+                "url": url,
+                "title": title,
+            }
+        });
+        if let Ok(mut hub) = self.ext_bus.lock() {
+            hub.publish(ext_id, payload);
+        }
+    }
+
+    pub fn broadcast_web_request_event(
+        &self,
+        url: &str,
+        method: &str,
+        resource_type: &str,
+        initiator_host: &str,
+        blocked: bool,
+        phase: &str,
+    ) {
+        let ext_ids: Vec<String> = self
+            .eh
+            .list_extensions()
+            .into_iter()
+            .filter(|e| {
+                e.enabled
+                    && e.manifest
+                        .permission_names()
+                        .iter()
+                        .any(|p| p == "webRequest" || p == "webRequestBlocking")
+            })
+            .map(|e| e.id)
+            .collect();
+        if ext_ids.is_empty() {
+            return;
+        }
+        let payload = serde_json::json!({
+            "kind": "web_request_event",
+            "phase": phase,
+            "details": {
+                "url": url,
+                "method": method,
+                "type": resource_type,
+                "initiator": initiator_host,
+                "tabId": 1,
+                "frameId": 0,
+                "blocked": blocked,
+                "timeStamp": ExtMessageHub::now_ms(),
+            }
+        });
+        if let Ok(mut hub) = self.ext_bus.lock() {
+            for id in ext_ids {
+                hub.publish(&id, payload.clone());
+            }
+        }
+    }
 }
 
 impl BrowserModule for WebUiServerModule {
@@ -1278,6 +1445,7 @@ fn handle_connection(
     actions: &Mutex<Vec<WebUiAction>>,
     hs: &HistoryStoreModule,
     ps: &PasswordStoreModule,
+    af: &AutofillStoreModule,
     bs: &BookmarkStoreModule,
     tm: &TabManagerModule,
     ds: &DownloadStoreModule,
@@ -1742,6 +1910,8 @@ fn handle_connection(
         let json = serde_json::to_vec(&serde_json::json!({
             "badgeText": st.badge_text,
             "badgeColor": st.badge_color,
+            "badgeTextColor": st.badge_text_color,
+            "iconDataUrl": st.icon_data_url,
             "title": st.title,
             "popup": st.popup,
         }))
@@ -1763,6 +1933,14 @@ fn handle_connection(
                 if let Some(bc) = req.badge_color {
                     st.badge_color = bc;
                 }
+                if let Some(btc) = req.badge_text_color {
+                    st.badge_text_color = btc;
+                }
+                if let Some(icon_url) = req.icon_data_url {
+                    if icon_url.starts_with("data:image/") && icon_url.len() <= 262_144 {
+                        st.icon_data_url = icon_url;
+                    }
+                }
                 if let Some(t) = req.title {
                     st.title = t;
                 }
@@ -1772,6 +1950,284 @@ fn handle_connection(
             }
             if let Ok(mut q) = actions.lock() {
                 q.push(WebUiAction::ExtBadgeChanged { ext_id });
+            }
+        }
+        write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        return;
+    }
+
+    // Extension chrome.commands.getAll
+    if method == "GET" && path.starts_with("/api/ext/") && path.ends_with("/commands") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/commands");
+        let ext_id = url_decode(mid);
+        let mut items = Vec::new();
+        if let Some(ext) = eh.get_extension(&ext_id) {
+            for (name, desc, default_key) in ext.manifest.commands_list() {
+                let active_key = ss
+                    .ext_command_shortcut(&ext_id, &name)
+                    .unwrap_or(default_key);
+                items.push(serde_json::json!({
+                    "name": name,
+                    "description": desc,
+                    "shortcut": active_key,
+                }));
+            }
+        }
+        let json = serde_json::to_vec(&items).unwrap_or_else(|_| br#"[]"#.to_vec());
+        write_response(&mut stream, "200 OK", "application/json", &json);
+        return;
+    }
+
+    // Extension chrome.declarativeNetRequest endpoints
+    if method == "GET" && path.starts_with("/api/ext/") && path.ends_with("/dnr") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/dnr");
+        let ext_id = url_decode(mid);
+        let scope = query_param(query_str, "scope").unwrap_or_default();
+        let json = match scope.as_str() {
+            "rulesets" => serde_json::to_vec(&eh.get_dnr_enabled_rulesets(&ext_id)),
+            "session" => serde_json::to_vec(&eh.get_dnr_session_rules(&ext_id)),
+            _ => serde_json::to_vec(&eh.get_dnr_dynamic_rules(&ext_id)),
+        }
+        .unwrap_or_else(|_| br#"[]"#.to_vec());
+        write_response(&mut stream, "200 OK", "application/json", &json);
+        return;
+    }
+    if method == "POST" && path.starts_with("/api/ext/") && path.ends_with("/dnr") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/dnr");
+        let ext_id = url_decode(mid);
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) {
+            let op = val.get("op").and_then(|v| v.as_str()).unwrap_or("");
+            match op {
+                "updateEnabledRulesets" => {
+                    let disable: Vec<String> = val
+                        .get("disableRulesetIds")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let enable: Vec<String> = val
+                        .get("enableRulesetIds")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    eh.update_dnr_enabled_rulesets(&ext_id, &disable, &enable);
+                }
+                "updateSessionRules" => {
+                    let rem: Vec<i64> = val
+                        .get("removeRuleIds")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                        .unwrap_or_default();
+                    let add: Vec<serde_json::Value> = val
+                        .get("addRules")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    eh.update_dnr_session_rules(&ext_id, &rem, add);
+                }
+                _ => {
+                    let rem: Vec<i64> = val
+                        .get("removeRuleIds")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                        .unwrap_or_default();
+                    let add: Vec<serde_json::Value> = val
+                        .get("addRules")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    eh.update_dnr_dynamic_rules(&ext_id, &rem, add);
+                }
+            }
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::DnrRulesUpdated);
+            }
+        }
+        write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        return;
+    }
+
+    // Extension chrome.userScripts endpoints (gated by ExtensionPermissionPrefs::allow_user_scripts)
+    if method == "GET" && path.starts_with("/api/ext/") && path.ends_with("/user-scripts") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/user-scripts");
+        let ext_id = url_decode(mid);
+        if !ss.ext_prefs(&ext_id).allow_user_scripts {
+            write_response(&mut stream, "200 OK", "application/json", br#"[]"#);
+            return;
+        }
+        let scripts = eh.get_user_scripts(&ext_id);
+        let json = serde_json::to_vec(&scripts).unwrap_or_else(|_| br#"[]"#.to_vec());
+        write_response(&mut stream, "200 OK", "application/json", &json);
+        return;
+    }
+    if method == "POST" && path.starts_with("/api/ext/") && path.ends_with("/user-scripts") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/user-scripts");
+        let ext_id = url_decode(mid);
+        if !ss.ext_prefs(&ext_id).allow_user_scripts {
+            write_response(
+                &mut stream,
+                "403 Forbidden",
+                "application/json",
+                br#"{"error":"Allow User Scripts is disabled for this extension"}"#,
+            );
+            return;
+        }
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) {
+            let op = val.get("op").and_then(|v| v.as_str()).unwrap_or("register");
+            if op == "unregister" {
+                let ids: Option<Vec<String>> = val.get("ids").and_then(|v| v.as_array()).map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                });
+                eh.unregister_user_scripts(&ext_id, ids.as_deref());
+            } else {
+                let mut recs = Vec::new();
+                if let Some(arr) = val.get("scripts").and_then(|v| v.as_array()) {
+                    for item in arr {
+                        let id = item
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if id.is_empty() {
+                            continue;
+                        }
+                        let matches: Vec<String> = item
+                            .get("matches")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(String::from))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let exclude_matches: Vec<String> = item
+                            .get("excludeMatches")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(String::from))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let mut js_code = Vec::new();
+                        if let Some(js_arr) = item.get("js").and_then(|v| v.as_array()) {
+                            for j in js_arr {
+                                if let Some(code) = j.get("code").and_then(|v| v.as_str()) {
+                                    if !code.trim().is_empty() {
+                                        js_code.push(code.to_string());
+                                    }
+                                } else if let Some(file_rel) =
+                                    j.get("file").and_then(|v| v.as_str())
+                                {
+                                    if let Some(p) = eh.resolve_extension_asset(&ext_id, file_rel) {
+                                        if let Ok(txt) = std::fs::read_to_string(&p) {
+                                            if !txt.trim().is_empty() {
+                                                js_code.push(txt);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let run_at = item
+                            .get("runAt")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("document_idle")
+                            .to_string();
+                        let world = item
+                            .get("world")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("USER_SCRIPT")
+                            .to_string();
+                        let all_frames = item
+                            .get("allFrames")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        recs.push(UserScriptRecord {
+                            id,
+                            matches,
+                            exclude_matches,
+                            js_code,
+                            run_at,
+                            world,
+                            all_frames,
+                        });
+                    }
+                }
+                eh.register_user_scripts(&ext_id, recs);
+            }
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::UserScriptsUpdated);
+            }
+        }
+        write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        return;
+    }
+
+    // Extension chrome.sidePanel endpoints
+    if method == "GET" && path.starts_with("/api/ext/") && path.ends_with("/side-panel") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/side-panel");
+        let ext_id = url_decode(mid);
+        let default_path = eh
+            .get_extension(&ext_id)
+            .and_then(|e| e.manifest.side_panel_rel_path().map(String::from))
+            .unwrap_or_default();
+        let json = serde_json::to_vec(&serde_json::json!({
+            "enabled": !default_path.is_empty(),
+            "path": default_path,
+        }))
+        .unwrap_or_else(|_| br#"{}"#.to_vec());
+        write_response(&mut stream, "200 OK", "application/json", &json);
+        return;
+    }
+    if method == "POST" && path.starts_with("/api/ext/") && path.ends_with("/side-panel") {
+        let mid = path
+            .trim_start_matches("/api/ext/")
+            .trim_end_matches("/side-panel");
+        let ext_id = url_decode(mid);
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) {
+            let op = val.get("op").and_then(|v| v.as_str()).unwrap_or("open");
+            if op == "open" {
+                let requested = val
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let resolved_path = requested.or_else(|| {
+                    eh.get_extension(&ext_id)
+                        .and_then(|e| e.manifest.side_panel_rel_path().map(String::from))
+                });
+                if let Some(p) = resolved_path {
+                    if let Ok(mut q) = actions.lock() {
+                        q.push(WebUiAction::OpenExtSidePanel { ext_id, path: p });
+                    }
+                }
+            } else if op == "close" {
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::CloseExtSidePanel);
+                }
             }
         }
         write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
@@ -1897,6 +2353,11 @@ fn handle_connection(
                 .replace("{{BRAND_DISPLAY_NAME}}", APP_DISPLAY_NAME)
                 .replace("{{BRAND_SCHEME}}", INTERNAL_SCHEME)
                 .replace("{{PM_CSRF_TOKEN}}", ps.csrf_token());
+            write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
+        }
+        ("GET", "/autofill") => {
+            let rendered = render_webui_template_for_settings(AUTOFILL_HTML_TEMPLATE, csrf_token, &ss.get())
+                .replace("{{AF_CSRF_TOKEN}}", af.csrf_token());
             write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
         }
         ("GET", "/site-data") => {
@@ -2040,6 +2501,9 @@ fn handle_connection(
         }
         _ if path.starts_with("/api/passwords") => {
             handle_passwords_api(&mut stream, method, path, query_str, &header_str, body, ps, ss, actions);
+        }
+        _ if path.starts_with("/api/autofill") => {
+            handle_autofill_api(&mut stream, method, path, query_str, &header_str, body, af, ss, actions);
         }
         ("GET", "/api/history") => {
             let filter = query_param(query_str, "filter").unwrap_or_else(|| "all".to_string());
@@ -2293,6 +2757,7 @@ fn serve_extension_file(
             granted_origins: &ext_prefs.granted_origins,
             badge_text: &badge_state.badge_text,
             badge_color: &badge_state.badge_color,
+            badge_text_color: &badge_state.badge_text_color,
             active_tab_url: active_url,
             active_tab_title: active_title,
             active_tab_incognito: active_incog,
@@ -2395,6 +2860,7 @@ fn build_ext_bg_page_html(
         granted_origins: &ext_prefs.granted_origins,
         badge_text: &badge_state.badge_text,
         badge_color: &badge_state.badge_color,
+        badge_text_color: &badge_state.badge_text_color,
         active_tab_url: active_url,
         active_tab_title: active_title,
         active_tab_incognito: active_incog,
@@ -3071,6 +3537,23 @@ fn handle_settings_api(
         return;
     }
     let build_payload = |s: &BrowserSettings| {
+        let browser_shortcuts: Vec<serde_json::Value> = default_browser_shortcuts()
+            .into_iter()
+            .map(|(id, label, default_sc)| {
+                let effective = s
+                    .custom_shortcuts
+                    .get(id)
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| v.as_str())
+                    .unwrap_or(default_sc);
+                serde_json::json!({
+                    "id": id,
+                    "label": label,
+                    "shortcut": effective,
+                    "defaultShortcut": default_sc,
+                })
+            })
+            .collect();
         serde_json::json!({
             "appVersion": APP_VERSION,
             "darkMode": s.dark_mode,
@@ -3091,6 +3574,8 @@ fn handle_settings_api(
             "doNotTrack": s.do_not_track,
             "blockThirdPartyCookies": s.block_third_party_cookies,
             "hardwareAcceleration": s.hardware_acceleration,
+            "memorySaverEnabled": s.memory_saver_enabled,
+            "memorySaverTimeoutMinutes": s.memory_saver_timeout_minutes,
             "newtabBgOverlay": s.newtab_bg_overlay,
             "startupUrl": s.startup_url,
             "restoreTabsOnStartup": s.restore_tabs_on_startup,
@@ -3099,6 +3584,11 @@ fn handle_settings_api(
             "askWhereToSave": s.ask_where_to_save,
             "sitePermissionsCount": s.site_permissions.len(),
             "externalProtocolsCount": s.external_protocol_allowlist.len(),
+            "spellcheckEnabled": s.spellcheck_enabled,
+            "spellcheckLanguage": s.spellcheck_language,
+            "updateRepo": s.update_repo,
+            "customShortcuts": s.custom_shortcuts,
+            "browserShortcuts": browser_shortcuts,
         })
     };
 
@@ -3244,6 +3734,44 @@ fn handle_settings_api(
                         download_changed = true;
                     }
                 }
+                if let Some(b) = v.get("spellcheckEnabled").and_then(|x| x.as_bool()) {
+                    if s.spellcheck_enabled != b {
+                        s.spellcheck_enabled = b;
+                        engine_changed = true;
+                    }
+                }
+                if let Some(lang) = v.get("spellcheckLanguage").and_then(|x| x.as_str()) {
+                    let trimmed = lang.trim();
+                    if matches!(
+                        trimmed,
+                        "en-US" | "en-GB" | "bn-BD" | "hi-IN" | "es-ES" | "fr-FR" | "de-DE" | "pt-BR" | "ja-JP" | "zh-CN" | "ar"
+                    ) && s.spellcheck_language != trimmed
+                    {
+                        s.spellcheck_language = trimmed.to_string();
+                        engine_changed = true;
+                    }
+                }
+                if let Some(repo) = v.get("updateRepo").and_then(|x| x.as_str()) {
+                    let cleaned = repo.trim().trim_matches('/').to_string();
+                    if s.update_repo != cleaned && cleaned.len() <= 160 {
+                        s.update_repo = cleaned;
+                    }
+                }
+                if let Some(b) = v.get("hardwareAcceleration").and_then(|x| x.as_bool()) {
+                    if s.hardware_acceleration != b {
+                        s.hardware_acceleration = b;
+                    }
+                }
+                if let Some(b) = v.get("memorySaverEnabled").and_then(|x| x.as_bool()) {
+                    if s.memory_saver_enabled != b {
+                        s.memory_saver_enabled = b;
+                    }
+                }
+                if let Some(m) = v.get("memorySaverTimeoutMinutes").and_then(|x| x.as_u64()) {
+                    if matches!(m, 5 | 15 | 30 | 60) {
+                        s.memory_saver_timeout_minutes = m as u16;
+                    }
+                }
             });
             if let Ok(mut q) = actions.lock() {
                 q.push(WebUiAction::SettingsUpdated {
@@ -3355,6 +3883,149 @@ fn handle_settings_api(
                 "application/json",
                 br#"{"ok":true,"message":"Cleared browsing history, cookies, and cached site storage."}"#,
             );
+        }
+        ("POST", "/api/settings/shortcut") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid shortcut payload");
+                return;
+            };
+            let id = v
+                .get("id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let shortcut = v
+                .get("shortcut")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if id.is_empty()
+                || !default_browser_shortcuts()
+                    .iter()
+                    .any(|(known_id, _, _)| *known_id == id.as_str())
+            {
+                write_json_err(stream, "400 Bad Request", "Unknown shortcut id");
+                return;
+            }
+            let updated = if shortcut.is_empty() {
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::ResetBrowserShortcut { id: id.clone() });
+                }
+                ss.set_browser_shortcut(&id, None)
+            } else {
+                if let Ok(mut q) = actions.lock() {
+                    q.push(WebUiAction::SaveBrowserShortcut {
+                        id: id.clone(),
+                        shortcut: shortcut.clone(),
+                    });
+                }
+                ss.set_browser_shortcut(&id, Some(shortcut))
+            };
+            let json = serde_json::to_vec(&serde_json::json!({
+                "ok": true,
+                "settings": build_payload(&updated),
+            }))
+            .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("GET", "/api/settings/updater-status") => {
+            let json = serde_json::to_vec(&get_updater_snapshot_json())
+                .unwrap_or_else(|_| br#"{"phase":"idle"}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/settings/updater-check") => {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::CheckUpdates);
+            }
+            write_private_response(
+                stream,
+                "200 OK",
+                "application/json",
+                br#"{"ok":true,"message":"Checking GitHub Releases for updates..."}"#,
+            );
+        }
+        ("POST", "/api/settings/updater-download") => {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::DownloadUpdate);
+            }
+            write_private_response(
+                stream,
+                "200 OK",
+                "application/json",
+                br#"{"ok":true,"message":"Starting update download..."}"#,
+            );
+        }
+        ("POST", "/api/settings/updater-install") => {
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::InstallUpdate);
+            }
+            write_private_response(
+                stream,
+                "200 OK",
+                "application/json",
+                br#"{"ok":true,"message":"Launching verified installer..."}"#,
+            );
+        }
+        ("POST", "/api/settings/data-transfer") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid data transfer payload");
+                return;
+            };
+            let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+            let action = match kind {
+                "import_bookmarks" => Some((WebUiAction::ImportBookmarks, "Opening bookmark import dialog...")),
+                "export_bookmarks_html" => Some((WebUiAction::ExportBookmarksHtml, "Opening HTML export dialog...")),
+                "export_bookmarks_json" => Some((WebUiAction::ExportBookmarksJson, "Opening JSON export dialog...")),
+                "export_history_json" => Some((WebUiAction::ExportHistoryJson, "Opening history JSON export dialog...")),
+                "export_history_csv" => Some((WebUiAction::ExportHistoryCsv, "Opening history CSV export dialog...")),
+                "import_history_json" => Some((WebUiAction::ImportHistoryJson, "Opening history import dialog...")),
+                "import_passwords_csv" => Some((WebUiAction::ImportPasswordsCsv, "Opening password CSV import dialog...")),
+                "export_passwords_csv" => Some((WebUiAction::ExportPasswordsCsv, "Opening password CSV export dialog...")),
+                _ => None,
+            };
+            let Some((act, msg)) = action else {
+                write_json_err(stream, "400 Bad Request", "Unknown data transfer kind");
+                return;
+            };
+            if let Ok(mut q) = actions.lock() {
+                q.push(act);
+            }
+            let json = serde_json::to_vec(&serde_json::json!({
+                "ok": true,
+                "message": msg,
+            }))
+            .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/settings/performance-action") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid performance action payload");
+                return;
+            };
+            let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+            let action = match kind {
+                "sleep_inactive_tabs" => Some((WebUiAction::SleepInactiveTabs, "Sleeping inactive tabs...")),
+                "save_pdf" => Some((WebUiAction::SavePagePdf, "Opening Save as PDF dialog...")),
+                "capture_screenshot" => Some((WebUiAction::CaptureScreenshot, "Opening Screenshot save dialog...")),
+                "toggle_reader_mode" => Some((WebUiAction::ToggleReaderMode, "Toggling Reading Mode...")),
+                "add_reading_list" => Some((WebUiAction::AddToReadingList, "Saving current page to Reading List...")),
+                _ => None,
+            };
+            let Some((act, msg)) = action else {
+                write_json_err(stream, "400 Bad Request", "Unknown performance action");
+                return;
+            };
+            if let Ok(mut q) = actions.lock() {
+                q.push(act);
+            }
+            let json = serde_json::to_vec(&serde_json::json!({
+                "ok": true,
+                "message": msg,
+            }))
+            .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
         }
         _ => write_json_err(stream, "404 Not Found", "Unknown settings endpoint"),
     }
@@ -4220,6 +4891,266 @@ fn handle_passwords_api(
             }
         }
         _ => write_json_err(stream, "404 Not Found", "Unknown passwords endpoint"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_autofill_api(
+    stream: &mut TcpStream,
+    method: &str,
+    path: &str,
+    query_str: &str,
+    header_str: &str,
+    body: &[u8],
+    af: &AutofillStoreModule,
+    ss: &SettingsStoreModule,
+    actions: &Mutex<Vec<WebUiAction>>,
+) {
+    // Strictly reject DNS rebinding & cross-origin requests
+    let expected_base = WEBUI_BASE_URL.get().map(|s| s.as_str()).unwrap_or("");
+    let expected_host = expected_base.strip_prefix("http://").unwrap_or("127.0.0.1");
+    let host_ok = header_value(header_str, "Host")
+        .map(|h| h.eq_ignore_ascii_case(expected_host))
+        .unwrap_or(false);
+    let origin_ok = match header_value(header_str, "Origin") {
+        Some(o) => o.eq_ignore_ascii_case(expected_base),
+        None => true,
+    };
+    if !host_ok || !origin_ok {
+        write_json_err(stream, "403 Forbidden", "Cross-origin access denied");
+        return;
+    }
+    let token = header_value(header_str, "X-Kestrel-AF-Token").unwrap_or("");
+    if !af.verify_csrf(token) {
+        write_json_err(stream, "403 Forbidden", "Invalid autofill session token");
+        return;
+    }
+
+    let mark_dirty = || {
+        if let Ok(mut q) = actions.lock() {
+            q.push(WebUiAction::UiDirty {
+                persist_session: false,
+            });
+        }
+    };
+
+    match (method, path) {
+        ("GET", "/api/autofill") => {
+            let s = ss.get();
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let list = af.list_summary(&q, s.autofill_addresses_enabled, s.autofill_cards_enabled);
+            let json = serde_json::to_vec(&serde_json::json!({
+                "darkMode": s.dark_mode,
+                "status": list.status,
+                "addresses": list.addresses,
+                "cards": list.cards,
+                "notes": list.notes,
+            }))
+            .unwrap_or_else(|_| b"{}".to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/autofill/address") => {
+            let Ok(req) = serde_json::from_slice::<UpsertAddressInput>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid address payload");
+                return;
+            };
+            match af.upsert_address(req) {
+                Ok(saved) => {
+                    mark_dirty();
+                    let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "id": saved.id }))
+                        .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/autofill/card") => {
+            let Ok(req) = serde_json::from_slice::<UpsertCardInput>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid payment card payload");
+                return;
+            };
+            match af.upsert_card(req) {
+                Ok(saved) => {
+                    mark_dirty();
+                    let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "id": saved.id }))
+                        .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/autofill/note") => {
+            let Ok(req) = serde_json::from_slice::<UpsertNoteInput>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid secure note payload");
+                return;
+            };
+            match af.upsert_note(req) {
+                Ok(saved) => {
+                    mark_dirty();
+                    let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "id": saved.id }))
+                        .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/autofill/reveal") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            af.touch_activity();
+            match kind {
+                "card" => match af.reveal_card(id) {
+                    Ok(c) => {
+                        let json = serde_json::to_vec(&c).unwrap_or_else(|_| b"{}".to_vec());
+                        write_private_response(stream, "200 OK", "application/json", &json);
+                    }
+                    Err(e) => write_json_err(stream, "404 Not Found", &e),
+                },
+                "note" => match af.reveal_note(id) {
+                    Ok(n) => {
+                        let json = serde_json::to_vec(&n).unwrap_or_else(|_| b"{}".to_vec());
+                        write_private_response(stream, "200 OK", "application/json", &json);
+                    }
+                    Err(e) => write_json_err(stream, "404 Not Found", &e),
+                },
+                _ => write_json_err(stream, "400 Bad Request", "Unsupported reveal type"),
+            }
+        }
+        ("POST", "/api/autofill/delete") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            match af.delete_item(kind, id) {
+                Ok(_) => {
+                    mark_dirty();
+                    write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/autofill/favorite") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            match af.toggle_favorite(kind, id) {
+                Ok(fav) => {
+                    mark_dirty();
+                    let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "favorite": fav }))
+                        .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+                    write_private_response(stream, "200 OK", "application/json", &json);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/autofill/fill-active") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if id.is_empty() {
+                write_json_err(stream, "400 Bad Request", "Missing item id");
+                return;
+            }
+            let s = ss.get();
+            match kind {
+                "address" => {
+                    if !s.autofill_addresses_enabled {
+                        write_json_err(stream, "403 Forbidden", "Address autofill is disabled in Security settings");
+                        return;
+                    }
+                    if let Ok(mut q) = actions.lock() {
+                        q.push(WebUiAction::FillAddress { id });
+                    }
+                    write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                }
+                "card" => {
+                    if !s.autofill_cards_enabled {
+                        write_json_err(stream, "403 Forbidden", "Payment card autofill is disabled in Security settings");
+                        return;
+                    }
+                    if let Ok(mut q) = actions.lock() {
+                        q.push(WebUiAction::FillCard { id });
+                    }
+                    write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                }
+                _ => write_json_err(stream, "400 Bad Request", "Unsupported autofill type"),
+            }
+        }
+        ("POST", "/api/autofill/settings") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid settings payload");
+                return;
+            };
+            let addrs = v.get("addressesEnabled").and_then(|x| x.as_bool());
+            let cards = v.get("cardsEnabled").and_then(|x| x.as_bool());
+            let lock_mins = v.get("autoLockMinutes").and_then(|x| x.as_u64()).map(|n| n as u32);
+            ss.update(|s| {
+                if let Some(a) = addrs {
+                    s.autofill_addresses_enabled = a;
+                }
+                if let Some(c) = cards {
+                    s.autofill_cards_enabled = c;
+                }
+            });
+            if let Some(m) = lock_mins {
+                let _ = af.set_auto_lock_minutes(m);
+            }
+            mark_dirty();
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/autofill/master-password") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let action = v.get("action").and_then(|x| x.as_str()).unwrap_or("set");
+            let cur = v.get("currentPassword").and_then(|x| x.as_str());
+            let new_pw = v.get("newPassword").and_then(|x| x.as_str()).unwrap_or("");
+            let res = if action == "remove" {
+                af.remove_master_password(cur.unwrap_or(""))
+            } else {
+                af.set_master_password(cur, new_pw)
+            };
+            match res {
+                Ok(()) => {
+                    mark_dirty();
+                    write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                }
+                Err(e) => write_json_err(stream, "400 Bad Request", &e),
+            }
+        }
+        ("POST", "/api/autofill/lock") => {
+            af.lock();
+            mark_dirty();
+            write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/autofill/unlock") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid request body");
+                return;
+            };
+            let pw = v.get("masterPassword").and_then(|x| x.as_str()).unwrap_or("");
+            match af.unlock(pw) {
+                Ok(()) => {
+                    mark_dirty();
+                    write_private_response(stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                }
+                Err(e) => write_json_err(stream, "401 Unauthorized", &e),
+            }
+        }
+        _ => write_json_err(stream, "404 Not Found", "Unknown autofill endpoint"),
     }
 }
 

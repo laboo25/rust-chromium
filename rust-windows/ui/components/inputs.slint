@@ -35,9 +35,15 @@ export component SvgIconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> active: false;
     in property <bool> danger: false;
+    in property <bool> subtle-surface: false;
+    in property <bool> long-press-enabled: false;
     in property <length> icon-size: Theme.icon-md;
     in property <length> corner-radius: Theme.radius-btn;
     callback clicked();
+    callback right-clicked();
+    callback long-pressed();
+
+    private property <bool> long-press-fired: false;
 
     width: Theme.btn-height-sm;
     height: Theme.btn-height-sm;
@@ -45,16 +51,57 @@ export component SvgIconButton inherits Rectangle {
     background: active
         ? Theme.accent-subtle
         : (touch.has-hover && enabled
-            ? (root.danger ? Theme.status-danger-subtle : Theme.bg-surface-hover)
-            : transparent);
-    animate background { duration: Theme.anim-fast; }
+            ? (root.danger
+                ? Theme.status-danger-subtle
+                : (root.subtle-surface ? Theme.tab-manager-pill-hover-bg : Theme.bg-surface-hover))
+            : (root.subtle-surface ? Theme.tab-manager-pill-bg : transparent));
+    border-width: (root.subtle-surface && touch.has-hover && enabled) ? Theme.border-thin : 0px;
+    border-color: (root.subtle-surface && touch.has-hover && enabled) ? Theme.border-hairline : transparent;
+    animate background, border-color { duration: Theme.anim-fast; }
+
+    hold-timer := Timer {
+        interval: 420ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.long-press-enabled && root.enabled && touch.pressed && touch.has-hover) {
+                root.long-press-fired = true;
+                root.long-pressed();
+            }
+        }
+    }
 
     touch := TouchArea {
         width: 100%;
         height: 100%;
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if (!root.enabled) {
+                hold-timer.running = false;
+                return;
+            }
+            if (ev.kind == PointerEventKind.down) {
+                if (ev.button == PointerEventButton.right) {
+                    hold-timer.running = false;
+                    root.long-press-fired = false;
+                    root.right-clicked();
+                } else if (ev.button == PointerEventButton.left && root.long-press-enabled) {
+                    root.long-press-fired = false;
+                    hold-timer.running = true;
+                }
+            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                hold-timer.running = false;
+            }
+        }
+        clicked => {
+            hold-timer.running = false;
+            if (root.long-press-fired) {
+                root.long-press-fired = false;
+                return;
+            }
+            root.clicked();
+        }
     }
 
     Path {

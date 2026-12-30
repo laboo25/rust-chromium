@@ -19,6 +19,7 @@ export struct TabItemData {
     group_count: int,
     incognito: bool,
     muted: bool,
+    is_sleeping: bool,
 }
 
 export struct TabGroupData {
@@ -50,18 +51,43 @@ export struct ExtensionItemData {
     version: string,
     description: string,
     permissions: string,
+    permissions_readable: string,
+    host_permissions: string,
+    optional_permissions: string,
     source_kind: string,
     enabled: bool,
     pinned: bool,
     manifest_version: int,
     allow_incognito: bool,
     allow_file_urls: bool,
+    allow_user_scripts: bool,
     site_access: string,
+    specific_sites: string,
+    size_label: string,
+    background_info: string,
+    content_scripts_info: string,
+    install_path: string,
+    update_url: string,
     has_popup: bool,
     has_options: bool,
+    has_side_panel: bool,
+    side_panel_path: string,
     has_icon: bool,
     icon: image,
     monogram: string,
+    badge_text: string,
+    badge_color: color,
+    badge_text_color: color,
+    action_title: string,
+}
+
+export struct ExtensionCommandItemData {
+    ext_id: string,
+    ext_name: string,
+    command_name: string,
+    description: string,
+    shortcut: string,
+    default_shortcut: string,
 }
 
 export struct StoreExtensionData {
@@ -165,4 +191,41 @@ export struct ExtContextMenuItemData {
     has_icon: bool,
     icon: image,
     monogram: string,
+}
+
+export struct MediaTabItemData {
+    id: string,
+    title: string,
+    url: string,
+    is_playing: bool,
+    is_muted: bool,
+    is_pip: bool,
+    has_media: bool,
+}
+
+export struct BrowserShortcutItemData {
+    id: string,
+    label: string,
+    shortcut: string,
+    default_shortcut: string,
+}
+
+export struct ReadingListItemData {
+    id: string,
+    title: string,
+    url: string,
+    domain: string,
+    read: bool,
+}
+
+export struct PageMediaItemData {
+    kind: string,
+    url: string,
+    title: string,
+    source: string,
+    dimensions: string,
+    format: string,
+    size_label: string,
+    has_thumb: bool,
+    thumb: image,
 }

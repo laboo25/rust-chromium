@@ -217,6 +217,50 @@
       margin: 6px 0 2px;
       opacity: 0.7;
     }
+    .st-progress {
+      width: 100%;
+      height: 8px;
+      border-radius: var(--radius-pill);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      margin-top: 8px;
+    }
+    .st-progress-fill {
+      height: 100%;
+      background: var(--accent);
+      width: 0%;
+      transition: width 180ms ease;
+    }
+    .st-shortcut-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      width: 100%;
+    }
+    .st-shortcut-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+      flex-wrap: wrap;
+    }
+    .st-shortcut-label { font-size: var(--fs-ui); font-weight: 500; color: var(--text); }
+    .st-shortcut-controls { display: flex; align-items: center; gap: 6px; }
+    .st-shortcut-input {
+      width: 150px;
+      font-family: var(--font-mono);
+      font-size: var(--fs-xs);
+      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+    }
   </style>
 </head>
 <body>
@@ -228,12 +272,17 @@
       <button class="rail-btn" data-section="search">Search &amp; Startup</button>
       <button class="rail-btn" data-section="privacy">Privacy &amp; Security</button>
       <button class="rail-btn" data-section="downloads">Downloads</button>
+      <button class="rail-btn" data-section="data">Data &amp; Import/Export</button>
+      <button class="rail-btn" data-section="shortcuts">Spellcheck &amp; Shortcuts</button>
+      <button class="rail-btn" data-section="performance">Performance &amp; Tools</button>
+      <button class="rail-btn" data-section="updates">Updates</button>
       <button class="rail-btn" data-section="about">Advanced &amp; About</button>
       <div class="ap-divider"></div>
       <div class="rail-brand" style="padding-top:6px;">Pages</div>
       <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://customize">Customize Home</button>
       <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://site-data">Site Data &amp; Cookies</button>
       <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://passwords">Passwords</button>
+      <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://autofill">Autofill</button>
       <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://history">History</button>
       <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://bookmarks">Bookmarks</button>
       <button class="rail-btn" data-nav="{{BRAND_SCHEME}}://downloads">Downloads</button>
@@ -277,6 +326,177 @@
                 <div id="preview-summary" class="ap-preview-sub">Light · Blue · Default · Comfortable · Rounded</div>
               </div>
               <span class="tag badge-accent">Active</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Data & Import/Export -->
+        <section id="sec-data" class="setting-card">
+          <div class="setting-head">
+            <h2>Data &amp; Import/Export</h2>
+            <span class="tag">Chrome · Edge · Firefox</span>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Bookmarks</div>
+              <div class="setting-row-desc">Import Netscape HTML from Chrome/Edge/Firefox or back up your bookmarks as HTML or JSON.</div>
+            </div>
+            <div class="setting-row-actions">
+              <button class="btn btn-sm" data-transfer="import_bookmarks">Import HTML</button>
+              <button class="btn btn-sm" data-transfer="export_bookmarks_html">Export HTML</button>
+              <button class="btn btn-sm" data-transfer="export_bookmarks_json">Export JSON</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Browsing History</div>
+              <div class="setting-row-desc">Export history to JSON or CSV, or import a saved JSON backup into this profile.</div>
+            </div>
+            <div class="setting-row-actions">
+              <button class="btn btn-sm" data-transfer="import_history_json">Import JSON</button>
+              <button class="btn btn-sm" data-transfer="export_history_json">Export JSON</button>
+              <button class="btn btn-sm" data-transfer="export_history_csv">Export CSV</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Passwords</div>
+              <div class="setting-row-desc">Import or export saved logins in standard CSV format compatible with Chrome, Edge, and Firefox.</div>
+            </div>
+            <div class="setting-row-actions">
+              <button class="btn btn-sm" data-transfer="import_passwords_csv">Import CSV</button>
+              <button class="btn btn-sm" data-transfer="export_passwords_csv">Export CSV</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Spellcheck & Custom Keyboard Shortcuts -->
+        <section id="sec-shortcuts" class="setting-card">
+          <div class="setting-head">
+            <h2>Spellcheck &amp; Keyboard Shortcuts</h2>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Enable Native Spellcheck</div>
+              <div class="setting-row-desc">Underline misspelled words in text fields using Chromium&apos;s built-in dictionary.</div>
+            </div>
+            <label class="switch">
+              <input id="chk-spellcheck" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Spellcheck Language</div>
+              <div class="setting-row-desc">Dictionary locale applied when launching new browser sessions.</div>
+            </div>
+            <select id="sel-spellcheck-lang" class="select">
+              <option value="en-US">English (US)</option>
+              <option value="en-GB">English (UK)</option>
+              <option value="bn-BD">বাংলা (Bangladesh)</option>
+              <option value="hi-IN">हिन्दी (India)</option>
+              <option value="es-ES">Español</option>
+              <option value="fr-FR">Français</option>
+              <option value="de-DE">Deutsch</option>
+              <option value="pt-BR">Português (Brasil)</option>
+              <option value="ja-JP">日本語</option>
+              <option value="zh-CN">中文 (简体)</option>
+              <option value="ar">العربية</option>
+            </select>
+          </div>
+          <div class="setting-row st-row-col">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Browser Keyboard Shortcuts</div>
+              <div class="setting-row-desc">Customize built-in actions (for example <span style="font-family:var(--font-mono);">Alt+P</span> or <span style="font-family:var(--font-mono);">Ctrl+Shift+M</span>). Leave blank and save to reset.</div>
+            </div>
+            <div id="browser-shortcut-list" class="st-shortcut-list"></div>
+          </div>
+        </section>
+
+        <!-- Performance & Productivity Tools -->
+        <section id="sec-performance" class="setting-card">
+          <div class="setting-head">
+            <h2>Performance &amp; Productivity Tools</h2>
+            <span class="tag">Memory Saver · GPU · Reader</span>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Memory Saver (Sleeping Tabs)</div>
+              <div class="setting-row-desc">Automatically suspend inactive background tabs to free RAM while keeping titles and URLs ready to restore on click. Active, pinned, incognito, media, and PiP tabs never sleep.</div>
+            </div>
+            <label class="switch">
+              <input id="chk-memory-saver" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Put Inactive Tabs to Sleep After</div>
+              <div class="setting-row-desc">How long an eligible background tab stays idle before unloading its renderer process.</div>
+            </div>
+            <div class="setting-row-actions">
+              <select id="sel-sleep-timeout" class="select">
+                <option value="5">5 minutes</option>
+                <option value="15">15 minutes</option>
+                <option value="30">30 minutes</option>
+                <option value="60">60 minutes</option>
+              </select>
+              <button id="btn-sleep-now" class="btn btn-sm">Sleep Inactive Tabs</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Use Hardware Acceleration When Available</div>
+              <div class="setting-row-desc">Offload rendering and video decoding to your GPU. Restart the browser after changing this setting.</div>
+            </div>
+            <label class="switch">
+              <input id="chk-hw-accel" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">Page Export &amp; Reader Tools</div>
+              <div class="setting-row-desc">Capture full-page PNG screenshots, save pages as PDF using Chromium printing, or open distraction-free Reading Mode (<span style="font-family:var(--font-mono);">Alt+R</span>).</div>
+            </div>
+            <div class="setting-row-actions">
+              <button class="btn btn-sm" data-perf="toggle_reader_mode">Reading Mode</button>
+              <button class="btn btn-sm" data-perf="save_pdf">Save as PDF</button>
+              <button class="btn btn-sm" data-perf="capture_screenshot">Screenshot (PNG)</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Updates (GitHub Releases) -->
+        <section id="sec-updates" class="setting-card">
+          <div class="setting-head">
+            <h2>Software Updates</h2>
+            <span id="upd-phase-tag" class="tag">Idle</span>
+          </div>
+          <div class="setting-row st-row-col">
+            <div class="setting-row-meta">
+              <div class="setting-row-title">GitHub Releases Repository</div>
+              <div class="setting-row-desc">Repository slug in <span style="font-family:var(--font-mono);">owner/repo</span> format used to check for signed releases.</div>
+            </div>
+            <div class="st-inline-form">
+              <input id="inp-update-repo" class="input" type="text" placeholder="owner/repo" />
+              <button id="btn-save-update-repo" class="btn btn-sm">Save Repo</button>
+            </div>
+          </div>
+          <div class="setting-row st-row-col">
+            <div class="row-between" style="flex-wrap:wrap;gap:10px;">
+              <div class="setting-row-meta">
+                <div id="upd-status-title" class="setting-row-title">Version v{{APP_VERSION}}</div>
+                <div id="upd-status-desc" class="setting-row-desc">Ready to check for updates.</div>
+              </div>
+              <div class="setting-row-actions">
+                <button id="btn-upd-check" class="btn btn-sm">Check for Updates</button>
+                <button id="btn-upd-download" class="btn btn-sm is-hidden">Download Update</button>
+                <button id="btn-upd-install" class="btn btn-sm is-hidden">Install &amp; Restart</button>
+              </div>
+            </div>
+            <div id="upd-progress-wrap" class="st-progress is-hidden">
+              <div id="upd-progress-fill" class="st-progress-fill"></div>
             </div>
           </div>
         </section>
@@ -651,8 +871,9 @@
       { id: "warm", label: "Warm", light: ["#f6f3ee", "#ede8df"], dark: ["#191614", "#1f1b18"] },
     ];
 
-    const VALID_SECTIONS = ["all", "appearance", "search", "privacy", "downloads", "about"];
+    const VALID_SECTIONS = ["all", "appearance", "search", "privacy", "downloads", "data", "shortcuts", "performance", "updates", "about"];
     let currentSettings = null;
+    let updPollTimer = null;
 
     function detectInitialSection() {
       const p = window.location.pathname.replace(/\/+$/, "");
@@ -713,6 +934,10 @@
         search: ["Search & Startup", "Manage default search provider, startup URL, and session restore."],
         privacy: ["Privacy & Security", "Control tracking prevention, cookies, site permissions, and saved passwords."],
         downloads: ["Downloads", "Configure default download folder and save prompts."],
+        data: ["Data & Import/Export", "Import or export bookmarks, browsing history, and passwords in open formats."],
+        shortcuts: ["Spellcheck & Shortcuts", "Configure native Chromium spellcheck and customize browser keyboard shortcuts."],
+        performance: ["Performance & Productivity Tools", "Control Memory Saver sleeping tabs, GPU hardware acceleration, PDF export, and screenshots."],
+        updates: ["Updates", "Check GitHub Releases, verify SHA-256 checksums, and install new versions."],
         about: ["Advanced & About", "Developer mode, version details, and architecture overview."],
       };
       const [t, sub] = titles[activeSection] || titles.all;
@@ -728,6 +953,10 @@
       document.getElementById("sec-search").classList.toggle("is-hidden", !(activeSection === "all" || activeSection === "search"));
       document.getElementById("sec-privacy").classList.toggle("is-hidden", !(activeSection === "all" || activeSection === "privacy"));
       document.getElementById("sec-downloads").classList.toggle("is-hidden", !(activeSection === "all" || activeSection === "downloads"));
+      document.getElementById("sec-data").classList.toggle("is-hidden", !(activeSection === "all" || activeSection === "data"));
+      document.getElementById("sec-shortcuts").classList.toggle("is-hidden", !(activeSection === "all" || activeSection === "shortcuts"));
+      document.getElementById("sec-performance").classList.toggle("is-hidden", !(activeSection === "all" || activeSection === "performance"));
+      document.getElementById("sec-updates").classList.toggle("is-hidden", !(activeSection === "all" || activeSection === "updates"));
       document.getElementById("sec-about").classList.toggle("is-hidden", !(activeSection === "all" || activeSection === "about"));
 
       document.querySelectorAll("[data-appearance-detail]").forEach((row) => {
@@ -849,6 +1078,104 @@
         "Camera, microphone, location, notifications, and clipboard rules (" + (s.sitePermissionsCount || 0) + " saved sites).";
       document.getElementById("desc-protos").textContent =
         "Remembered permissions for opening external desktop apps (" + (s.externalProtocolsCount || 0) + " saved rules).";
+      document.getElementById("chk-spellcheck").checked = s.spellcheckEnabled !== false;
+      document.getElementById("sel-spellcheck-lang").value = s.spellcheckLanguage || "en-US";
+      document.getElementById("chk-memory-saver").checked = s.memorySaverEnabled !== false;
+      document.getElementById("sel-sleep-timeout").value = String(s.memorySaverTimeoutMinutes || 15);
+      document.getElementById("chk-hw-accel").checked = s.hardwareAcceleration !== false;
+      document.getElementById("inp-update-repo").value = s.updateRepo || "";
+      renderBrowserShortcuts(Array.isArray(s.browserShortcuts) ? s.browserShortcuts : []);
+    }
+
+    function renderBrowserShortcuts(items) {
+      const container = document.getElementById("browser-shortcut-list");
+      container.textContent = "";
+      for (const item of items) {
+        const row = document.createElement("div");
+        row.className = "st-shortcut-row";
+        const label = document.createElement("div");
+        label.className = "st-shortcut-label";
+        label.textContent = item.label || item.id;
+        const controls = document.createElement("div");
+        controls.className = "st-shortcut-controls";
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.className = "st-shortcut-input";
+        inp.value = item.shortcut || "";
+        inp.placeholder = item.defaultShortcut || "";
+        const btnSave = document.createElement("button");
+        btnSave.type = "button";
+        btnSave.className = "btn btn-sm";
+        btnSave.textContent = "Save";
+        btnSave.addEventListener("click", () => saveBrowserShortcut(item.id, inp.value.trim()));
+        const btnReset = document.createElement("button");
+        btnReset.type = "button";
+        btnReset.className = "btn btn-sm";
+        btnReset.textContent = "Reset";
+        btnReset.addEventListener("click", () => saveBrowserShortcut(item.id, ""));
+        controls.appendChild(inp);
+        controls.appendChild(btnSave);
+        controls.appendChild(btnReset);
+        row.appendChild(label);
+        row.appendChild(controls);
+        container.appendChild(row);
+      }
+    }
+
+    async function saveBrowserShortcut(id, shortcut) {
+      try {
+        const res = await apiFetch("/api/settings/shortcut", {
+          method: "POST",
+          body: JSON.stringify({ id, shortcut }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner(data.error || "Could not update shortcut.", true);
+          return;
+        }
+        if (data.settings) applySettings(data.settings);
+        showBanner(shortcut ? "Shortcut updated to " + shortcut + "." : "Shortcut reset to default.");
+      } catch (_) {
+        showBanner("Failed to save keyboard shortcut.", true);
+      }
+    }
+
+    function applyUpdaterStatus(st) {
+      const phase = String(st.phase || "idle");
+      document.getElementById("upd-phase-tag").textContent = cap(phase.replace(/_/g, " "));
+      const curVer = st.currentVersion || "{{APP_VERSION}}";
+      const latestVer = st.latestVersion ? " → v" + st.latestVersion : "";
+      document.getElementById("upd-status-title").textContent = "Version v" + curVer + latestVer;
+      document.getElementById("upd-status-desc").textContent = st.message || "Ready to check for updates.";
+
+      const btnCheck = document.getElementById("btn-upd-check");
+      const btnDl = document.getElementById("btn-upd-download");
+      const btnInst = document.getElementById("btn-upd-install");
+      const progWrap = document.getElementById("upd-progress-wrap");
+      const progFill = document.getElementById("upd-progress-fill");
+
+      btnCheck.disabled = phase === "checking" || phase === "downloading";
+      btnDl.classList.toggle("is-hidden", phase !== "available");
+      btnInst.classList.toggle("is-hidden", phase !== "downloaded");
+      const showProg = phase === "downloading" || phase === "downloaded";
+      progWrap.classList.toggle("is-hidden", !showProg);
+      progFill.style.width = Math.min(100, Math.max(0, Number(st.progressPercent) || 0)) + "%";
+
+      if (phase === "checking" || phase === "downloading") {
+        if (!updPollTimer) updPollTimer = setInterval(refreshUpdaterStatus, 800);
+      } else if (updPollTimer) {
+        clearInterval(updPollTimer);
+        updPollTimer = null;
+      }
+    }
+
+    async function refreshUpdaterStatus() {
+      try {
+        const res = await apiFetch("/api/settings/updater-status");
+        if (!res.ok) return;
+        const st = await res.json();
+        applyUpdaterStatus(st);
+      } catch (_) {}
     }
 
     async function loadSettings() {
@@ -1000,7 +1327,78 @@
       }
     });
 
+    document.getElementById("chk-spellcheck").addEventListener("change", (e) => {
+      updateSetting({ spellcheckEnabled: e.target.checked }, e.target.checked ? "Spellcheck enabled (applies to new sessions)." : "Spellcheck disabled (applies to new sessions).");
+    });
+    document.getElementById("sel-spellcheck-lang").addEventListener("change", (e) => {
+      updateSetting({ spellcheckLanguage: e.target.value }, "Spellcheck language updated (applies to new sessions).");
+    });
+    document.querySelectorAll("[data-transfer]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const kind = btn.getAttribute("data-transfer");
+        const res = await apiFetch("/api/settings/data-transfer", {
+          method: "POST",
+          body: JSON.stringify({ kind }),
+        });
+        const data = await res.json();
+        showBanner(data.message || data.error || "Data transfer requested.", !res.ok);
+      });
+    });
+    document.getElementById("btn-save-update-repo").addEventListener("click", () => {
+      const repo = document.getElementById("inp-update-repo").value.trim();
+      updateSetting({ updateRepo: repo }, "Update repository saved.");
+    });
+    document.getElementById("btn-upd-check").addEventListener("click", async () => {
+      const repo = document.getElementById("inp-update-repo").value.trim();
+      if (repo) await updateSetting({ updateRepo: repo });
+      const res = await apiFetch("/api/settings/updater-check", { method: "POST" });
+      const data = await res.json();
+      showBanner(data.message || "Checking for updates...", !res.ok);
+      setTimeout(refreshUpdaterStatus, 250);
+    });
+    document.getElementById("btn-upd-download").addEventListener("click", async () => {
+      const res = await apiFetch("/api/settings/updater-download", { method: "POST" });
+      const data = await res.json();
+      showBanner(data.message || "Starting download...", !res.ok);
+      setTimeout(refreshUpdaterStatus, 250);
+    });
+    document.getElementById("btn-upd-install").addEventListener("click", async () => {
+      const res = await apiFetch("/api/settings/updater-install", { method: "POST" });
+      const data = await res.json();
+      showBanner(data.message || "Launching installer...", !res.ok);
+    });
+
+    document.getElementById("chk-memory-saver").addEventListener("change", (e) => {
+      updateSetting({ memorySaverEnabled: e.target.checked }, e.target.checked ? "Memory Saver enabled." : "Memory Saver disabled.");
+    });
+    document.getElementById("sel-sleep-timeout").addEventListener("change", (e) => {
+      updateSetting({ memorySaverTimeoutMinutes: Number(e.target.value) || 15 }, "Inactive tab sleep timeout updated.");
+    });
+    document.getElementById("chk-hw-accel").addEventListener("change", (e) => {
+      updateSetting({ hardwareAcceleration: e.target.checked }, "Hardware acceleration updated. Restart the browser to apply.");
+    });
+    document.getElementById("btn-sleep-now").addEventListener("click", async () => {
+      const res = await apiFetch("/api/settings/performance-action", {
+        method: "POST",
+        body: JSON.stringify({ kind: "sleep_inactive_tabs" }),
+      });
+      const data = await res.json();
+      showBanner(data.message || "Sleeping inactive tabs...", !res.ok);
+    });
+    document.querySelectorAll("[data-perf]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const kind = btn.getAttribute("data-perf");
+        const res = await apiFetch("/api/settings/performance-action", {
+          method: "POST",
+          body: JSON.stringify({ kind }),
+        });
+        const data = await res.json();
+        showBanner(data.message || data.error || "Action requested.", !res.ok);
+      });
+    });
+
     loadSettings();
+    refreshUpdaterStatus();
   </script>
 </body>
 </html>

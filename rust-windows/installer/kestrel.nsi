@@ -7,10 +7,10 @@
 Unicode True
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.2.2"
+  !define APP_VERSION "0.8.1"
 !endif
 !ifndef APP_VI_VERSION
-  !define APP_VI_VERSION "0.2.2.0"
+  !define APP_VI_VERSION "0.8.1.0"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "..\dist\portable"

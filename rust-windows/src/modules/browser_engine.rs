@@ -11,14 +11,14 @@ use crate::modules::cef_bindings::{
     extract_cef_string_list, CefApp, CefBaseRefCounted, CefBeforeDownloadCallback, CefBrowser,
     CefBrowserHost, CefBrowserSettings, CefCallback, CefClient, CefCommandLine, CefContextMenuHandler,
     CefContextMenuParams, CefDisplayHandler, CefDownloadHandler, CefDownloadItem,
-    CefDownloadItemCallback, CefFindHandler, CefFocusHandler, CefFrame, CefJSDialogCallback,
-    CefJSDialogHandler, CefKeyEvent, CefKeyboardHandler, CefLifeSpanHandler, CefLoadHandler,
-    CefMainArgs, CefMediaAccessCallback, CefMenuModel, CefNavigationEntry,
+    CefDownloadItemCallback, CefDevToolsMessageObserver, CefFindHandler, CefFocusHandler, CefFrame,
+    CefJSDialogCallback, CefJSDialogHandler, CefKeyEvent, CefKeyboardHandler, CefLifeSpanHandler,
+    CefLoadHandler, CefMainArgs, CefMediaAccessCallback, CefMenuModel, CefNavigationEntry,
     CefNavigationEntryVisitor, CefPermissionHandler, CefPermissionPromptCallback, CefPoint,
-    CefPopupFeatures, CefRect, CefRequest, CefRequestContextSettings,
-    CefRequestHandler, CefResourceRequestHandler, CefRunContextMenuCallback, CefSettings,
-    CefStringUtf16, CefTask, CefWindowInfo, LoadedCefApi, OwnedCefString,
-    CefCookieAccessFilter, CefDeleteCookiesCallback, get_global_cookie_manager, post_cef_ui_task,
+    CefPopupFeatures, CefRect, CefRequest, CefRequestContextSettings, CefRequestHandler,
+    CefResourceRequestHandler, CefRunContextMenuCallback, CefSettings, CefStringUtf16, CefTask,
+    CefWindowInfo, LoadedCefApi, OwnedCefString, CefCookieAccessFilter, CefDeleteCookiesCallback,
+    get_global_cookie_manager, post_cef_ui_task,
     CEF_MEDIA_PERMISSION_DESKTOP_AUDIO_CAPTURE,
     CEF_MEDIA_PERMISSION_DESKTOP_VIDEO_CAPTURE, CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE,
     CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE, CEF_PERMISSION_RESULT_ACCEPT,
@@ -37,10 +37,13 @@ use crate::modules::cef_bindings::{
     RV_CONTINUE,
 };
 use crate::modules::download_store::{unique_download_path, CefDownloadSnapshot};
-use crate::modules::extension_host::LiveExtensionScript;
+use crate::modules::extension_host::{
+    evaluate_dnr_rules, CompiledDnrRule, DnrRuleMatch, LiveExtensionScript,
+};
 use crate::modules::password_store::{
     normalize_origin, origin_matches_for_autofill, AutofillMatch, PasswordStoreModule,
 };
+use crate::modules::site_inspector::{SiteDetailsRaw, MAX_MEDIA_ITEMS};
 use crate::registry::{
     expand_host_origins, normalize_site_host, site_host_matches, BrowserModule, ModuleDescriptor,
     ModulePhase, ModuleRegistry, APP_VERSION,
@@ -58,11 +61,76 @@ pub struct ChromiumConfig {
     pub cleanup_dir_on_shutdown: Option<PathBuf>,
 }
 
+/// Resolves and caches the authoritative root data directory for Kestrel Browser.
+/// Honors `--data-dir=<path>`, `--portable`, or a `portable.flag` file beside
+/// the executable so both portable editions stay self-contained without writing
+/// to `%LOCALAPPDATA%`.
+pub fn kestrel_root_data_dir() -> PathBuf {
+    static CACHED_ROOT_DIR: OnceLock<PathBuf> = OnceLock::new();
+    CACHED_ROOT_DIR
+        .get_or_init(|| {
+            let args: Vec<String> = std::env::args().collect();
+            if let Some(custom) = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--data-dir="))
+                .map(|s| s.trim().trim_matches('"'))
+                .filter(|s| !s.is_empty())
+            {
+                return PathBuf::from(custom);
+            }
+            let portable_flag_cli = args.iter().any(|a| a == "--portable");
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(exe_dir) = exe.parent() {
+                    if portable_flag_cli || exe_dir.join("portable.flag").exists() {
+                        return exe_dir.join("data");
+                    }
+                }
+            }
+            dirs::data_local_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("KestrelBrowser")
+        })
+        .clone()
+}
+
+/// Returns true when this instance was started in portable mode (cached once at startup).
+pub fn is_portable_mode() -> bool {
+    static CACHED_PORTABLE: OnceLock<bool> = OnceLock::new();
+    *CACHED_PORTABLE.get_or_init(|| {
+        let args: Vec<String> = std::env::args().collect();
+        if args
+            .iter()
+            .any(|a| a == "--portable" || a.starts_with("--data-dir="))
+        {
+            return true;
+        }
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("portable.flag").exists()))
+            .unwrap_or(false)
+    })
+}
+
+/// Returns the cached `--data-dir=...` CLI argument if provided.
+pub fn portable_data_dir_arg() -> Option<&'static str> {
+    static CACHED_DATA_ARG: OnceLock<Option<String>> = OnceLock::new();
+    CACHED_DATA_ARG
+        .get_or_init(|| std::env::args().find(|a| a.starts_with("--data-dir=")))
+        .as_deref()
+}
+
+fn trace_log_path() -> &'static PathBuf {
+    static CACHED_TRACE_PATH: OnceLock<PathBuf> = OnceLock::new();
+    CACHED_TRACE_PATH.get_or_init(|| {
+        let log_dir = kestrel_root_data_dir();
+        let _ = std::fs::create_dir_all(&log_dir);
+        log_dir.join("kestrel-trace.log")
+    })
+}
+
 impl Default for ChromiumConfig {
     fn default() -> Self {
-        let base = dirs::data_local_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("KestrelBrowser");
+        let base = kestrel_root_data_dir();
         // CEF requires cache_path to equal or be a child directory of root_cache_path (user_data_dir).
         let user_data_dir = base.join("UserData");
         let cache_path = user_data_dir.join("Default");
@@ -80,8 +148,10 @@ impl Default for ChromiumConfig {
 }
 
 impl ChromiumConfig {
-    pub fn for_cli(incognito: bool, new_window: bool) -> Self {
+    pub fn for_cli(incognito: bool, new_window: bool, profile_id: &str) -> Self {
         let mut cfg = Self::default();
+        let safe_profile = crate::modules::settings_store::sanitize_profile_id(profile_id);
+        let base = kestrel_root_data_dir();
         if incognito {
             let temp_root = std::env::temp_dir().join(format!(
                 "KestrelIncognito_{}_{}",
@@ -96,10 +166,22 @@ impl ChromiumConfig {
             cfg.log_file = temp_root.join("cef_incognito.log");
             cfg.is_incognito_window = true;
             cfg.cleanup_dir_on_shutdown = Some(temp_root);
+        } else if safe_profile != "default" {
+            let prof_root = base.join("profiles").join(&safe_profile);
+            let prof_ud = prof_root.join("UserData");
+            cfg.user_data_dir = prof_ud.clone();
+            cfg.cache_path = prof_ud.join("Default");
+            cfg.log_file = prof_root.join("cef.log");
+            if new_window {
+                let win_ud = prof_root
+                    .join("UserDataWindows")
+                    .join(format!("Win_{}", std::process::id()));
+                cfg.user_data_dir = win_ud.clone();
+                cfg.cache_path = win_ud.join("Default");
+                cfg.log_file = win_ud.join("cef.log");
+                cfg.cleanup_dir_on_shutdown = Some(win_ud);
+            }
         } else if new_window {
-            let base = dirs::data_local_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("KestrelBrowser");
             let win_ud = base
                 .join("UserDataWindows")
                 .join(format!("Win_{}", std::process::id()));
@@ -112,15 +194,10 @@ impl ChromiumConfig {
     }
 }
 
-/// Appends a lightweight diagnostic breadcrumb to `%LOCALAPPDATA%\KestrelBrowser\kestrel-trace.log`.
+/// Appends a lightweight diagnostic breadcrumb to `<root_data_dir>\kestrel-trace.log`.
 /// Never panics and ignores I/O failures so it is safe to invoke during launch and crash paths.
 pub fn trace_log(stage: &str) {
-    let Some(base) = dirs::data_local_dir() else {
-        return;
-    };
-    let log_dir = base.join("KestrelBrowser");
-    let _ = std::fs::create_dir_all(&log_dir);
-    let path = log_dir.join("kestrel-trace.log");
+    let path = trace_log_path();
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -138,13 +215,8 @@ pub fn trace_log(stage: &str) {
 }
 
 pub fn reset_trace_log() {
-    let Some(base) = dirs::data_local_dir() else {
-        return;
-    };
-    let log_dir = base.join("KestrelBrowser");
-    let _ = std::fs::create_dir_all(&log_dir);
     let _ = std::fs::write(
-        log_dir.join("kestrel-trace.log"),
+        trace_log_path(),
         format!("=== Kestrel Browser v{} trace ===\n", APP_VERSION),
     );
 }
@@ -418,6 +490,11 @@ struct CefRuntimeShared {
     password_store: Option<Arc<PasswordStoreModule>>,
     pending_login_captures: Vec<RawLoginCapture>,
     incognito_tab_ids: HashSet<String>,
+    pending_media_events: Vec<(String, bool, bool, bool)>,
+    pending_site_details: Vec<SiteDetailsRaw>,
+    pending_export_results: Vec<(bool, String)>,
+    spellcheck_enabled: bool,
+    spellcheck_language: String,
 }
 
 #[derive(Debug, Clone)]
@@ -448,6 +525,212 @@ fn ctx_link_bridge_prefix() -> &'static str {
             format!("__KESTREL_CTX_LINK_{}__:", id)
         })
         .as_str()
+}
+
+static MEDIA_BRIDGE_PREFIX: OnceLock<String> = OnceLock::new();
+
+fn media_bridge_prefix() -> &'static str {
+    MEDIA_BRIDGE_PREFIX
+        .get_or_init(|| {
+            let id = uuid::Uuid::new_v4().as_simple().to_string();
+            format!("__KESTREL_MEDIA_{}__:", id)
+        })
+        .as_str()
+}
+
+static SITE_INFO_BRIDGE_PREFIX: OnceLock<String> = OnceLock::new();
+
+fn site_info_bridge_prefix() -> &'static str {
+    SITE_INFO_BRIDGE_PREFIX
+        .get_or_init(|| {
+            let id = uuid::Uuid::new_v4().as_simple().to_string();
+            format!("__KESTREL_SITE_INFO_{}__:", id)
+        })
+        .as_str()
+}
+
+fn build_site_details_inspector_js() -> String {
+    let prefix_json = serde_json::to_string(site_info_bridge_prefix())
+        .unwrap_or_else(|_| "\"__KESTREL_SITE_INFO__:\"".to_string());
+    format!(
+        r##"(function(){{try{{
+            var P={prefix};
+            var MAX={max_items};
+            function absUrl(u){{
+                if(!u||typeof u!=='string')return '';
+                var t=u.trim();
+                if(!t)return '';
+                if(/^data:image\//i.test(t))return t.length<=4096?t:'';
+                try{{
+                    var p=new URL(t,location.href);
+                    if(p.protocol==='http:'||p.protocol==='https:')return p.href;
+                }}catch(_){{}}
+                return '';
+            }}
+            function fnameOf(u){{
+                if(!u||u.indexOf('data:')===0)return 'inline-image';
+                try{{
+                    var parts=new URL(u).pathname.split('/');
+                    var last=parts[parts.length-1]||'';
+                    return decodeURIComponent(last).slice(0,80);
+                }}catch(_){{return '';}}
+            }}
+            function extOf(u){{
+                if(!u||u.indexOf('data:')===0)return '';
+                try{{
+                    var p=new URL(u).pathname;
+                    var m=p.match(/\.([a-z0-9]{{2,5}})$/i);
+                    return m?m[1].toUpperCase():'';
+                }}catch(_){{return '';}}
+            }}
+            function metaContent(sel){{
+                var el=document.querySelector(sel);
+                return el?(el.getAttribute('content')||'').trim():'';
+            }}
+            var title=(document.title||'').trim().slice(0,160);
+            var desc=(metaContent('meta[property="og:description"]')||metaContent('meta[name="twitter:description"]')||metaContent('meta[name="description"]')||'').slice(0,260);
+            var ogImg=absUrl(metaContent('meta[property="og:image"]')||metaContent('meta[name="twitter:image"]')||'');
+            var seen={{}};
+            var imgs=[];
+            var others=[];
+            var els=document.querySelectorAll('img');
+            for(var i=0;i<els.length;i++){{
+                var im=els[i];
+                var u=absUrl(im.currentSrc||im.getAttribute('src')||'');
+                if(!u||seen[u])continue;
+                var nw=im.naturalWidth||0;
+                var nh=im.naturalHeight||0;
+                var r=im.getBoundingClientRect();
+                var rw=Math.round(r.width||0);
+                var rh=Math.round(r.height||0);
+                var ext=extOf(u);
+                if(nw>0&&nh>0&&nw<40&&nh<40&&ext!=='SVG')continue;
+                if(nw===0&&nh===0&&rw>0&&rh>0&&rw<32&&rh<32&&ext!=='SVG')continue;
+                seen[u]=true;
+                imgs.push({{
+                    kind:'image',
+                    url:u.slice(0,2048),
+                    alt:(im.alt||im.title||'').trim().slice(0,80),
+                    filename:fnameOf(u),
+                    width:nw,
+                    height:nh,
+                    rendered_w:rw,
+                    rendered_h:rh,
+                    format:ext==='JPEG'?'JPG':ext
+                }});
+            }}
+            imgs.sort(function(a,b){{
+                var aa=(a.width||a.rendered_w)*(a.height||a.rendered_h);
+                var bb=(b.width||b.rendered_w)*(b.height||b.rendered_h);
+                return bb-aa;
+            }});
+            var mediaEls=document.querySelectorAll('video,audio');
+            for(var m=0;m<mediaEls.length;m++){{
+                var me=mediaEls[m];
+                var isVid=me.tagName==='VIDEO';
+                var srcCandidates=[me.currentSrc||'',me.getAttribute('src')||''];
+                var ss=me.querySelectorAll('source');
+                for(var s=0;s<ss.length;s++)srcCandidates.push(ss[s].getAttribute('src')||'');
+                for(var c=0;c<srcCandidates.length;c++){{
+                    var mu=absUrl(srcCandidates[c]);
+                    if(!mu||seen[mu]||mu.indexOf('data:')===0)continue;
+                    seen[mu]=true;
+                    var mext=extOf(mu);
+                    others.push({{
+                        kind:isVid?'video':'audio',
+                        url:mu.slice(0,2048),
+                        alt:(me.getAttribute('title')||me.getAttribute('aria-label')||'').trim().slice(0,80),
+                        filename:fnameOf(mu),
+                        width:isVid?(me.videoWidth||0):0,
+                        height:isVid?(me.videoHeight||0):0,
+                        rendered_w:0,
+                        rendered_h:0,
+                        format:mext
+                    }});
+                }}
+            }}
+            var dlRe=/\.(pdf|zip|rar|7z|tar|gz|mp4|webm|mov|mkv|mp3|wav|ogg|m4a|flac|exe|msi|dmg|docx|xlsx|pptx|csv|json|png|jpe?g|webp|gif|svg)$/i;
+            var imgExtRe=/\.(png|jpe?g|webp|gif|svg|avif|bmp)$/i;
+            var links=document.querySelectorAll('a[href]');
+            for(var l=0;l<links.length;l++){{
+                var a=links[l];
+                var rawH=a.getAttribute('href')||'';
+                var lu=absUrl(rawH);
+                if(!lu||seen[lu]||lu.indexOf('data:')===0)continue;
+                var hasDl=a.hasAttribute('download');
+                var pth='';
+                try{{pth=new URL(lu).pathname;}}catch(_){{}}
+                if(!hasDl&&!dlRe.test(pth))continue;
+                seen[lu]=true;
+                var lext=extOf(lu);
+                var obj={{
+                    kind:imgExtRe.test(pth)?'image':'file',
+                    url:lu.slice(0,2048),
+                    alt:(a.textContent||a.getAttribute('title')||'').trim().replace(/\s+/g,' ').slice(0,80),
+                    filename:(a.getAttribute('download')||fnameOf(lu)).slice(0,80),
+                    width:0,
+                    height:0,
+                    rendered_w:0,
+                    rendered_h:0,
+                    format:lext==='JPEG'?'JPG':lext
+                }};
+                if(obj.kind==='image')imgs.push(obj);
+                else others.push(obj);
+            }}
+            var previewUrl=ogImg;
+            if(!previewUrl){{
+                for(var p=0;p<imgs.length;p++){{
+                    if(imgs[p].width>=160&&imgs[p].height>=90&&imgs[p].format!=='SVG'){{
+                        previewUrl=imgs[p].url;break;
+                    }}
+                }}
+            }}
+            var combined=imgs.concat(others).slice(0,MAX);
+            var payload={{
+                title:title,
+                description:desc,
+                preview_url:previewUrl.slice(0,2048),
+                image_count:imgs.length,
+                file_count:others.length,
+                items:combined
+            }};
+            var out=JSON.stringify(payload);
+            while(out.length>62000&&payload.items.length>0){{
+                payload.items.pop();
+                out=JSON.stringify(payload);
+            }}
+            console.debug(P+out);
+        }}catch(_e){{}}}})();"##,
+        prefix = prefix_json,
+        max_items = MAX_MEDIA_ITEMS
+    )
+}
+
+fn build_media_observer_js() -> String {
+    let prefix_json =
+        serde_json::to_string(media_bridge_prefix()).unwrap_or_else(|_| "\"__KESTREL_MEDIA__:\"".to_string());
+    format!(
+        "(function(){{try{{\
+         if(window.__kestrelMediaInit)return;window.__kestrelMediaInit=true;\
+         var P={prefix};\
+         var last='';\
+         function report(){{\
+           try{{\
+             var els=document.querySelectorAll('video,audio');\
+             var has=els.length>0,playing=false;\
+             for(var i=0;i<els.length;i++){{if(!els[i].paused&&!els[i].ended&&els[i].readyState>1){{playing=true;break;}}}}\
+             var pip=!!document.pictureInPictureElement;\
+             var s=JSON.stringify({{h:has,p:playing,pip:pip}});\
+             if(s!==last){{last=s;console.debug(P+s);}}\
+           }}catch(_e){{}}\
+         }}\
+         ['play','pause','ended','loadedmetadata','enterpictureinpicture','leavepictureinpicture'].forEach(function(ev){{\
+           document.addEventListener(ev,report,true);\
+         }});\
+         setTimeout(report,600);\
+         }}catch(_e){{}}}})();",
+        prefix = prefix_json
+    )
 }
 
 static CEF_SHARED: OnceLock<Mutex<CefRuntimeShared>> = OnceLock::new();
@@ -960,6 +1243,11 @@ unsafe extern "system" fn app_on_before_command_line_processing(
             "disable-component-update",
             "disable-default-apps",
             "disable-sync",
+            // Faster cold launch & lower idle memory/IO without affecting web compatibility.
+            "no-first-run",
+            "no-default-browser-check",
+            "disable-breakpad",
+            "disable-domain-reliability",
         ] {
             let key_s = OwnedCefString::from_str(sw);
             f(command_line, &key_s.raw);
@@ -1197,6 +1485,7 @@ unsafe extern "system" fn lsh_on_after_created(
     let is_superseded_tab = !is_popup_window
         && !is_ext_bg
         && tab_id != "__ext_popup__"
+        && tab_id != "__ext_side_panel__"
         && tab_id != "__split_pane__"
         && shared_state()
             .lock()
@@ -1209,6 +1498,7 @@ unsafe extern "system" fn lsh_on_after_created(
 
     let should_unfocus_new_browser = !is_popup_window
         && tab_id != "__ext_popup__"
+        && tab_id != "__ext_side_panel__"
         && (!effective_initially_visible
             || shared_state()
                 .lock()
@@ -1960,6 +2250,404 @@ impl Drop for RetainedCefBrowser {
     }
 }
 
+static NEXT_CDP_CAPTURE_ID: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(71000);
+
+fn decode_base64_std(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    let mut i = 0usize;
+    while i < clean.len() {
+        let c0 = val(*clean.get(i)?)?;
+        let c1 = val(*clean.get(i + 1)?)?;
+        out.push((c0 << 2) | (c1 >> 4));
+        if let Some(&b2) = clean.get(i + 2) {
+            if b2 != b'=' {
+                let c2 = val(b2)?;
+                out.push(((c1 & 0x0F) << 4) | (c2 >> 2));
+                if let Some(&b3) = clean.get(i + 3) {
+                    if b3 != b'=' {
+                        let c3 = val(b3)?;
+                        out.push(((c2 & 0x03) << 6) | c3);
+                    }
+                }
+            }
+        }
+        i += 4;
+    }
+    Some(out)
+}
+
+fn push_export_result(ok: bool, message: String) {
+    if let Ok(mut shared) = shared_state().lock() {
+        shared.pending_export_results.push((ok, message));
+        if shared.pending_export_results.len() > 16 {
+            shared.pending_export_results.remove(0);
+        }
+    }
+}
+
+#[repr(C)]
+struct KestrelCdpCaptureObserver {
+    raw: CefDevToolsMessageObserver,
+    ref_count: AtomicUsize,
+    expected_id: c_int,
+    output_path: PathBuf,
+    label: &'static str,
+    registration_ptr: AtomicUsize,
+    completed: AtomicBool,
+}
+
+impl KestrelCdpCaptureObserver {
+    fn new_raw(expected_id: c_int, output_path: PathBuf, label: &'static str) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefDevToolsMessageObserver {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefDevToolsMessageObserver>(),
+                    add_ref: Some(cdp_obs_add_ref),
+                    release: Some(cdp_obs_release),
+                    has_one_ref: Some(cdp_obs_has_one_ref),
+                    has_at_least_one_ref: Some(cdp_obs_has_at_least_one_ref),
+                },
+                on_dev_tools_message: None,
+                on_dev_tools_method_result: Some(cdp_obs_on_method_result),
+                on_dev_tools_event: None,
+                on_dev_tools_agent_attached: None,
+                on_dev_tools_agent_detached: Some(cdp_obs_on_detached),
+            },
+            ref_count: AtomicUsize::new(1),
+            expected_id,
+            output_path,
+            label,
+            registration_ptr: AtomicUsize::new(0),
+            completed: AtomicBool::new(false),
+        }))
+    }
+
+    fn release_registration(&self) {
+        let reg = self.registration_ptr.swap(0, Ordering::AcqRel);
+        if reg != 0 {
+            let base = reg as *mut CefBaseRefCounted;
+            unsafe {
+                if let Some(rel) = (*base).release {
+                    rel(base);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for KestrelCdpCaptureObserver {
+    fn drop(&mut self) {
+        self.release_registration();
+    }
+}
+
+unsafe extern "system" fn cdp_obs_add_ref(base: *mut CefBaseRefCounted) {
+    if !base.is_null() {
+        (*(base as *const KestrelCdpCaptureObserver))
+            .ref_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn cdp_obs_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelCdpCaptureObserver;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn cdp_obs_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelCdpCaptureObserver))
+        .ref_count
+        .load(Ordering::Relaxed)
+        == 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn cdp_obs_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelCdpCaptureObserver))
+        .ref_count
+        .load(Ordering::Relaxed)
+        >= 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn cdp_obs_on_method_result(
+    self_: *mut CefDevToolsMessageObserver,
+    _browser: *mut CefBrowser,
+    message_id: c_int,
+    success: c_int,
+    result: *const c_void,
+    result_size: usize,
+) {
+    if self_.is_null() {
+        return;
+    }
+    let this = &*(self_ as *const KestrelCdpCaptureObserver);
+    if message_id != this.expected_id {
+        return;
+    }
+    if this.completed.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if success == 0 || result.is_null() || result_size == 0 {
+        push_export_result(false, format!("{} export failed", this.label));
+        this.release_registration();
+        return;
+    }
+    let slice = std::slice::from_raw_parts(result as *const u8, result_size);
+    let parsed = serde_json::from_slice::<serde_json::Value>(slice).ok();
+    let data_b64 = parsed
+        .as_ref()
+        .and_then(|v| v.get("data"))
+        .and_then(|v| v.as_str());
+    let Some(b64) = data_b64 else {
+        push_export_result(false, format!("{} returned no data", this.label));
+        this.release_registration();
+        return;
+    };
+    let Some(bytes) = decode_base64_std(b64) else {
+        push_export_result(false, format!("{} decode error", this.label));
+        this.release_registration();
+        return;
+    };
+    if let Some(parent) = this.output_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = this.output_path.with_extension("kestrel_tmp");
+    let write_ok = std::fs::write(&tmp, &bytes)
+        .and_then(|_| std::fs::rename(&tmp, &this.output_path));
+    match write_ok {
+        Ok(_) => {
+            let name = this
+                .output_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file");
+            push_export_result(true, format!("{} saved to {}", this.label, name));
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            push_export_result(false, format!("{} save failed: {}", this.label, e));
+        }
+    }
+    this.release_registration();
+}
+
+unsafe extern "system" fn cdp_obs_on_detached(
+    self_: *mut CefDevToolsMessageObserver,
+    _browser: *mut CefBrowser,
+) {
+    if self_.is_null() {
+        return;
+    }
+    let this = &*(self_ as *const KestrelCdpCaptureObserver);
+    if !this.completed.swap(true, Ordering::AcqRel) {
+        push_export_result(false, format!("{} cancelled (page detached)", this.label));
+    }
+    this.release_registration();
+}
+
+#[repr(C)]
+struct KestrelCdpCaptureTask {
+    raw: CefTask,
+    ref_count: AtomicUsize,
+    browser_ptr: usize,
+    message_id: c_int,
+    payload: String,
+    output_path: PathBuf,
+    label: &'static str,
+}
+
+impl KestrelCdpCaptureTask {
+    unsafe fn new_retained_raw(
+        browser_ptr: usize,
+        message_id: c_int,
+        payload: String,
+        output_path: PathBuf,
+        label: &'static str,
+    ) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefTask {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefTask>(),
+                    add_ref: Some(cdp_task_add_ref),
+                    release: Some(cdp_task_release),
+                    has_one_ref: Some(cdp_task_has_one_ref),
+                    has_at_least_one_ref: Some(cdp_task_has_at_least_one_ref),
+                },
+                execute: Some(cdp_task_execute),
+            },
+            ref_count: AtomicUsize::new(1),
+            browser_ptr,
+            message_id,
+            payload,
+            output_path,
+            label,
+        }))
+    }
+}
+
+impl Drop for KestrelCdpCaptureTask {
+    fn drop(&mut self) {
+        let browser = self.browser_ptr as *mut CefBrowser;
+        if !browser.is_null() {
+            unsafe {
+                if let Some(rel) = (*browser).base.release {
+                    rel(&mut (*browser).base);
+                }
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn cdp_task_add_ref(base: *mut CefBaseRefCounted) {
+    if !base.is_null() {
+        (*(base as *const KestrelCdpCaptureTask))
+            .ref_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn cdp_task_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut KestrelCdpCaptureTask;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn cdp_task_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelCdpCaptureTask))
+        .ref_count
+        .load(Ordering::Relaxed)
+        == 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn cdp_task_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const KestrelCdpCaptureTask))
+        .ref_count
+        .load(Ordering::Relaxed)
+        >= 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn cdp_task_execute(task: *mut CefTask) {
+    if task.is_null() {
+        return;
+    }
+    let this = &*(task as *const KestrelCdpCaptureTask);
+    let browser = this.browser_ptr as *mut CefBrowser;
+    if browser.is_null() {
+        return;
+    }
+    let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+    if !valid {
+        push_export_result(false, format!("{} failed (tab unavailable)", this.label));
+        return;
+    }
+    let Some(get_host) = (*browser).get_host else {
+        return;
+    };
+    let host = get_host(browser);
+    if host.is_null() {
+        return;
+    }
+    if let (Some(add_obs), Some(send_cdp)) = (
+        (*host).add_dev_tools_message_observer,
+        (*host).send_dev_tools_message,
+    ) {
+        let obs = KestrelCdpCaptureObserver::new_raw(
+            this.message_id,
+            this.output_path.clone(),
+            this.label,
+        );
+        let reg = add_obs(host, &mut (*obs).raw as *mut CefDevToolsMessageObserver);
+        if !reg.is_null() {
+            (*obs).registration_ptr.store(reg as usize, Ordering::Release);
+            let sent = send_cdp(
+                host,
+                this.payload.as_ptr() as *const c_void,
+                this.payload.len(),
+            );
+            if sent == 0 {
+                if !(*obs).completed.swap(true, Ordering::AcqRel) {
+                    push_export_result(false, format!("{} command failed", this.label));
+                }
+                (*obs).release_registration();
+            }
+        } else {
+            push_export_result(false, format!("{} observer unavailable", this.label));
+        }
+        if let Some(rel_obs) = (*obs).raw.base.release {
+            rel_obs(&mut (*obs).raw.base);
+        }
+    } else {
+        push_export_result(false, format!("{} requires DevTools support", this.label));
+    }
+    if let Some(rel) = (*host).base.release {
+        rel(&mut (*host).base);
+    }
+}
+
 #[repr(C)]
 struct KestrelStopFindingTask {
     raw: CefTask,
@@ -2373,6 +3061,7 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
         .ok()
         .map(|s| {
             let is_main_tab = this.tab_id != "__ext_popup__"
+                && this.tab_id != "__ext_side_panel__"
                 && this.tab_id != "__split_pane__"
                 && this.tab_id != "__ext_bg__";
             let vis = if this.visible && is_main_tab && !s.active_main_tab_id.is_empty() {
@@ -2649,7 +3338,9 @@ unsafe extern "system" fn lh_on_load_start(
     let is_file_url = frame_url_low.starts_with("file:///");
     let is_about_blank = frame_url_low == "about:blank" || frame_url_low == "about:srcdoc";
 
-    if tab_id == "__ext_popup__" && !frame_url.starts_with("http://127.0.0.1:") {
+    if (tab_id == "__ext_popup__" || tab_id == "__ext_side_panel__")
+        && !frame_url.starts_with("http://127.0.0.1:")
+    {
         let shim = build_chrome_api_shim(&active_url, &active_title);
         let code_s = OwnedCefString::from_str(&shim);
         let src_s = OwnedCefString::from_str("kestrel://extension-shim");
@@ -2658,6 +3349,7 @@ unsafe extern "system" fn lh_on_load_start(
     }
 
     if tab_id == "__ext_popup__"
+        || tab_id == "__ext_side_panel__"
         || tab_id == "__ext_bg__"
         || crate::modules::webui_server::is_webui_http_url(&frame_url)
     {
@@ -2673,6 +3365,19 @@ unsafe extern "system" fn lh_on_load_start(
         let bridge_js = build_webstore_bridge_js(&installed_ids);
         let code_s = OwnedCefString::from_str(&bridge_js);
         let src_s = OwnedCefString::from_str("kestrel://webstore-bridge");
+        exec_js(frame, &code_s.raw, &src_s.raw, 0);
+    }
+
+    if is_http
+        && is_main
+        && tab_id != "__ext_popup__"
+        && tab_id != "__ext_side_panel__"
+        && tab_id != "__ext_bg__"
+        && !crate::modules::webui_server::is_webui_http_url(&frame_url)
+    {
+        let media_js = build_media_observer_js();
+        let code_s = OwnedCefString::from_str(&media_js);
+        let src_s = OwnedCefString::from_str("kestrel://media-observer");
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 
@@ -2756,7 +3461,10 @@ unsafe extern "system" fn lh_on_load_end(
     let is_about_blank = frame_url_low == "about:blank" || frame_url_low == "about:srcdoc";
     let is_http = frame_url.starts_with("http://") || frame_url.starts_with("https://");
 
-    if is_main && tab_id == "__ext_popup__" && !frame_url.starts_with("http://127.0.0.1:") {
+    if is_main
+        && (tab_id == "__ext_popup__" || tab_id == "__ext_side_panel__")
+        && !frame_url.starts_with("http://127.0.0.1:")
+    {
         let shim = build_chrome_api_shim(&active_url, &active_title);
         let code_s = OwnedCefString::from_str(&shim);
         let src_s = OwnedCefString::from_str("kestrel://extension-shim");
@@ -2768,6 +3476,37 @@ unsafe extern "system" fn lh_on_load_end(
         return;
     }
 
+    // Enforce global minimal floating-pill scrollbars with a 100px minimum thumb size on web pages
+    // (WebUI pages already inherit these tokens from /styles/theme.css).
+    if tab_id != "__ext_bg__" && !crate::modules::webui_server::is_webui_http_url(&frame_url) {
+        const GLOBAL_SCROLLBAR_JS: &str = r##"(function(){try{
+            var id='__kestrel_scrollbar_style__';
+            if(document.getElementById(id))return;
+            var root=document.head||document.documentElement;
+            if(!root)return;
+            var s=document.createElement('style');
+            s.id=id;
+            s.textContent='*::-webkit-scrollbar{width:10px;height:10px;}'
+              +'*::-webkit-scrollbar-track{background:transparent;}'
+              +'*::-webkit-scrollbar-button{display:none;width:0;height:0;}'
+              +'*::-webkit-scrollbar-corner{background:transparent;}'
+              +'*::-webkit-scrollbar-thumb{background-color:rgba(29,29,31,0.26);border-radius:999px;border:2px solid transparent;background-clip:content-box;}'
+              +'*::-webkit-scrollbar-thumb:vertical{min-height:100px !important;}'
+              +'*::-webkit-scrollbar-thumb:horizontal{min-width:100px !important;}'
+              +'*::-webkit-scrollbar-thumb:hover{background-color:rgba(29,29,31,0.44);}'
+              +'*::-webkit-scrollbar-thumb:active{background-color:rgba(29,29,31,0.62);}'
+              +'@media(prefers-color-scheme:dark){'
+              +'*::-webkit-scrollbar-thumb{background-color:rgba(245,245,247,0.28);}'
+              +'*::-webkit-scrollbar-thumb:hover{background-color:rgba(245,245,247,0.46);}'
+              +'*::-webkit-scrollbar-thumb:active{background-color:rgba(245,245,247,0.64);}'
+              +'}';
+            root.appendChild(s);
+        }catch(_e){}})();"##;
+        let sb_code = OwnedCefString::from_str(GLOBAL_SCROLLBAR_JS);
+        let sb_src = OwnedCefString::from_str("kestrel://global-scrollbar");
+        exec_js(frame, &sb_code.raw, &sb_src.raw, 0);
+    }
+
     if is_http && is_main && is_webstore_page(&frame_url) {
         let bridge_js = build_webstore_bridge_js(&installed_ids);
         let code_s = OwnedCefString::from_str(&bridge_js);
@@ -2777,6 +3516,7 @@ unsafe extern "system" fn lh_on_load_end(
 
     let mut injected_any = false;
     if tab_id != "__ext_popup__"
+        && tab_id != "__ext_side_panel__"
         && tab_id != "__ext_bg__"
         && !crate::modules::webui_server::is_webui_http_url(&frame_url)
     {
@@ -2812,6 +3552,7 @@ unsafe extern "system" fn lh_on_load_end(
     // Built-in Password Manager Autofill & Save-Login Capture (main frame only, never on WebUI/extension hosts)
     if is_main
         && tab_id != "__ext_popup__"
+        && tab_id != "__ext_side_panel__"
         && tab_id != "__ext_bg__"
         && !crate::modules::webui_server::is_extension_http_url(&frame_url)
         && !crate::modules::webui_server::is_webui_http_url(&frame_url)
@@ -4475,6 +5216,70 @@ unsafe extern "system" fn dh_on_console_message(
         }
         return 1;
     }
+    let media_prefix = media_bridge_prefix();
+    if let Some(json_str) = msg.strip_prefix(media_prefix) {
+        if json_str.len() <= 512 {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
+                let has_media = val.get("h").and_then(|v| v.as_bool()).unwrap_or(false);
+                let is_playing = val.get("p").and_then(|v| v.as_bool()).unwrap_or(false);
+                let is_pip = val.get("pip").and_then(|v| v.as_bool()).unwrap_or(false);
+                let bptr = browser as usize;
+                let bid = cef_browser_id(browser);
+                if let Ok(mut shared) = shared_state().lock() {
+                    if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
+                        shared
+                            .pending_media_events
+                            .push((tab_id, has_media, is_playing, is_pip));
+                        if shared.pending_media_events.len() > 32 {
+                            shared.pending_media_events.remove(0);
+                        }
+                    }
+                }
+            }
+        }
+        return 1;
+    }
+    let site_info_prefix = site_info_bridge_prefix();
+    if let Some(json_str) = msg.strip_prefix(site_info_prefix) {
+        if json_str.len() <= 65536 {
+            if let Ok(mut parsed) = serde_json::from_str::<SiteDetailsRaw>(json_str) {
+                let bptr = browser as usize;
+                let bid = cef_browser_id(browser);
+                // Trust CEF's live main-frame URL instead of any JS-reported URL
+                let live_url = if let Some(get_main) = (*browser).get_main_frame {
+                    let frame = get_main(browser);
+                    if frame.is_null() {
+                        String::new()
+                    } else {
+                        let u = (*frame)
+                            .get_url
+                            .map(|f| consume_cef_userfree_string(f(frame)))
+                            .unwrap_or_default();
+                        if let Some(rel) = (*frame).base.release {
+                            rel(&mut (*frame).base);
+                        }
+                        u
+                    }
+                } else {
+                    String::new()
+                };
+                if let Ok(mut shared) = shared_state().lock() {
+                    if let Some(tab_id) = lookup_tab_id(&shared, bid, bptr) {
+                        parsed.tab_id = tab_id;
+                        parsed.page_url = live_url;
+                        if parsed.items.len() > MAX_MEDIA_ITEMS {
+                            parsed.items.truncate(MAX_MEDIA_ITEMS);
+                        }
+                        shared.pending_site_details.push(parsed);
+                        if shared.pending_site_details.len() > 8 {
+                            shared.pending_site_details.remove(0);
+                        }
+                    }
+                }
+            }
+        }
+        return 1;
+    }
     let prefix = pm_bridge_prefix();
     let Some(json_str) = msg.strip_prefix(prefix) else {
         return 0;
@@ -4536,6 +5341,7 @@ unsafe extern "system" fn dh_on_console_message(
             return 1;
         };
         if tab_id == "__ext_popup__"
+            || tab_id == "__ext_side_panel__"
             || tab_id == "__ext_bg__"
             || shared.incognito_tab_ids.contains(&tab_id)
         {
@@ -5871,7 +6677,10 @@ unsafe extern "system" fn fch_on_take_focus(
     let bid = cef_browser_id(browser);
     if let Ok(mut shared) = shared_state().lock() {
         if is_popup_browser(&shared, bid, bptr)
-            || lookup_tab_id(&shared, bid, bptr).as_deref() == Some("__ext_popup__")
+            || matches!(
+                lookup_tab_id(&shared, bid, bptr).as_deref(),
+                Some("__ext_popup__") | Some("__ext_side_panel__") | Some("__ext_bg__")
+            )
         {
             return;
         }
@@ -5891,7 +6700,10 @@ unsafe extern "system" fn fch_on_set_focus(
     let bid = cef_browser_id(browser);
     if let Ok(shared) = shared_state().lock() {
         if is_popup_browser(&shared, bid, bptr)
-            || lookup_tab_id(&shared, bid, bptr).as_deref() == Some("__ext_popup__")
+            || matches!(
+                lookup_tab_id(&shared, bid, bptr).as_deref(),
+                Some("__ext_popup__") | Some("__ext_side_panel__") | Some("__ext_bg__")
+            )
         {
             return 0;
         }
@@ -5924,7 +6736,10 @@ unsafe extern "system" fn fch_on_got_focus(
     let bid = cef_browser_id(browser);
     if let Ok(mut shared) = shared_state().lock() {
         if is_popup_browser(&shared, bid, bptr)
-            || lookup_tab_id(&shared, bid, bptr).as_deref() == Some("__ext_popup__")
+            || matches!(
+                lookup_tab_id(&shared, bid, bptr).as_deref(),
+                Some("__ext_popup__") | Some("__ext_side_panel__")
+            )
         {
             return;
         }
@@ -6365,6 +7180,73 @@ unsafe extern "system" fn rrh_get_cookie_access_filter(
     this.cookie_filter as *mut CefCookieAccessFilter
 }
 
+#[derive(Debug, Clone)]
+pub struct CapturedWebRequestEvent {
+    pub url: String,
+    pub method: String,
+    pub resource_type: String,
+    pub initiator_host: String,
+    pub blocked: bool,
+    pub phase: &'static str,
+}
+
+static DNR_RULES_CACHE: OnceLock<RwLock<Vec<CompiledDnrRule>>> = OnceLock::new();
+static DNR_BLOCKED_DELTAS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+static WEB_REQUEST_QUEUE: OnceLock<Mutex<VecDeque<CapturedWebRequestEvent>>> = OnceLock::new();
+
+pub fn set_compiled_dnr_rules(rules: Vec<CompiledDnrRule>) {
+    let lock = DNR_RULES_CACHE.get_or_init(|| RwLock::new(Vec::new()));
+    if let Ok(mut g) = lock.write() {
+        *g = rules;
+    }
+}
+
+pub fn drain_dnr_blocked_deltas() -> Vec<(String, u64)> {
+    let lock = DNR_BLOCKED_DELTAS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = lock.lock() {
+        g.drain().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn drain_web_request_events() -> Vec<CapturedWebRequestEvent> {
+    let lock = WEB_REQUEST_QUEUE.get_or_init(|| Mutex::new(VecDeque::new()));
+    if let Ok(mut g) = lock.lock() {
+        g.drain(..).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+fn cef_resource_type_to_dnr_str(resource_type: c_int) -> &'static str {
+    match resource_type {
+        0 => "main_frame",
+        1 => "sub_frame",
+        2 => "stylesheet",
+        3 => "script",
+        4 => "image",
+        5 => "font",
+        6 | 7 | 8 => "object",
+        10 => "media",
+        13 => "xmlhttprequest",
+        14 => "ping",
+        16 => "csp_report",
+        19 => "websocket",
+        _ => "other",
+    }
+}
+
+fn push_web_request_event(ev: CapturedWebRequestEvent) {
+    let lock = WEB_REQUEST_QUEUE.get_or_init(|| Mutex::new(VecDeque::new()));
+    if let Ok(mut q) = lock.try_lock() {
+        if q.len() >= 64 {
+            q.pop_front();
+        }
+        q.push_back(ev);
+    }
+}
+
 unsafe extern "system" fn rrh_on_before_resource_load(
     _self: *mut CefResourceRequestHandler,
     _browser: *mut CefBrowser,
@@ -6392,8 +7274,76 @@ unsafe extern "system" fn rrh_on_before_resource_load(
         .get_resource_type
         .map(|f| f(request))
         .unwrap_or(RT_MAIN_FRAME);
-    if resource_type != RT_MAIN_FRAME {
-        let fp_host = request_first_party_host(request, frame);
+    let fp_host = request_first_party_host(request, frame);
+    let dnr_rtype = cef_resource_type_to_dnr_str(resource_type);
+    let method = (*request)
+        .get_method
+        .map(|f| consume_cef_userfree_string(f(request)))
+        .unwrap_or_else(|| "GET".to_string());
+    let is_ro = (*request).is_read_only.map(|f| f(request) != 0).unwrap_or(true);
+
+    // 1) Native Declarative Net Request (DNR) enforcement from enabled extensions
+    let mut dnr_allowed = false;
+    if let Some(lock) = DNR_RULES_CACHE.get() {
+        if let Ok(rules) = lock.try_read() {
+            if !rules.is_empty() {
+                if let Some(matched) =
+                    evaluate_dnr_rules(&rules, &url, &req_host, &fp_host, dnr_rtype)
+                {
+                    match matched {
+                        DnrRuleMatch::Allow => {
+                            dnr_allowed = true;
+                        }
+                        DnrRuleMatch::Block { ext_id } => {
+                            let deltas =
+                                DNR_BLOCKED_DELTAS.get_or_init(|| Mutex::new(HashMap::new()));
+                            if let Ok(mut d) = deltas.try_lock() {
+                                *d.entry(ext_id).or_insert(0) += 1;
+                            }
+                            push_web_request_event(CapturedWebRequestEvent {
+                                url,
+                                method,
+                                resource_type: dnr_rtype.to_string(),
+                                initiator_host: fp_host,
+                                blocked: true,
+                                phase: "before",
+                            });
+                            return RV_CANCEL;
+                        }
+                        DnrRuleMatch::Redirect {
+                            ext_id: _,
+                            url: redir_url,
+                        } => {
+                            if !is_ro && is_http_or_https(&redir_url) {
+                                if let Some(set_url) = (*request).set_url {
+                                    let next_s = OwnedCefString::from_str(&redir_url);
+                                    set_url(request, &next_s.raw);
+                                }
+                            }
+                        }
+                        DnrRuleMatch::ModifyHeaders { ext_id: _, headers } => {
+                            if !is_ro {
+                                if let Some(set_hdr) = (*request).set_header_by_name {
+                                    for (name, op, value) in headers {
+                                        let h_name = OwnedCefString::from_str(&name);
+                                        if op == "remove" {
+                                            let empty = OwnedCefString::from_str("");
+                                            set_hdr(request, &h_name.raw, &empty.raw, 1);
+                                        } else {
+                                            let h_val = OwnedCefString::from_str(&value);
+                                            set_hdr(request, &h_name.raw, &h_val.raw, 1);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !dnr_allowed && resource_type != RT_MAIN_FRAME {
         let is_third_party = !is_loopback_or_local_host(&fp_host)
             && registrable_domain(&req_host) != registrable_domain(&fp_host);
         if is_third_party && should_block_tracker(&req_host, &policy.tracking_prevention) {
@@ -6401,7 +7351,6 @@ unsafe extern "system" fn rrh_on_before_resource_load(
         }
     }
 
-    let is_ro = (*request).is_read_only.map(|f| f(request) != 0).unwrap_or(true);
     if !is_ro {
         if let Some(set_hdr) = (*request).set_header_by_name {
             if policy.do_not_track {
@@ -6415,6 +7364,16 @@ unsafe extern "system" fn rrh_on_before_resource_load(
                 set_hdr(request, &gpc_name.raw, &gpc_val.raw, 1);
             }
         }
+    }
+    if resource_type == RT_MAIN_FRAME || dnr_rtype == "xmlhttprequest" || dnr_rtype == "script" {
+        push_web_request_event(CapturedWebRequestEvent {
+            url,
+            method,
+            resource_type: dnr_rtype.to_string(),
+            initiator_host: fp_host,
+            blocked: false,
+            phase: "before",
+        });
     }
     RV_CONTINUE
 }
@@ -6510,6 +7469,10 @@ struct KestrelClearDataTask {
     clear_cache_and_storage: bool,
     /// Empty means clear all browsing data; non-empty restricts deletion strictly to these concrete HTTP(S) origins.
     target_origins: Vec<String>,
+    /// When true, clears only HTTP/cache storage (preserves cookies, localStorage & IndexedDB).
+    cache_only: bool,
+    /// When true, triggers `reload_ignore_cache` on the first browser right after CDP cache clear is sent.
+    reload_after_clear_cache: bool,
 }
 
 impl KestrelClearDataTask {
@@ -6519,6 +7482,8 @@ impl KestrelClearDataTask {
         clear_cookies: bool,
         clear_cache_and_storage: bool,
         target_origins: Vec<String>,
+        cache_only: bool,
+        reload_after_clear_cache: bool,
     ) -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefTask {
@@ -6536,6 +7501,8 @@ impl KestrelClearDataTask {
             clear_cookies,
             clear_cache_and_storage,
             target_origins,
+            cache_only,
+            reload_after_clear_cache,
         }))
     }
 }
@@ -6659,13 +7626,19 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
                     let host = get_host(browser);
                     if !host.is_null() {
                         if let Some(send_cdp) = (*host).send_dev_tools_message {
-                            let storage_types = if this.clear_cookies {
+                            let storage_types = if this.cache_only {
+                                "appcache,cache_storage,service_workers,shader_cache"
+                            } else if this.clear_cookies {
                                 "all"
                             } else {
                                 "appcache,cache_storage,file_systems,indexeddb,local_storage,service_workers,shader_cache,websql"
                             };
                             if !this.target_origins.is_empty() {
                                 if this.clear_cache_and_storage {
+                                    if this.cache_only {
+                                        let cache_msg = br#"{"id":9101,"method":"Network.clearBrowserCache"}"#;
+                                        send_cdp(host, cache_msg.as_ptr() as *const c_void, cache_msg.len());
+                                    }
                                     for (idx, origin) in this.target_origins.iter().enumerate() {
                                         if origin.contains('*')
                                             || (!origin.starts_with("http://")
@@ -6693,16 +7666,18 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
                                 if this.clear_cache_and_storage {
                                     let cache_msg = br#"{"id":9101,"method":"Network.clearBrowserCache"}"#;
                                     send_cdp(host, cache_msg.as_ptr() as *const c_void, cache_msg.len());
-                                    let storage_msg = serde_json::json!({
-                                        "id": 9102,
-                                        "method": "Storage.clearDataForOrigin",
-                                        "params": {
-                                            "origin": "*",
-                                            "storageTypes": storage_types
-                                        }
-                                    })
-                                    .to_string();
-                                    send_cdp(host, storage_msg.as_ptr() as *const c_void, storage_msg.len());
+                                    if !this.cache_only {
+                                        let storage_msg = serde_json::json!({
+                                            "id": 9102,
+                                            "method": "Storage.clearDataForOrigin",
+                                            "params": {
+                                                "origin": "*",
+                                                "storageTypes": storage_types
+                                            }
+                                        })
+                                        .to_string();
+                                        send_cdp(host, storage_msg.as_ptr() as *const c_void, storage_msg.len());
+                                    }
                                 }
                                 if this.clear_cookies {
                                     let cookies_msg = br#"{"id":9103,"method":"Network.clearBrowserCookies"}"#;
@@ -6713,6 +7688,11 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
                         if let Some(rel) = (*host).base.release {
                             rel(&mut (*host).base);
                         }
+                    }
+                }
+                if this.reload_after_clear_cache {
+                    if let Some(reload_ic) = (*browser).reload_ignore_cache {
+                        reload_ic(browser);
                     }
                 }
             }
@@ -8751,10 +9731,12 @@ fn invalidate_parent_hwnd(parent_hwnd: isize) {
         return;
     }
     unsafe {
-        windows_sys::Win32::Graphics::Gdi::InvalidateRect(
+        use windows_sys::Win32::Graphics::Gdi::{RedrawWindow, RDW_FRAME, RDW_INVALIDATE};
+        RedrawWindow(
             parent_hwnd as windows_sys::Win32::Foundation::HWND,
             std::ptr::null(),
-            0,
+            std::ptr::null_mut(),
+            RDW_INVALIDATE | RDW_FRAME,
         );
     }
 }
@@ -8779,6 +9761,8 @@ pub struct ViewportLayout {
     pub main_rect: (i32, i32, i32, i32),
     pub split_visible: bool,
     pub split_rect: (i32, i32, i32, i32),
+    pub side_panel_visible: bool,
+    pub side_panel_rect: (i32, i32, i32, i32),
     pub popup_cutout: Option<(i32, i32, i32, i32, i32)>,
     pub status_cutout: Option<(i32, i32, i32, i32, i32)>,
     pub tooltip_cutout: Option<(i32, i32, i32, i32, i32)>,
@@ -9257,6 +10241,14 @@ impl BrowserEngineModule {
             args.push("--disable-gpu".to_string());
         }
         if let Ok(mut shared) = shared_state().lock() {
+            if shared.spellcheck_enabled {
+                args.push("--enable-spellcheck".to_string());
+                if !shared.spellcheck_language.trim().is_empty() {
+                    args.push(format!("--lang={}", shared.spellcheck_language.trim()));
+                }
+            } else {
+                args.push("--disable-spell-checking".to_string());
+            }
             shared.app_args = args.clone();
             shared.is_incognito_window = self.config.is_incognito_window;
         }
@@ -9314,7 +10306,7 @@ impl BrowserEngineModule {
                 settings.cache_path = cache_str.raw;
                 settings.root_cache_path = root_cache_str.raw;
                 settings.log_file = log_str.raw;
-                settings.log_severity = 3; // LOGSEVERITY_WARNING
+                settings.log_severity = 4; // LOGSEVERITY_ERROR (cuts runtime cef.log disk writes)
                 if let Some(ref s) = exe_str {
                     settings.browser_subprocess_path = s.raw;
                 }
@@ -9365,7 +10357,10 @@ impl BrowserEngineModule {
                         "Chromium/CEF initialized in multi-threaded message loop mode"
                     );
                 } else {
-                    let msg = "cef_initialize returned false; check cef.log in AppData\\Local\\KestrelBrowser".to_string();
+                    let msg = format!(
+                        "cef_initialize returned false; check {}",
+                        self.config.log_file.display()
+                    );
                     if let Ok(mut err) = self.cef_error.write() {
                         *err = Some(msg.clone());
                     }
@@ -9836,6 +10831,48 @@ impl BrowserEngineModule {
         }
     }
 
+    pub fn set_spellcheck_preferences(&self, enabled: bool, language: &str) {
+        let lang = language.trim();
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.spellcheck_enabled = enabled;
+            shared.spellcheck_language = if lang.is_empty() {
+                "en-US".to_string()
+            } else {
+                lang.to_string()
+            };
+        }
+    }
+
+    pub fn pop_media_events(&self) -> Vec<(String, bool, bool, bool)> {
+        if let Ok(mut shared) = shared_state().lock() {
+            std::mem::take(&mut shared.pending_media_events)
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn inspect_site_details(&self, tab_id: &str) -> bool {
+        let js = build_site_details_inspector_js();
+        self.execute_extension_js_on_tab(tab_id, "site_info", &js);
+        true
+    }
+
+    pub fn pop_site_details(&self) -> Vec<SiteDetailsRaw> {
+        if let Ok(mut shared) = shared_state().lock() {
+            std::mem::take(&mut shared.pending_site_details)
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn pop_export_results(&self) -> Vec<(bool, String)> {
+        if let Ok(mut shared) = shared_state().lock() {
+            std::mem::take(&mut shared.pending_export_results)
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn clear_browsing_data(&self, clear_cookies: bool, clear_cache_and_storage: bool) {
         if !clear_cookies && !clear_cache_and_storage {
             return;
@@ -9870,6 +10907,8 @@ impl BrowserEngineModule {
                 clear_cookies,
                 clear_cache_and_storage,
                 Vec::new(),
+                false,
+                false,
             );
             let raw_task = task as *mut CefTask;
             // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
@@ -9916,6 +10955,8 @@ impl BrowserEngineModule {
                 true,
                 true,
                 vec![clean_origin],
+                false,
+                false,
             );
             let raw_task = task as *mut CefTask;
             // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
@@ -9983,6 +11024,8 @@ impl BrowserEngineModule {
                 clear_cookies,
                 clear_storage,
                 expanded_origins,
+                false,
+                false,
             );
             let raw_task = task as *mut CefTask;
             let _posted = post_cef_ui_task(raw_task);
@@ -10498,6 +11541,404 @@ impl BrowserEngineModule {
         false
     }
 
+    pub fn toggle_tab_pip(&self, tab_id: &str) -> bool {
+        let js = "(function(){try{\
+            if(document.pictureInPictureElement){document.exitPictureInPicture().catch(function(){});return;}\
+            var vids=[].slice.call(document.querySelectorAll('video')).filter(function(v){return v.readyState>=1;});\
+            if(!vids.length)return;\
+            vids.sort(function(a,b){return ((b.clientWidth*b.clientHeight)+(b.paused?0:1e9))-((a.clientWidth*a.clientHeight)+(a.paused?0:1e9));});\
+            if(typeof vids[0].requestPictureInPicture==='function'){vids[0].requestPictureInPicture().catch(function(){});}\
+        }catch(_e){}})();";
+        self.execute_extension_js_on_tab(tab_id, "pip", js);
+        true
+    }
+
+    pub fn toggle_tab_media_play_pause(&self, tab_id: &str) -> bool {
+        let js = "(function(){try{\
+            var els=[].slice.call(document.querySelectorAll('video,audio'));\
+            var playing=els.filter(function(e){return !e.paused&&!e.ended;});\
+            if(playing.length){playing.forEach(function(e){e.pause();});}\
+            else if(els.length){els[0].play().catch(function(){});}\
+        }catch(_e){}})();";
+        self.execute_extension_js_on_tab(tab_id, "media", js);
+        true
+    }
+
+    pub fn toggle_reader_mode(&self, tab_id: &str) -> bool {
+        let js = r##"(function(){try{
+            var id='__kestrel_reader_overlay__';
+            var existing=document.getElementById(id);
+            if(existing){
+                if(existing.__krKey){window.removeEventListener('keydown',existing.__krKey);}
+                existing.remove();
+                document.documentElement.style.overflow='';
+                return;
+            }
+            var root=document.querySelector('article')||document.querySelector('[role="main"]')||document.querySelector('main');
+            if(!root){
+                var best=null,bestScore=0;
+                var candidates=document.querySelectorAll('div,section');
+                for(var i=0;i<candidates.length;i++){
+                    var el=candidates[i];
+                    var ps=el.querySelectorAll('p');
+                    if(ps.length<2)continue;
+                    var len=0;
+                    for(var j=0;j<ps.length;j++){len+=(ps[j].innerText||'').length;}
+                    if(len>bestScore){bestScore=len;best=el;}
+                }
+                root=best||document.body;
+            }
+            var titleEl=document.querySelector('article h1, main h1, h1');
+            var pageTitle=(titleEl&&titleEl.innerText?titleEl.innerText:document.title||'Reading View').trim();
+            var clone=root.cloneNode(true);
+            var drop=clone.querySelectorAll('script,style,noscript,iframe,nav,aside,footer,header,form,button,input,svg,[role="navigation"],[role="banner"],[aria-hidden="true"]');
+            for(var k=0;k<drop.length;k++){drop[k].remove();}
+            var rawText=(clone.innerText||'').replace(/\s+/g,' ').trim();
+            var words=rawText?rawText.split(' ').length:0;
+            var mins=Math.max(1,Math.round(words/220));
+            var theme=localStorage.getItem('__kestrel_reader_theme__')||'sepia';
+            var size=parseInt(localStorage.getItem('__kestrel_reader_size__')||'19',10);
+            if(isNaN(size)||size<14||size>30)size=19;
+            var palettes={
+                light:{bg:'#fafaf9',fg:'#1c1917',muted:'#57534e',bar:'#f5f5f4',border:'#e7e5e4',btn:'#ffffff',accent:'#2563eb'},
+                sepia:{bg:'#f6f1e4',fg:'#3a2e1f',muted:'#6f5d47',bar:'#efe8d6',border:'#dfd4bc',btn:'#faf6ec',accent:'#b45309'},
+                dark:{bg:'#14161a',fg:'#e5e7eb',muted:'#9ca3af',bar:'#1c1f26',border:'#2a2f3a',btn:'#242933',accent:'#60a5fa'}
+            };
+            var overlay=document.createElement('div');
+            overlay.id=id;
+            overlay.style.cssText='position:fixed;inset:0;z-index:2147483647;overflow-y:auto;font-family:Georgia,Cambria,"Times New Roman",serif;transition:background .18s,color .18s;';
+            var bar=document.createElement('div');
+            bar.style.cssText='position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 24px;font-family:"Segoe UI",system-ui,sans-serif;font-size:13px;z-index:2;';
+            var meta=document.createElement('div');
+            meta.style.cssText='display:flex;align-items:center;gap:10px;min-width:0;';
+            var badge=document.createElement('span');
+            badge.textContent='Reading Mode';
+            badge.style.cssText='font-weight:600;white-space:nowrap;';
+            var readInfo=document.createElement('span');
+            readInfo.textContent=mins+' min read · '+words+' words';
+            readInfo.style.cssText='opacity:.78;white-space:nowrap;';
+            meta.appendChild(badge);
+            meta.appendChild(readInfo);
+            var controls=document.createElement('div');
+            controls.style.cssText='display:flex;align-items:center;gap:6px;';
+            function mkBtn(label,fn){
+                var b=document.createElement('button');
+                b.type='button';
+                b.textContent=label;
+                b.style.cssText='padding:4px 10px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:500;';
+                b.onclick=fn;
+                return b;
+            }
+            var bodyWrap=document.createElement('div');
+            bodyWrap.style.cssText='max-width:740px;margin:0 auto;padding:36px 28px 96px;line-height:1.72;';
+            var h1=document.createElement('h1');
+            h1.textContent=pageTitle;
+            h1.style.cssText='font-size:2em;line-height:1.25;margin:0 0 10px;font-weight:700;';
+            var srcUrl=document.createElement('div');
+            srcUrl.textContent=location.hostname.replace(/^www\./,'');
+            srcUrl.style.cssText='font-family:"Segoe UI",system-ui,sans-serif;font-size:13px;margin:0 0 28px;opacity:.72;';
+            var content=document.createElement('div');
+            content.appendChild(clone);
+            var imgs=content.querySelectorAll('img');
+            for(var im=0;im<imgs.length;im++){imgs[im].style.cssText='max-width:100%;height:auto;border-radius:8px;margin:18px 0;';}
+            var pres=content.querySelectorAll('pre,code');
+            for(var pr=0;pr<pres.length;pr++){pres[pr].style.fontFamily='Consolas,monospace';pres[pr].style.overflowX='auto';}
+            bodyWrap.appendChild(h1);
+            bodyWrap.appendChild(srcUrl);
+            bodyWrap.appendChild(content);
+            var buttons=[];
+            function applyStyle(){
+                var p=palettes[theme]||palettes.sepia;
+                overlay.style.background=p.bg;
+                overlay.style.color=p.fg;
+                bar.style.background=p.bar;
+                bar.style.borderBottom='1px solid '+p.border;
+                bodyWrap.style.fontSize=size+'px';
+                for(var bi=0;bi<buttons.length;bi++){
+                    var b=buttons[bi];
+                    b.style.background=p.btn;
+                    b.style.color=p.fg;
+                    b.style.border='1px solid '+p.border;
+                }
+                localStorage.setItem('__kestrel_reader_theme__',theme);
+                localStorage.setItem('__kestrel_reader_size__',String(size));
+            }
+            var bMinus=mkBtn('A−',function(){size=Math.max(14,size-1);applyStyle();});
+            var bPlus=mkBtn('A+',function(){size=Math.min(30,size+1);applyStyle();});
+            var bLight=mkBtn('Light',function(){theme='light';applyStyle();});
+            var bSepia=mkBtn('Sepia',function(){theme='sepia';applyStyle();});
+            var bDark=mkBtn('Dark',function(){theme='dark';applyStyle();});
+            var bClose=mkBtn('Close (Esc)',function(){
+                if(overlay.__krKey){window.removeEventListener('keydown',overlay.__krKey);}
+                overlay.remove();
+                document.documentElement.style.overflow='';
+            });
+            buttons=[bMinus,bPlus,bLight,bSepia,bDark,bClose];
+            buttons.forEach(function(b){controls.appendChild(b);});
+            bar.appendChild(meta);
+            bar.appendChild(controls);
+            overlay.appendChild(bar);
+            overlay.appendChild(bodyWrap);
+            var onKey=function(ev){
+                if(ev.key==='Escape'){
+                    ev.preventDefault();
+                    window.removeEventListener('keydown',onKey);
+                    overlay.remove();
+                    document.documentElement.style.overflow='';
+                }
+            };
+            overlay.__krKey=onKey;
+            window.addEventListener('keydown',onKey);
+            document.documentElement.style.overflow='hidden';
+            document.body.appendChild(overlay);
+            applyStyle();
+        }catch(_e){}})();"##;
+        self.execute_extension_js_on_tab(tab_id, "reader", js);
+        true
+    }
+
+    /// Explicitly fills address fields on the target tab from user-triggered Autofill Vault action.
+    pub fn fill_address_on_tab(&self, tab_id: &str, data: &serde_json::Value) -> bool {
+        if !self.is_cef_ready() {
+            return false;
+        }
+        let Ok(raw_json) = serde_json::to_string(data) else {
+            return false;
+        };
+        let safe_json = raw_json
+            .replace("</", "<\\/")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let js = format!(
+            r##"(function(){{try{{
+            var d = {safe_json};
+            function isVisible(el){{
+                if(!el||el.disabled||el.readOnly)return false;
+                var t=(el.type||'').toLowerCase();
+                if(t==='hidden'||t==='submit'||t==='button'||t==='checkbox'||t==='radio'||t==='password'||t==='file')return false;
+                var r=el.getBoundingClientRect();
+                return r.width>0&&r.height>0;
+            }}
+            function setVal(el,val){{
+                if(!val)return false;
+                try{{
+                    if(el.tagName==='SELECT'){{
+                        var vl=String(val).toLowerCase();
+                        for(var i=0;i<el.options.length;i++){{
+                            var o=el.options[i];
+                            if(String(o.value).toLowerCase()===vl||String(o.text).toLowerCase()===vl){{
+                                el.selectedIndex=i;
+                                el.dispatchEvent(new Event('change',{{bubbles:true}}));
+                                return true;
+                            }}
+                        }}
+                        return false;
+                    }}
+                    var proto=el.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;
+                    var desc=Object.getOwnPropertyDescriptor(proto,'value');
+                    if(desc&&desc.set)desc.set.call(el,String(val));
+                    else el.value=String(val);
+                    el.dispatchEvent(new Event('input',{{bubbles:true}}));
+                    el.dispatchEvent(new Event('change',{{bubbles:true}}));
+                    return true;
+                }}catch(_e){{return false;}}
+            }}
+            var rules=[
+                {{val:d.email,ac:['email'],re:/(^|[^a-z])(e-?mail)([^a-z]|$)/i}},
+                {{val:d.phone,ac:['tel','tel-national'],re:/(^|[^a-z])(phone|tel|mobile|cell)([^a-z]|$)/i}},
+                {{val:d.firstName,ac:['given-name'],re:/(first.?name|fname|given.?name)/i}},
+                {{val:d.lastName,ac:['family-name'],re:/(last.?name|lname|surname|family.?name)/i}},
+                {{val:d.fullName,ac:['name'],re:/(full.?name|your.?name|recipient|^name$)/i}},
+                {{val:d.organization,ac:['organization'],re:/(company|organization|org|business)/i}},
+                {{val:d.apartment,ac:['address-line2'],re:/(apt|suite|unit|address.?2|line.?2|flat)/i}},
+                {{val:d.street,ac:['street-address','address-line1'],re:/(street|address.?1|line.?1|addr(?!ess.?2))/i}},
+                {{val:d.city,ac:['address-level2'],re:/(^|[^a-z])(city|town|locality)([^a-z]|$)/i}},
+                {{val:d.state,ac:['address-level1'],re:/(^|[^a-z])(state|province|region|county)([^a-z]|$)/i}},
+                {{val:d.postalCode,ac:['postal-code'],re:/(postal|zip|post.?code)/i}},
+                {{val:d.country,ac:['country','country-name'],re:/(^|[^a-z])(country)([^a-z]|$)/i}}
+            ];
+            var fields=document.querySelectorAll('input,textarea,select');
+            var count=0;
+            for(var i=0;i<fields.length;i++){{
+                var el=fields[i];
+                if(!isVisible(el))continue;
+                var ac=(el.getAttribute('autocomplete')||'').toLowerCase().trim();
+                var acTok=ac.split(/\s+/).pop()||'';
+                var meta=[el.name||'',el.id||'',el.getAttribute('placeholder')||'',el.getAttribute('aria-label')||''].join(' ');
+                var matched=null;
+                for(var r=0;r<rules.length;r++){{
+                    if(rules[r].val&&rules[r].ac.indexOf(acTok)>=0){{matched=rules[r].val;break;}}
+                }}
+                if(!matched){{
+                    for(var r2=0;r2<rules.length;r2++){{
+                        if(rules[r2].val&&rules[r2].re.test(meta)){{matched=rules[r2].val;break;}}
+                    }}
+                }}
+                if(matched&&setVal(el,matched))count++;
+            }}
+            var t=document.getElementById('__kestrel_af_toast__');
+            if(!t){{t=document.createElement('div');t.id='__kestrel_af_toast__';document.body.appendChild(t);}}
+            t.textContent=count>0?('Kestrel filled '+count+' address field'+(count===1?'':'s')):'No matching address fields found';
+            t.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#1c1c1e;color:#f5f5f7;padding:10px 14px;border-radius:10px;font:500 13px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;';
+            clearTimeout(t.__tm);t.__tm=setTimeout(function(){{try{{t.remove();}}catch(_){{}}}},2600);
+        }}catch(_e){{}}}})();"##
+        );
+        self.execute_extension_js_on_tab(tab_id, "autofill", &js);
+        true
+    }
+
+    /// Explicitly fills payment card fields on the target tab upon direct user action only.
+    pub fn fill_card_on_tab(&self, tab_id: &str, data: &serde_json::Value) -> bool {
+        if !self.is_cef_ready() {
+            return false;
+        }
+        let Ok(raw_json) = serde_json::to_string(data) else {
+            return false;
+        };
+        let safe_json = raw_json
+            .replace("</", "<\\/")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let js = format!(
+            r##"(function(){{try{{
+            var d = {safe_json};
+            function isVisible(el){{
+                if(!el||el.disabled||el.readOnly)return false;
+                var t=(el.type||'').toLowerCase();
+                if(t==='hidden'||t==='submit'||t==='button'||t==='checkbox'||t==='radio'||t==='file')return false;
+                var r=el.getBoundingClientRect();
+                return r.width>0&&r.height>0;
+            }}
+            function setVal(el,val){{
+                if(!val)return false;
+                try{{
+                    if(el.tagName==='SELECT'){{
+                        var vl=String(val).toLowerCase();
+                        var num=String(parseInt(vl,10));
+                        for(var i=0;i<el.options.length;i++){{
+                            var o=el.options[i];
+                            var ov=String(o.value).toLowerCase();
+                            var ot=String(o.text).toLowerCase();
+                            if(ov===vl||ot===vl||ov===num||ot===num||ot.indexOf(vl)===0){{
+                                el.selectedIndex=i;
+                                el.dispatchEvent(new Event('change',{{bubbles:true}}));
+                                return true;
+                            }}
+                        }}
+                        return false;
+                    }}
+                    var desc=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');
+                    if(desc&&desc.set)desc.set.call(el,String(val));
+                    else el.value=String(val);
+                    el.dispatchEvent(new Event('input',{{bubbles:true}}));
+                    el.dispatchEvent(new Event('change',{{bubbles:true}}));
+                    return true;
+                }}catch(_e){{return false;}}
+            }}
+            var rules=[
+                {{val:d.cardNumber,ac:['cc-number'],re:/(card.?num|cc.?num|cardnumber|pan)/i}},
+                {{val:d.cardholderName,ac:['cc-name'],re:/(name.?on.?card|card.?holder|cc.?name)/i}},
+                {{val:d.expCombined,ac:['cc-exp'],re:/(exp(iry|iration)?(\s*date)?|mm\s*\/\s*yy)/i}},
+                {{val:d.expMonth,ac:['cc-exp-month'],re:/(exp.?month|cc.?month|month)/i}},
+                {{val:d.expYear,ac:['cc-exp-year'],re:/(exp.?year|cc.?year|year)/i}},
+                {{val:d.cvv,ac:['cc-csc'],re:/(cvv|cvc|csc|security.?code)/i}},
+                {{val:d.billingZip,ac:['postal-code'],re:/(billing.?zip|zip|postal)/i}}
+            ];
+            var fields=document.querySelectorAll('input,select');
+            var count=0;
+            for(var i=0;i<fields.length;i++){{
+                var el=fields[i];
+                if(!isVisible(el))continue;
+                var ac=(el.getAttribute('autocomplete')||'').toLowerCase().trim();
+                var acTok=ac.split(/\s+/).pop()||'';
+                var meta=[el.name||'',el.id||'',el.getAttribute('placeholder')||'',el.getAttribute('aria-label')||''].join(' ');
+                var matched=null;
+                for(var r=0;r<rules.length;r++){{
+                    if(rules[r].val&&rules[r].ac.indexOf(acTok)>=0){{matched=rules[r].val;break;}}
+                }}
+                if(!matched){{
+                    for(var r2=0;r2<rules.length;r2++){{
+                        if(rules[r2].val&&rules[r2].re.test(meta)){{matched=rules[r2].val;break;}}
+                    }}
+                }}
+                if(matched&&setVal(el,matched))count++;
+            }}
+            var t=document.getElementById('__kestrel_af_toast__');
+            if(!t){{t=document.createElement('div');t.id='__kestrel_af_toast__';document.body.appendChild(t);}}
+            t.textContent=count>0?('Kestrel filled '+count+' payment field'+(count===1?'':'s')):'No matching payment fields found';
+            t.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#1c1c1e;color:#f5f5f7;padding:10px 14px;border-radius:10px;font:500 13px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;';
+            clearTimeout(t.__tm);t.__tm=setTimeout(function(){{try{{t.remove();}}catch(_){{}}}},2600);
+        }}catch(_e){{}}}})();"##
+        );
+        self.execute_extension_js_on_tab(tab_id, "autofill", &js);
+        true
+    }
+
+    pub fn print_page_to_pdf(&self, tab_id: &str, output_path: PathBuf) -> bool {
+        let params = serde_json::json!({
+            "printBackground": true,
+            "preferCSSPageSize": true,
+            "marginTop": 0.4,
+            "marginBottom": 0.4,
+            "marginLeft": 0.4,
+            "marginRight": 0.4
+        });
+        self.capture_page_via_cdp(tab_id, "Page.printToPDF", params, output_path, "PDF")
+    }
+
+    pub fn capture_page_screenshot(&self, tab_id: &str, output_path: PathBuf) -> bool {
+        let params = serde_json::json!({
+            "format": "png",
+            "captureBeyondViewport": true,
+            "fromSurface": true
+        });
+        self.capture_page_via_cdp(
+            tab_id,
+            "Page.captureScreenshot",
+            params,
+            output_path,
+            "Screenshot",
+        )
+    }
+
+    fn capture_page_via_cdp(
+        &self,
+        tab_id: &str,
+        method: &'static str,
+        params: serde_json::Value,
+        output_path: PathBuf,
+        label: &'static str,
+    ) -> bool {
+        if !self.is_cef_ready() {
+            return false;
+        }
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
+            return false;
+        };
+        let message_id = NEXT_CDP_CAPTURE_ID.fetch_add(1, Ordering::Relaxed);
+        let payload = serde_json::json!({
+            "id": message_id,
+            "method": method,
+            "params": params
+        })
+        .to_string();
+        unsafe {
+            let task = KestrelCdpCaptureTask::new_retained_raw(
+                retained.into_raw_usize(),
+                message_id,
+                payload,
+                output_path,
+                label,
+            );
+            let raw_task = &mut (*task).raw as *mut CefTask;
+            post_cef_ui_task(raw_task)
+        }
+    }
+
+    pub fn sleep_tab_browser(&self, tab_id: &str) {
+        self.close_tab_browser(tab_id);
+    }
+
     pub fn stop_finding(&self, tab_id: &str, clear_selection: bool) {
         let should_stop = shared_state()
             .lock()
@@ -10684,6 +12125,32 @@ impl BrowserEngineModule {
         };
         show_dt(host, &win_info, dt_client, &browser_settings, &inspect_at);
         true
+    }
+
+    pub fn open_devtools_keep_open(&self, tab_id: &str) -> bool {
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
+            return false;
+        };
+        let browser = retained.as_ptr();
+        unsafe {
+            if let Some(get_host) = (*browser).get_host {
+                let host = get_host(browser);
+                if !host.is_null() {
+                    let already_open = (*host)
+                        .has_dev_tools
+                        .map(|f| f(host) != 0)
+                        .unwrap_or(false);
+                    if !already_open {
+                        let _ = Self::show_devtools_on_host(host, false, CefPoint { x: 0, y: 0 });
+                    }
+                    if let Some(rel) = (*host).base.release {
+                        rel(&mut (*host).base);
+                    }
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn open_devtools(&self, tab_id: &str) -> bool {
@@ -10943,6 +12410,98 @@ impl BrowserEngineModule {
             }
         }
         false
+    }
+
+    pub fn hard_reload_tab(&self, tab_id: &str) -> bool {
+        let failed_url = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.error_tab_urls.get(tab_id).cloned());
+        if let Some(ref url) = failed_url {
+            if !url.is_empty() && self.navigate_existing_tab(tab_id, url) {
+                return true;
+            }
+        }
+        if let Some(cur) = self.browser_current_url(tab_id) {
+            if cur.starts_with("data:text/html") {
+                return false;
+            }
+        }
+        let Some(retained) = self.retain_tab_browser(tab_id) else {
+            return false;
+        };
+        let browser = retained.as_ptr();
+        unsafe {
+            if let Some(reload_ic) = (*browser).reload_ignore_cache {
+                reload_ic(browser);
+                return true;
+            }
+            if let Some(reload) = (*browser).reload {
+                reload(browser);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn empty_cache_and_hard_reload_tab(&self, tab_id: &str, origin: &str) -> bool {
+        let failed_url = shared_state()
+            .lock()
+            .ok()
+            .and_then(|s| s.error_tab_urls.get(tab_id).cloned());
+        if let Some(ref url) = failed_url {
+            if !url.is_empty() && self.navigate_existing_tab(tab_id, url) {
+                return true;
+            }
+        }
+        if let Some(cur) = self.browser_current_url(tab_id) {
+            if cur.starts_with("data:text/html") {
+                return false;
+            }
+        }
+        if !self.is_cef_ready() {
+            return self.hard_reload_tab(tab_id);
+        }
+        let clean_origin = canonical_origin_key(origin);
+        if clean_origin.is_empty()
+            || clean_origin.contains('*')
+            || (!clean_origin.starts_with("http://") && !clean_origin.starts_with("https://"))
+        {
+            return self.hard_reload_tab(tab_id);
+        }
+        let target_origins = vec![clean_origin];
+        let browser_ptrs: Vec<usize> = if let Ok(shared) = shared_state().lock() {
+            let mut retained = Vec::new();
+            if let Some(entry) = shared.tabs.get(tab_id) {
+                if entry.browser_ptr != 0 {
+                    let b = entry.browser_ptr as *mut CefBrowser;
+                    unsafe {
+                        if let Some(add_ref) = (*b).base.add_ref {
+                            add_ref(&mut (*b).base);
+                        }
+                    }
+                    retained.push(entry.browser_ptr);
+                }
+            }
+            retained
+        } else {
+            return false;
+        };
+        if browser_ptrs.is_empty() {
+            return self.hard_reload_tab(tab_id);
+        }
+        unsafe {
+            let task = KestrelClearDataTask::new_raw(
+                browser_ptrs,
+                false,
+                true,
+                target_origins,
+                true,
+                true,
+            );
+            let raw_task = task as *mut CefTask;
+            post_cef_ui_task(raw_task)
+        }
     }
 
     pub fn stop_tab_load(&self, tab_id: &str) -> bool {
@@ -11512,6 +13071,7 @@ impl BrowserEngineModule {
             }
             let (mx, my, mw, mh) = layout.main_rect;
             let (sx, sy, sw, sh) = layout.split_rect;
+            let (spx, spy, spw, sph) = layout.side_panel_rect;
             let (epx, epy, epw, eph) = layout.ext_popup_rect;
             for (tid, child_hwnd) in map.iter() {
                 let prev = layouts.as_ref().and_then(|lmap| lmap.get(child_hwnd).copied());
@@ -11528,6 +13088,26 @@ impl BrowserEngineModule {
                         w: epw.max(180),
                         h: eph.max(160),
                         cutouts: [None, None, None],
+                    }
+                } else if tid == "__ext_side_panel__" {
+                    if layout.side_panel_visible {
+                        HwndLayoutState {
+                            visible: true,
+                            x: spx,
+                            y: spy,
+                            w: spw.max(240),
+                            h: sph.max(180),
+                            cutouts: [None, None, None],
+                        }
+                    } else {
+                        HwndLayoutState {
+                            visible: false,
+                            x: prev.map(|p| p.x).unwrap_or(spx),
+                            y: prev.map(|p| p.y).unwrap_or(spy),
+                            w: prev.map(|p| p.w).unwrap_or(spw.max(240)),
+                            h: prev.map(|p| p.h).unwrap_or(sph.max(180)),
+                            cutouts: [None, None, None],
+                        }
                     }
                 } else if tid == "__split_pane__" {
                     if layout.split_visible {
@@ -11733,6 +13313,7 @@ impl BrowserEngineModule {
         &self,
         active_tab_id: &str,
         split_visible: bool,
+        side_panel_visible: bool,
         notify_moved: bool,
     ) {
         if !self.is_cef_ready() {
@@ -11752,6 +13333,7 @@ impl BrowserEngineModule {
                 }
                 let is_active_main = tid == active_tab_id;
                 let is_active_split = split_visible && tid == "__split_pane__";
+                let is_active_side_panel = side_panel_visible && tid == "__ext_side_panel__";
                 let is_ext_popup = tid == "__ext_popup__";
                 if tid == "__ext_bg__" {
                     continue;
@@ -11762,7 +13344,7 @@ impl BrowserEngineModule {
                             ext_popup_target = Some((ch, ep_st));
                         }
                     }
-                } else if is_active_main || is_active_split {
+                } else if is_active_main || is_active_split || is_active_side_panel {
                     if let Some(&st) = layouts.get(&ch) {
                         if st.visible {
                             targets.push((tid.clone(), ch, st));

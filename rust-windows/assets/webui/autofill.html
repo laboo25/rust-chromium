@@ -1,0 +1,1304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autofill Vault — {{BRAND_DISPLAY_NAME}}</title>
+  <link rel="stylesheet" href="/styles/theme.css" />
+  <style>
+    .af-shell-main {
+      max-width: 980px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 22px var(--space-xl) 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* Minimal Segmented Navigation */
+    .af-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      background: var(--chrome);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-btn);
+      flex-wrap: wrap;
+      align-self: flex-start;
+    }
+    .af-tab {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: calc(var(--radius-btn) - 2px);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 140ms ease, color 140ms ease;
+    }
+    .af-tab:hover { color: var(--text); }
+    .af-tab.active {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+    .af-tab-count {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      background: var(--bg);
+      padding: 1px 6px;
+      border-radius: var(--radius-pill);
+    }
+    .af-tab.active .af-tab-count {
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    /* Quiet Summary Grid */
+    .af-summary-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 680px) {
+      .af-summary-grid { grid-template-columns: 1fr; }
+    }
+    .af-stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      transition: border-color 140ms ease, transform 120ms ease;
+      text-align: left;
+      width: 100%;
+      font-family: inherit;
+      color: inherit;
+    }
+    .af-stat:hover { border-color: var(--accent); }
+    .af-stat-label { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+    .af-stat-val { font-size: 22px; font-weight: 700; margin-top: 2px; letter-spacing: -0.02em; }
+    .af-stat-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: var(--radius-btn);
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    /* Add Dropdown */
+    .af-add-wrap { position: relative; }
+    .af-add-menu {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 6px);
+      min-width: 184px;
+      background: var(--surface);
+      border: 1px solid var(--border-popover);
+      border-radius: var(--radius-popup);
+      box-shadow: var(--shadow-popup);
+      padding: 5px;
+      z-index: 40;
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .af-add-menu.open { display: flex; }
+    .af-menu-item {
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: var(--fs-ui);
+      font-weight: 600;
+      padding: 8px 10px;
+      border-radius: var(--radius-menu-item);
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+    }
+    .af-menu-item:hover { background: var(--accent-soft); color: var(--accent); }
+
+    /* Section Groups */
+    .af-section { display: flex; flex-direction: column; gap: 8px; }
+    .af-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 2px;
+    }
+    .af-section-title {
+      font-size: var(--fs-xs);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    /* Minimal Vault Rows */
+    .af-card-list {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+    }
+    .af-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 13px 16px;
+      border-top: 1px solid var(--border);
+      transition: background 120ms ease;
+    }
+    .af-item:first-child { border-top: 0; }
+    .af-item:hover { background: var(--bg); }
+    .af-item-main {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      min-width: 0;
+      flex: 1;
+    }
+    .af-icon-box {
+      width: 38px;
+      height: 38px;
+      border-radius: var(--radius-btn);
+      background: var(--chrome);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .af-card-chip {
+      width: 48px;
+      height: 32px;
+      border-radius: 6px;
+      background: linear-gradient(135deg, #27272a, #3f3f46);
+      color: #f4f4f5;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      text-transform: uppercase;
+    }
+    .af-card-chip.visa { background: linear-gradient(135deg, #1d4ed8, #2563eb); }
+    .af-card-chip.mastercard { background: linear-gradient(135deg, #b91c1c, #ea580c); }
+    .af-card-chip.amex { background: linear-gradient(135deg, #0f766e, #0284c7); }
+    .af-card-chip.discover { background: linear-gradient(135deg, #c2410c, #f59e0b); }
+    .af-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+    .af-title-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .af-title { font-size: var(--fs-subhead); font-weight: 600; color: var(--text); }
+    .af-sub {
+      font-size: var(--fs-xs);
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .af-mono { font-family: var(--font-mono); letter-spacing: 0.04em; }
+    .af-revealed-box {
+      margin-top: 6px;
+      padding: 8px 10px;
+      border-radius: var(--radius-btn);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-size: var(--fs-xs);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .af-note-body {
+      margin-top: 6px;
+      padding: 10px 12px;
+      border-radius: var(--radius-btn);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: var(--fs-xs);
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 220px;
+      overflow-y: auto;
+      line-height: 1.5;
+    }
+    .af-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .af-icon-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      width: 30px;
+      height: 30px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .af-icon-btn:hover { background: var(--chrome); color: var(--text); }
+    .af-icon-btn.fav-active { color: #e59400; }
+    .af-icon-btn.danger:hover { background: var(--danger-soft); color: var(--danger); }
+
+    /* Empty State */
+    .af-empty {
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius-lg);
+      padding: 40px 24px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .af-empty h3 { margin: 0; font-size: var(--fs-title); }
+    .af-empty p { margin: 0; font-size: var(--fs-sm); color: var(--muted); max-width: 360px; line-height: 1.5; }
+
+    /* Form Controls */
+    .af-field { display: flex; flex-direction: column; gap: 5px; }
+    .af-field label { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+    .af-input, .af-select, .af-textarea {
+      width: 100%;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      border-radius: var(--radius-btn);
+      padding: 8px 11px;
+      font-size: var(--fs-md);
+      font-family: inherit;
+      outline: none;
+      transition: border-color 120ms ease;
+    }
+    .af-input:focus, .af-select:focus, .af-textarea:focus { border-color: var(--accent); }
+    .af-textarea { min-height: 130px; resize: vertical; font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.5; }
+    .af-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .af-three-col { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+    @media (max-width: 560px) {
+      .af-two-col, .af-three-col { grid-template-columns: 1fr; }
+    }
+    .af-inline-hint { font-size: 11px; color: var(--muted); }
+    .af-inline-hint.ok { color: #248a3d; }
+    .af-inline-hint.err { color: var(--danger); }
+    html.dark .af-inline-hint.ok { color: #30d158; }
+
+    /* Modal polish */
+    .modal-backdrop { backdrop-filter: blur(4px); }
+    .af-modal { max-width: 500px; }
+    .af-modal-err {
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      color: var(--danger);
+      background: var(--danger-soft);
+      padding: 8px 10px;
+      border-radius: var(--radius-btn);
+    }
+
+    /* Lock overlay */
+    .af-lock-overlay {
+      position: fixed;
+      inset: 0;
+      background: var(--bg);
+      z-index: 60;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .af-lock-card {
+      width: 100%;
+      max-width: 390px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      padding: 28px;
+      box-shadow: var(--shadow-popup);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Minimal Toast */
+    .af-toast {
+      position: fixed;
+      bottom: 22px;
+      right: 22px;
+      background: var(--text);
+      color: var(--surface);
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      padding: 10px 15px;
+      border-radius: var(--radius-btn);
+      box-shadow: var(--shadow-popup);
+      z-index: 80;
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 160ms ease, transform 160ms ease;
+    }
+    .af-toast.show { opacity: 1; transform: translateY(0); }
+    .af-toast.error { background: var(--danger); color: #fff; }
+  </style>
+</head>
+<body>
+  <div id="lock-screen" class="af-lock-overlay is-hidden">
+    <div class="af-lock-card">
+      <div>
+        <h2 style="margin:0;font-size:20px;letter-spacing:-0.02em;">Unlock Autofill Vault</h2>
+        <p class="muted-note" style="margin:6px 0 0;font-weight:500;">Enter your master password to view addresses, payment cards, and secure notes.</p>
+      </div>
+      <div class="af-field">
+        <label for="unlock-input">Master Password</label>
+        <input id="unlock-input" class="af-input" type="password" placeholder="Enter master password" autocomplete="current-password" />
+      </div>
+      <div id="unlock-error" class="af-modal-err is-hidden"></div>
+      <button class="btn btn-primary" style="justify-content:center;height:38px;" onclick="submitUnlock()">Unlock Vault</button>
+    </div>
+  </div>
+
+  <div class="shell">
+    <aside class="rail">
+      <div class="rail-brand">{{BRAND_NAME}} Pages</div>
+      <button class="rail-btn" onclick="navPage('{{BRAND_SCHEME}}://settings')">Settings</button>
+      <button class="rail-btn" onclick="navPage('{{BRAND_SCHEME}}://customize')">Customize Home</button>
+      <button class="rail-btn" onclick="navPage('{{BRAND_SCHEME}}://site-data')">Site Data &amp; Cookies</button>
+      <button class="rail-btn" onclick="navPage('{{BRAND_SCHEME}}://passwords')">Passwords</button>
+      <button class="rail-btn active">Autofill <span id="rail-count" class="tag">0</span></button>
+      <button class="rail-btn" onclick="navPage('{{BRAND_SCHEME}}://history')">History</button>
+      <button class="rail-btn" onclick="navPage('{{BRAND_SCHEME}}://bookmarks')">Bookmarks</button>
+      <button class="rail-btn" onclick="navPage('{{BRAND_SCHEME}}://downloads')">Downloads</button>
+      <button class="rail-btn" onclick="navPage('{{BRAND_SCHEME}}://extensions')">Extensions</button>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="title-group">
+          <h1>Autofill Vault</h1>
+          <p id="summary-text">Loading encrypted vault...</p>
+        </div>
+        <div class="top-actions">
+          <div class="search-wrap">
+            <input id="search-input" type="search" placeholder="Search addresses, cards, notes..." autocomplete="off" />
+          </div>
+          <button id="lock-btn" class="btn is-hidden" onclick="lockVault()">Lock</button>
+          <div class="af-add-wrap">
+            <button id="add-toggle-btn" class="btn btn-primary" onclick="toggleAddMenu(event)">+ Add Item</button>
+            <div id="add-menu" class="af-add-menu">
+              <button class="af-menu-item" onclick="openModal('address', null)">New Address</button>
+              <button class="af-menu-item" onclick="openModal('card', null)">New Payment Card</button>
+              <button class="af-menu-item" onclick="openModal('note', null)">New Secure Note</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div class="af-shell-main">
+        <div class="af-tabs" id="view-tabs">
+          <button class="af-tab active" data-tab="all">All <span id="cnt-all" class="af-tab-count">0</span></button>
+          <button class="af-tab" data-tab="addresses">Addresses <span id="cnt-addresses" class="af-tab-count">0</span></button>
+          <button class="af-tab" data-tab="cards">Payment Cards <span id="cnt-cards" class="af-tab-count">0</span></button>
+          <button class="af-tab" data-tab="notes">Secure Notes <span id="cnt-notes" class="af-tab-count">0</span></button>
+          <button class="af-tab" data-tab="security">Security</button>
+        </div>
+
+        <div id="summary-grid" class="af-summary-grid">
+          <button class="af-stat" onclick="switchTab('addresses')">
+            <div>
+              <div class="af-stat-label">Addresses</div>
+              <div id="stat-addresses" class="af-stat-val">0</div>
+            </div>
+            <div class="af-stat-icon" id="stat-icon-addr"></div>
+          </button>
+          <button class="af-stat" onclick="switchTab('cards')">
+            <div>
+              <div class="af-stat-label">Payment Cards</div>
+              <div id="stat-cards" class="af-stat-val">0</div>
+            </div>
+            <div class="af-stat-icon" id="stat-icon-card"></div>
+          </button>
+          <button class="af-stat" onclick="switchTab('notes')">
+            <div>
+              <div class="af-stat-label">Secure Notes</div>
+              <div id="stat-notes" class="af-stat-val">0</div>
+            </div>
+            <div class="af-stat-icon" id="stat-icon-note"></div>
+          </button>
+        </div>
+
+        <div id="vault-view" class="stack-md"></div>
+
+        <section id="security-view" class="stack-md is-hidden">
+          <div class="setting-card">
+            <div class="setting-head">
+              <h2>Autofill Behavior</h2>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-meta">
+                <div class="setting-row-title">Enable address autofill</div>
+                <div class="setting-row-desc">Allow filling saved shipping and contact addresses into web forms when you click Fill.</div>
+              </div>
+              <label class="switch">
+                <input id="pref-addresses" type="checkbox" checked onchange="saveAutofillPrefs()" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-meta">
+                <div class="setting-row-title">Enable payment card autofill</div>
+                <div class="setting-row-desc">Cards are never filled silently. Filling always requires an explicit click from you.</div>
+              </div>
+              <label class="switch">
+                <input id="pref-cards" type="checkbox" checked onchange="saveAutofillPrefs()" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-meta">
+                <div class="setting-row-title">Auto-lock timeout</div>
+                <div class="setting-row-desc">Automatically lock this vault after inactivity when a master password is enabled.</div>
+              </div>
+              <select id="pref-autolock" class="select" style="width:160px;" onchange="saveAutofillPrefs()">
+                <option value="1">After 1 minute</option>
+                <option value="5">After 5 minutes</option>
+                <option value="15">After 15 minutes</option>
+                <option value="30">After 30 minutes</option>
+                <option value="60">After 1 hour</option>
+                <option value="0">Never</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="setting-card">
+            <div class="setting-head">
+              <h2 id="mp-heading">Master Password Protection</h2>
+              <span id="enc-badge" class="tag badge-ok">Encrypted</span>
+            </div>
+            <div style="padding:14px 16px;" class="stack-md">
+              <p class="muted-note" style="margin:0;font-weight:500;line-height:1.5;">
+                Addresses, payment cards, and notes are encrypted at rest with AES-256-CTR + HMAC-SHA256. Adding a master password derives your key using PBKDF2-HMAC-SHA256 (60,000 iterations).
+              </p>
+              <div id="mp-current-wrap" class="af-field is-hidden">
+                <label for="mp-current">Current Master Password</label>
+                <input id="mp-current" class="af-input" type="password" autocomplete="current-password" />
+              </div>
+              <div class="af-two-col">
+                <div class="af-field">
+                  <label for="mp-new">New Master Password (min 8 characters)</label>
+                  <input id="mp-new" class="af-input" type="password" autocomplete="new-password" />
+                </div>
+                <div class="af-field">
+                  <label for="mp-confirm">Confirm New Password</label>
+                  <input id="mp-confirm" class="af-input" type="password" autocomplete="new-password" />
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-primary" onclick="saveMasterPassword()">Save Master Password</button>
+                <button id="mp-remove-btn" class="btn btn-danger is-hidden" onclick="removeMasterPassword()">Remove Master Password</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- UNIFIED ADD / EDIT MODAL -->
+  <div id="item-modal" class="modal-backdrop" onclick="if (event.target === this) closeModal()">
+    <div class="modal af-modal">
+      <div class="row-between">
+        <h2 id="modal-title">Add Item</h2>
+        <button class="btn btn-sm" onclick="closeModal()">Close</button>
+      </div>
+      <div id="modal-error" class="af-modal-err is-hidden"></div>
+      <div id="modal-form-body" class="stack-sm"></div>
+      <label class="check-row" style="padding:8px 12px;">
+        <span style="font-size:var(--fs-sm);">Pin to top (favorite)</span>
+        <input id="f-favorite" type="checkbox" />
+      </label>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeModal()">Cancel</button>
+        <button id="modal-save-btn" class="btn btn-primary" onclick="submitModal()">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="af-toast"></div>
+
+  <script>
+    const CSRF = "{{AF_CSRF_TOKEN}}";
+    let activeTab = "all";
+    let searchQuery = "";
+    let vaultData = { status: null, addresses: [], cards: [], notes: [] };
+    let revealedCards = {};
+    let revealedNotes = {};
+    let revealTimers = {};
+    let modalKind = "address";
+    let editingId = null;
+    let toastTimer = null;
+    let debounceTimer = null;
+
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    function makeSvg(pathD, size) {
+      const s = document.createElementNS(SVG_NS, "svg");
+      s.setAttribute("width", String(size || 16));
+      s.setAttribute("height", String(size || 16));
+      s.setAttribute("viewBox", "0 0 24 24");
+      s.setAttribute("fill", "none");
+      s.setAttribute("stroke", "currentColor");
+      s.setAttribute("stroke-width", "1.9");
+      s.setAttribute("stroke-linecap", "round");
+      s.setAttribute("stroke-linejoin", "round");
+      const p = document.createElementNS(SVG_NS, "path");
+      p.setAttribute("d", pathD);
+      s.appendChild(p);
+      return s;
+    }
+
+    const ICONS = {
+      pin: "M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10zm0-8a2 2 0 1 0 0-4 2 2 0 0 0 0 4z",
+      card: "M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7zm0 3h20",
+      note: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm0 0v6h6M8 13h8M8 17h5",
+      star: "M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z",
+      edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z",
+      trash: "M3 6h18M8 6V4h8v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14z",
+      eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7zm10 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+      copy: "M8 4v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7.5L16.5 4H10a2 2 0 0 0-2 2zm-4 4v10a2 2 0 0 0 2 2h10"
+    };
+
+    function el(tag, attrs, children) {
+      const node = document.createElement(tag);
+      if (attrs) {
+        Object.keys(attrs).forEach(k => {
+          if (k === "className") node.className = attrs[k];
+          else if (k === "textContent") node.textContent = attrs[k];
+          else if (k === "onClick") node.addEventListener("click", attrs[k]);
+          else if (k === "title") node.setAttribute("title", attrs[k]);
+          else node.setAttribute(k, attrs[k]);
+        });
+      }
+      if (children) {
+        children.forEach(c => {
+          if (c) node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+        });
+      }
+      return node;
+    }
+
+    function showToast(msg, isError) {
+      const t = document.getElementById("toast");
+      t.textContent = msg;
+      t.classList.toggle("error", !!isError);
+      t.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
+    }
+
+    async function api(path, opts) {
+      const o = opts || {};
+      const headers = Object.assign({ "X-Kestrel-AF-Token": CSRF }, o.headers || {});
+      if (o.body && typeof o.body === "object") {
+        headers["Content-Type"] = "application/json";
+        o.body = JSON.stringify(o.body);
+      }
+      const res = await fetch(path, Object.assign({}, o, { headers }));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ("Request failed (" + res.status + ")"));
+      return data;
+    }
+
+    function navPage(url) {
+      fetch("/api/open", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, newTab: false })
+      });
+    }
+
+    async function copyText(val, label) {
+      try {
+        await navigator.clipboard.writeText(val || "");
+        showToast(label || "Copied to clipboard");
+      } catch (_e) {
+        showToast("Clipboard unavailable", true);
+      }
+    }
+
+    function formatCardNumber(num) {
+      const d = String(num || "").replace(/\D+/g, "");
+      return d.replace(/(.{4})/g, "$1 ").trim();
+    }
+
+    function detectBrandClient(num) {
+      const d = String(num || "").replace(/\D+/g, "");
+      if (d.startsWith("4")) return "Visa";
+      if (d.startsWith("34") || d.startsWith("37")) return "Amex";
+      if (d.startsWith("6011") || d.startsWith("65")) return "Discover";
+      if (d.startsWith("35")) return "JCB";
+      if (/^5[1-5]/.test(d)) return "Mastercard";
+      if (d.length >= 4) {
+        const p4 = parseInt(d.slice(0, 4), 10);
+        if (p4 >= 2221 && p4 <= 2720) return "Mastercard";
+      }
+      return d.length >= 4 ? "Card" : "";
+    }
+
+    function luhnClient(num) {
+      const d = String(num || "").replace(/\D+/g, "");
+      if (d.length < 13 || d.length > 19) return false;
+      let sum = 0, dbl = false;
+      for (let i = d.length - 1; i >= 0; i--) {
+        let n = d.charCodeAt(i) - 48;
+        if (dbl) { n *= 2; if (n > 9) n -= 9; }
+        sum += n;
+        dbl = !dbl;
+      }
+      return sum % 10 === 0;
+    }
+
+    function brandClass(brand) {
+      const b = String(brand || "").toLowerCase();
+      if (b === "visa") return "visa";
+      if (b === "mastercard") return "mastercard";
+      if (b === "amex") return "amex";
+      if (b === "discover") return "discover";
+      return "";
+    }
+
+    function shortBrand(brand) {
+      const b = String(brand || "").toLowerCase();
+      if (b === "mastercard") return "MC";
+      if (b === "discover") return "DISC";
+      return String(brand || "CARD").slice(0, 4).toUpperCase();
+    }
+
+    function scheduleAutoHide(key, kind, id) {
+      clearTimeout(revealTimers[key]);
+      revealTimers[key] = setTimeout(() => {
+        if (kind === "card") delete revealedCards[id];
+        else delete revealedNotes[id];
+        renderVault();
+      }, 30000);
+    }
+
+    function toggleAddMenu(e) {
+      e.stopPropagation();
+      document.getElementById("add-menu").classList.toggle("open");
+    }
+
+    document.addEventListener("click", () => {
+      document.getElementById("add-menu").classList.remove("open");
+    });
+
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        document.getElementById("add-menu").classList.remove("open");
+        closeModal();
+      }
+    });
+
+    function switchTab(tab) {
+      activeTab = tab;
+      document.querySelectorAll("#view-tabs .af-tab").forEach(btn => {
+        btn.classList.toggle("active", btn.getAttribute("data-tab") === tab);
+      });
+      document.getElementById("summary-grid").classList.toggle("is-hidden", tab !== "all");
+      document.getElementById("vault-view").classList.toggle("is-hidden", tab === "security");
+      document.getElementById("security-view").classList.toggle("is-hidden", tab !== "security");
+      if (tab !== "security") renderVault();
+    }
+
+    async function refreshAll() {
+      try {
+        const params = new URLSearchParams({ q: searchQuery });
+        const data = await api("/api/autofill?" + params.toString());
+        document.documentElement.classList.toggle("dark", !!data.darkMode);
+        vaultData = data;
+        const st = data.status;
+
+        document.getElementById("lock-screen").classList.toggle("is-hidden", !st.locked);
+        document.getElementById("lock-btn").classList.toggle("is-hidden", !st.hasMasterPassword || st.locked);
+
+        document.getElementById("rail-count").textContent = String(st.totalCount);
+        document.getElementById("cnt-all").textContent = String(st.totalCount);
+        document.getElementById("cnt-addresses").textContent = String(st.addressCount);
+        document.getElementById("cnt-cards").textContent = String(st.cardCount);
+        document.getElementById("cnt-notes").textContent = String(st.noteCount);
+        document.getElementById("stat-addresses").textContent = String(st.addressCount);
+        document.getElementById("stat-cards").textContent = String(st.cardCount);
+        document.getElementById("stat-notes").textContent = String(st.noteCount);
+
+        const encText = st.keyMode === "master"
+          ? "Master password · AES-256-CTR"
+          : (st.dpapiActive ? "Windows DPAPI · AES-256-CTR" : "AES-256-CTR · HMAC-SHA256");
+        document.getElementById("enc-badge").textContent = encText;
+
+        if (st.locked) {
+          document.getElementById("summary-text").textContent = "Vault locked · " + st.totalCount + " encrypted items";
+          setTimeout(() => document.getElementById("unlock-input").focus(), 40);
+          return;
+        }
+
+        document.getElementById("summary-text").textContent = st.totalCount + " saved items · " + encText;
+        document.getElementById("pref-addresses").checked = !!st.addressesEnabled;
+        document.getElementById("pref-cards").checked = !!st.cardsEnabled;
+        document.getElementById("pref-autolock").value = String(st.autoLockMinutes);
+        document.getElementById("mp-current-wrap").classList.toggle("is-hidden", !st.hasMasterPassword);
+        document.getElementById("mp-remove-btn").classList.toggle("is-hidden", !st.hasMasterPassword);
+        document.getElementById("mp-heading").textContent = st.hasMasterPassword
+          ? "Change or Remove Master Password"
+          : "Enable Master Password Protection";
+
+        renderVault();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    function renderAddressRow(a) {
+      const summaryParts = [a.fullName, a.street, a.city, a.state, a.postalCode, a.country].filter(Boolean);
+      const copyBlob = [a.fullName, a.organization, a.street, a.apartment, [a.city, a.state, a.postalCode].filter(Boolean).join(", "), a.country, a.phone, a.email].filter(Boolean).join("\n");
+
+      const row = el("div", { className: "af-item" }, [
+        el("div", { className: "af-item-main" }, [
+          el("div", { className: "af-icon-box" }, [makeSvg(ICONS.pin, 17)]),
+          el("div", { className: "af-meta" }, [
+            el("div", { className: "af-title-row" }, [
+              el("span", { className: "af-title", textContent: a.label || a.fullName || "Address" }),
+              a.organization ? el("span", { className: "tag", textContent: a.organization }) : null
+            ]),
+            el("div", { className: "af-sub", textContent: summaryParts.join(" · ") || "No address details" }),
+            (a.email || a.phone) ? el("div", { className: "af-sub", textContent: [a.email, a.phone].filter(Boolean).join(" · ") }) : null
+          ])
+        ]),
+        el("div", { className: "af-actions" }, [
+          el("button", { className: "btn btn-sm", textContent: "Fill Tab", title: "Fill address into active tab", onClick: () => fillActive("address", a.id) }),
+          el("button", { className: "btn btn-sm", textContent: "Copy", onClick: () => copyText(copyBlob, "Address copied") }),
+          el("button", { className: "af-icon-btn" + (a.favorite ? " fav-active" : ""), title: "Toggle favorite", onClick: () => toggleFavorite("address", a.id) }, [makeSvg(ICONS.star, 15)]),
+          el("button", { className: "af-icon-btn", title: "Edit address", onClick: () => openModal("address", a) }, [makeSvg(ICONS.edit, 15)]),
+          el("button", { className: "af-icon-btn danger", title: "Delete address", onClick: () => deleteItem("address", a.id, a.label) }, [makeSvg(ICONS.trash, 15)])
+        ])
+      ]);
+      return row;
+    }
+
+    function renderCardRow(c) {
+      const rev = revealedCards[c.id];
+      const mm = String(c.expMonth).padStart(2, "0");
+      const yy = String(c.expYear).slice(-2);
+      const masked = "•••• " + c.last4;
+      const chipCls = "af-card-chip " + brandClass(c.brand);
+
+      const metaChildren = [
+        el("div", { className: "af-title-row" }, [
+          el("span", { className: "af-title", textContent: c.label || (c.brand + " " + masked) }),
+          el("span", { className: "tag af-mono", textContent: masked }),
+          el("span", { className: "tag af-mono", textContent: mm + "/" + yy })
+        ]),
+        el("div", { className: "af-sub", textContent: [c.cardholderName, c.billingZip ? ("ZIP " + c.billingZip) : ""].filter(Boolean).join(" · ") })
+      ];
+
+      if (rev) {
+        const revChildren = [
+          el("span", { className: "af-mono", textContent: formatCardNumber(rev.cardNumber) }),
+          el("button", { className: "btn btn-sm", textContent: "Copy #", onClick: () => copyText(rev.cardNumber, "Card number copied") })
+        ];
+        if (rev.cvv) {
+          revChildren.push(el("span", { className: "af-mono", textContent: "CVV " + rev.cvv }));
+          revChildren.push(el("button", { className: "btn btn-sm", textContent: "Copy CVV", onClick: () => copyText(rev.cvv, "CVV copied") }));
+        }
+        metaChildren.push(el("div", { className: "af-revealed-box" }, revChildren));
+      }
+
+      return el("div", { className: "af-item" }, [
+        el("div", { className: "af-item-main" }, [
+          el("div", { className: chipCls, textContent: shortBrand(c.brand) }),
+          el("div", { className: "af-meta" }, metaChildren)
+        ]),
+        el("div", { className: "af-actions" }, [
+          el("button", { className: "btn btn-sm", textContent: "Fill Tab", title: "Explicitly fill card into active tab", onClick: () => fillActive("card", c.id) }),
+          el("button", { className: "btn btn-sm", textContent: rev ? "Hide" : "Reveal", onClick: () => toggleRevealCard(c.id) }),
+          el("button", { className: "af-icon-btn" + (c.favorite ? " fav-active" : ""), title: "Toggle favorite", onClick: () => toggleFavorite("card", c.id) }, [makeSvg(ICONS.star, 15)]),
+          el("button", { className: "af-icon-btn", title: "Edit card", onClick: () => openModal("card", c) }, [makeSvg(ICONS.edit, 15)]),
+          el("button", { className: "af-icon-btn danger", title: "Delete card", onClick: () => deleteItem("card", c.id, c.label) }, [makeSvg(ICONS.trash, 15)])
+        ])
+      ]);
+    }
+
+    function renderNoteRow(n) {
+      const rev = revealedNotes[n.id];
+      const metaChildren = [
+        el("div", { className: "af-title-row" }, [
+          el("span", { className: "af-title", textContent: n.label }),
+          el("span", { className: "tag", textContent: n.category || "General" })
+        ]),
+        el("div", { className: "af-sub", textContent: rev ? "Decrypted preview (auto-hides in 30s)" : ("Protected note · " + n.contentLen + " characters") })
+      ];
+      if (rev) {
+        metaChildren.push(el("div", { className: "af-note-body", textContent: rev.content || "(empty note)" }));
+      }
+      const actions = [
+        el("button", { className: "btn btn-sm", textContent: rev ? "Hide" : "Reveal", onClick: () => toggleRevealNote(n.id) })
+      ];
+      if (rev) {
+        actions.push(el("button", { className: "btn btn-sm", textContent: "Copy", onClick: () => copyText(rev.content, "Note copied") }));
+      }
+      actions.push(
+        el("button", { className: "af-icon-btn" + (n.favorite ? " fav-active" : ""), title: "Toggle favorite", onClick: () => toggleFavorite("note", n.id) }, [makeSvg(ICONS.star, 15)]),
+        el("button", { className: "af-icon-btn", title: "Edit note", onClick: () => openModal("note", n) }, [makeSvg(ICONS.edit, 15)]),
+        el("button", { className: "af-icon-btn danger", title: "Delete note", onClick: () => deleteItem("note", n.id, n.label) }, [makeSvg(ICONS.trash, 15)])
+      );
+      return el("div", { className: "af-item" }, [
+        el("div", { className: "af-item-main" }, [
+          el("div", { className: "af-icon-box" }, [makeSvg(ICONS.note, 17)]),
+          el("div", { className: "af-meta" }, metaChildren)
+        ]),
+        el("div", { className: "af-actions" }, actions)
+      ]);
+    }
+
+    function renderVault() {
+      const root = document.getElementById("vault-view");
+      root.textContent = "";
+
+      const addrs = vaultData.addresses || [];
+      const cards = vaultData.cards || [];
+      const notes = vaultData.notes || [];
+
+      const showAddr = activeTab === "all" || activeTab === "addresses";
+      const showCard = activeTab === "all" || activeTab === "cards";
+      const showNote = activeTab === "all" || activeTab === "notes";
+
+      let renderedSections = 0;
+
+      if (showAddr && addrs.length) {
+        renderedSections++;
+        root.appendChild(el("section", { className: "af-section" }, [
+          el("div", { className: "af-section-head" }, [
+            el("span", { className: "af-section-title", textContent: "Addresses (" + addrs.length + ")" }),
+            el("button", { className: "btn btn-sm", textContent: "+ Address", onClick: () => openModal("address", null) })
+          ]),
+          el("div", { className: "af-card-list" }, addrs.map(renderAddressRow))
+        ]));
+      }
+
+      if (showCard && cards.length) {
+        renderedSections++;
+        root.appendChild(el("section", { className: "af-section" }, [
+          el("div", { className: "af-section-head" }, [
+            el("span", { className: "af-section-title", textContent: "Payment Cards (" + cards.length + ")" }),
+            el("button", { className: "btn btn-sm", textContent: "+ Card", onClick: () => openModal("card", null) })
+          ]),
+          el("div", { className: "af-card-list" }, cards.map(renderCardRow))
+        ]));
+      }
+
+      if (showNote && notes.length) {
+        renderedSections++;
+        root.appendChild(el("section", { className: "af-section" }, [
+          el("div", { className: "af-section-head" }, [
+            el("span", { className: "af-section-title", textContent: "Secure Notes (" + notes.length + ")" }),
+            el("button", { className: "btn btn-sm", textContent: "+ Note", onClick: () => openModal("note", null) })
+          ]),
+          el("div", { className: "af-card-list" }, notes.map(renderNoteRow))
+        ]));
+      }
+
+      if (renderedSections === 0) {
+        const emptyKind = activeTab === "cards" ? "card" : (activeTab === "notes" ? "note" : "address");
+        const emptyTitle = searchQuery ? "No matching items" : ("No " + (activeTab === "all" ? "autofill items" : activeTab) + " yet");
+        const emptyDesc = searchQuery
+          ? "Try a different search term or clear the filter."
+          : "Store encrypted shipping addresses, payment cards, and private notes locally on this device.";
+        root.appendChild(el("div", { className: "af-empty" }, [
+          el("h3", { textContent: emptyTitle }),
+          el("p", { textContent: emptyDesc }),
+          !searchQuery ? el("button", {
+            className: "btn btn-primary",
+            textContent: activeTab === "cards" ? "+ Add Payment Card" : (activeTab === "notes" ? "+ Add Secure Note" : "+ Add Address"),
+            onClick: () => openModal(emptyKind, null)
+          }) : null
+        ]));
+      }
+    }
+
+    async function toggleRevealCard(id) {
+      if (revealedCards[id]) {
+        delete revealedCards[id];
+        clearTimeout(revealTimers["card:" + id]);
+        renderVault();
+        return;
+      }
+      try {
+        const data = await api("/api/autofill/reveal", { method: "POST", body: { kind: "card", id } });
+        revealedCards[id] = data;
+        scheduleAutoHide("card:" + id, "card", id);
+        renderVault();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function toggleRevealNote(id) {
+      if (revealedNotes[id]) {
+        delete revealedNotes[id];
+        clearTimeout(revealTimers["note:" + id]);
+        renderVault();
+        return;
+      }
+      try {
+        const data = await api("/api/autofill/reveal", { method: "POST", body: { kind: "note", id } });
+        revealedNotes[id] = data;
+        scheduleAutoHide("note:" + id, "note", id);
+        renderVault();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function fillActive(kind, id) {
+      try {
+        await api("/api/autofill/fill-active", { method: "POST", body: { kind, id } });
+        showToast(kind === "card" ? "Requested card fill on active tab" : "Requested address fill on active tab");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function toggleFavorite(kind, id) {
+      try {
+        await api("/api/autofill/favorite", { method: "POST", body: { kind, id } });
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function deleteItem(kind, id, label) {
+      try {
+        await api("/api/autofill/delete", { method: "POST", body: { kind, id } });
+        delete revealedCards[id];
+        delete revealedNotes[id];
+        showToast("Deleted " + (label || kind));
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    function field(id, label, placeholder, value, type) {
+      const inp = el("input", { id, className: "af-input", type: type || "text", placeholder: placeholder || "" });
+      inp.value = value == null ? "" : String(value);
+      return el("div", { className: "af-field" }, [
+        el("label", { for: id, textContent: label }),
+        inp
+      ]);
+    }
+
+    async function openModal(kind, item) {
+      document.getElementById("add-menu").classList.remove("open");
+      modalKind = kind;
+      editingId = item ? item.id : null;
+      const errBox = document.getElementById("modal-error");
+      errBox.classList.add("is-hidden");
+      errBox.textContent = "";
+
+      const body = document.getElementById("modal-form-body");
+      body.textContent = "";
+      document.getElementById("f-favorite").checked = !!(item && item.favorite);
+
+      if (kind === "address") {
+        document.getElementById("modal-title").textContent = item ? "Edit Address" : "Add Address";
+        body.appendChild(el("div", { className: "af-two-col" }, [
+          field("f-label", "Label", "Home, Work...", item && item.label),
+          field("f-fullName", "Full Name", "Alex Rahman", item && item.fullName)
+        ]));
+        body.appendChild(el("div", { className: "af-two-col" }, [
+          field("f-email", "Email", "alex@example.com", item && item.email, "email"),
+          field("f-phone", "Phone", "+880 1...", item && item.phone, "tel")
+        ]));
+        body.appendChild(field("f-org", "Organization (optional)", "Company name", item && item.organization));
+        body.appendChild(field("f-street", "Street Address", "123 Main St", item && item.street));
+        body.appendChild(el("div", { className: "af-two-col" }, [
+          field("f-apt", "Apt / Suite (optional)", "Apt 4B", item && item.apartment),
+          field("f-city", "City", "Dhaka", item && item.city)
+        ]));
+        body.appendChild(el("div", { className: "af-three-col" }, [
+          field("f-state", "State / Region", "Dhaka", item && item.state),
+          field("f-zip", "Postal / ZIP", "1205", item && item.postalCode),
+          field("f-country", "Country", "Bangladesh", item && item.country)
+        ]));
+      } else if (kind === "card") {
+        document.getElementById("modal-title").textContent = item ? "Edit Payment Card" : "Add Payment Card";
+        body.appendChild(el("div", { className: "af-two-col" }, [
+          field("f-label", "Card Nickname", "Personal Visa", item && item.label),
+          field("f-holder", "Cardholder Name", "ALEX RAHMAN", item && item.cardholderName)
+        ]));
+        const numField = field("f-cardnum", item ? ("Card Number (leave blank to keep ••" + item.last4 + ")") : "Card Number", "4111 1111 1111 1111", "");
+        const numHint = el("span", { id: "f-card-hint", className: "af-inline-hint", textContent: item ? "Stored encrypted. Enter a new number only to replace it." : "Validated with Luhn check before encrypting." });
+        numField.appendChild(numHint);
+        const numInput = numField.querySelector("input");
+        numInput.classList.add("af-mono");
+        numInput.setAttribute("autocomplete", "off");
+        numInput.addEventListener("input", () => {
+          const digits = numInput.value.replace(/\D+/g, "");
+          if (!digits) {
+            numHint.className = "af-inline-hint";
+            numHint.textContent = item ? "Keeping existing encrypted card number." : "Validated with Luhn check before encrypting.";
+            return;
+          }
+          const brand = detectBrandClient(digits);
+          const ok = luhnClient(digits);
+          numHint.className = "af-inline-hint " + (ok ? "ok" : (digits.length >= 13 ? "err" : ""));
+          numHint.textContent = (brand ? (brand + " · ") : "") + (ok ? "Valid card number" : "Enter a valid 13–19 digit card number");
+        });
+        body.appendChild(numField);
+        body.appendChild(el("div", { className: "af-three-col" }, [
+          field("f-exp-m", "Month (MM)", "08", item ? String(item.expMonth).padStart(2, "0") : ""),
+          field("f-exp-y", "Year (YYYY)", "2028", item ? String(item.expYear) : ""),
+          field("f-cvv", item ? "CVV (blank keeps saved)" : "CVV", "•••", "", "password")
+        ]));
+        body.appendChild(field("f-billing-zip", "Billing ZIP / Postal (optional)", "1205", item && item.billingZip));
+      } else {
+        document.getElementById("modal-title").textContent = item ? "Edit Secure Note" : "Add Secure Note";
+        let initialContent = "";
+        if (item) {
+          if (revealedNotes[item.id]) initialContent = revealedNotes[item.id].content;
+          else {
+            try {
+              const rev = await api("/api/autofill/reveal", { method: "POST", body: { kind: "note", id: item.id } });
+              initialContent = rev.content || "";
+            } catch (_e) {
+              initialContent = "";
+            }
+          }
+        }
+        const catSel = el("select", { id: "f-note-cat", className: "af-select" },
+          ["General", "Identity", "Finance", "Recovery", "Work", "Other"].map(c => {
+            const o = el("option", { value: c, textContent: c });
+            if (item && item.category === c) o.selected = true;
+            return o;
+          })
+        );
+        body.appendChild(el("div", { className: "af-two-col" }, [
+          field("f-label", "Title", "Passport, Recovery Codes...", item && item.label),
+          el("div", { className: "af-field" }, [
+            el("label", { for: "f-note-cat", textContent: "Category" }),
+            catSel
+          ])
+        ]));
+        const ta = el("textarea", { id: "f-note-body", className: "af-textarea", placeholder: "Write encrypted private note content..." });
+        ta.value = initialContent;
+        body.appendChild(el("div", { className: "af-field" }, [
+          el("label", { for: "f-note-body", textContent: "Protected Content" }),
+          ta
+        ]));
+      }
+
+      document.getElementById("item-modal").classList.add("open");
+    }
+
+    function closeModal() {
+      document.getElementById("item-modal").classList.remove("open");
+    }
+
+    async function submitModal() {
+      const errBox = document.getElementById("modal-error");
+      errBox.classList.add("is-hidden");
+      const fav = document.getElementById("f-favorite").checked;
+      try {
+        if (modalKind === "address") {
+          await api("/api/autofill/address", {
+            method: "POST",
+            body: {
+              id: editingId,
+              label: document.getElementById("f-label").value,
+              fullName: document.getElementById("f-fullName").value,
+              email: document.getElementById("f-email").value,
+              phone: document.getElementById("f-phone").value,
+              organization: document.getElementById("f-org").value,
+              street: document.getElementById("f-street").value,
+              apartment: document.getElementById("f-apt").value,
+              city: document.getElementById("f-city").value,
+              state: document.getElementById("f-state").value,
+              postalCode: document.getElementById("f-zip").value,
+              country: document.getElementById("f-country").value,
+              favorite: fav
+            }
+          });
+        } else if (modalKind === "card") {
+          const month = parseInt(document.getElementById("f-exp-m").value, 10) || 0;
+          const year = parseInt(document.getElementById("f-exp-y").value, 10) || 0;
+          await api("/api/autofill/card", {
+            method: "POST",
+            body: {
+              id: editingId,
+              label: document.getElementById("f-label").value,
+              cardholderName: document.getElementById("f-holder").value,
+              cardNumber: document.getElementById("f-cardnum").value,
+              expMonth: month,
+              expYear: year,
+              cvv: document.getElementById("f-cvv").value,
+              billingZip: document.getElementById("f-billing-zip").value,
+              favorite: fav
+            }
+          });
+        } else {
+          await api("/api/autofill/note", {
+            method: "POST",
+            body: {
+              id: editingId,
+              label: document.getElementById("f-label").value,
+              category: document.getElementById("f-note-cat").value,
+              content: document.getElementById("f-note-body").value,
+              favorite: fav
+            }
+          });
+          if (editingId) delete revealedNotes[editingId];
+        }
+        closeModal();
+        showToast("Saved securely");
+        await refreshAll();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove("is-hidden");
+      }
+    }
+
+    async function saveAutofillPrefs() {
+      try {
+        await api("/api/autofill/settings", {
+          method: "POST",
+          body: {
+            addressesEnabled: document.getElementById("pref-addresses").checked,
+            cardsEnabled: document.getElementById("pref-cards").checked,
+            autoLockMinutes: parseInt(document.getElementById("pref-autolock").value, 10) || 0
+          }
+        });
+        showToast("Autofill preferences updated");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function saveMasterPassword() {
+      const cur = document.getElementById("mp-current").value;
+      const np = document.getElementById("mp-new").value;
+      const cf = document.getElementById("mp-confirm").value;
+      if (np !== cf) {
+        showToast("New passwords do not match", true);
+        return;
+      }
+      try {
+        await api("/api/autofill/master-password", {
+          method: "POST",
+          body: { action: "set", currentPassword: cur, newPassword: np }
+        });
+        document.getElementById("mp-current").value = "";
+        document.getElementById("mp-new").value = "";
+        document.getElementById("mp-confirm").value = "";
+        showToast("Master password saved");
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function removeMasterPassword() {
+      const cur = document.getElementById("mp-current").value;
+      try {
+        await api("/api/autofill/master-password", {
+          method: "POST",
+          body: { action: "remove", currentPassword: cur }
+        });
+        document.getElementById("mp-current").value = "";
+        showToast("Master password removed");
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function lockVault() {
+      try {
+        revealedCards = {};
+        revealedNotes = {};
+        await api("/api/autofill/lock", { method: "POST", body: {} });
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function submitUnlock() {
+      const errBox = document.getElementById("unlock-error");
+      errBox.classList.add("is-hidden");
+      const pw = document.getElementById("unlock-input").value;
+      try {
+        await api("/api/autofill/unlock", { method: "POST", body: { masterPassword: pw } });
+        document.getElementById("unlock-input").value = "";
+        await refreshAll();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove("is-hidden");
+      }
+    }
+
+    // Wire static icons and controls
+    document.getElementById("stat-icon-addr").appendChild(makeSvg(ICONS.pin, 18));
+    document.getElementById("stat-icon-card").appendChild(makeSvg(ICONS.card, 18));
+    document.getElementById("stat-icon-note").appendChild(makeSvg(ICONS.note, 18));
+
+    document.querySelectorAll("#view-tabs .af-tab").forEach(btn => {
+      btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
+    });
+
+    document.getElementById("search-input").addEventListener("input", e => {
+      searchQuery = e.target.value || "";
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(refreshAll, 180);
+    });
+
+    document.getElementById("unlock-input").addEventListener("keydown", e => {
+      if (e.key === "Enter") submitUnlock();
+    });
+
+    refreshAll();
+  </script>
+</body>
+</html>

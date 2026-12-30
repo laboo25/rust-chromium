@@ -30,7 +30,7 @@ import { SiteDataPage } from "./site_data_page.slint";
 
 export component BrowserSystemPages inherits Rectangle {
     in property <string> active-page: Theme.url-settings;
-    in property <string> app-version: "v0.2.2";
+    in property <string> app-version: "v0.8.1";
     in property <bool> show-home-button: true;
     in property <bool> developer-mode: false;
     in property <string> default-search-engine: "duckduckgo";
@@ -107,6 +107,9 @@ export component BrowserSystemPages inherits Rectangle {
     callback bookmarks-search-edited(string);
     callback add-bookmark-manual(string, string);
     callback remove-bookmark(string);
+    callback import-bookmarks();
+    callback export-bookmarks-html();
+    callback export-bookmarks-json();
     callback downloads-search-edited(string);
     callback downloads-filter-changed(string);
     callback download-url-requested(string);
@@ -345,13 +348,41 @@ export component BrowserSystemPages inherits Rectangle {
                         }
                     }
 
-                    if root.active-page == Theme.url-bookmarks : VerticalLayout {
-                        alignment: center;
-                        SearchPillInput {
-                            width: 260px;
-                            text <=> root.bookmarks-search-query;
-                            placeholder: "Search bookmarks...";
-                            edited(q) => { root.bookmarks-search-edited(q); }
+                    if root.active-page == Theme.url-bookmarks : HorizontalLayout {
+                        spacing: Theme.space-sm;
+
+                        VerticalLayout {
+                            alignment: center;
+                            SearchPillInput {
+                                width: 220px;
+                                text <=> root.bookmarks-search-query;
+                                placeholder: "Search bookmarks...";
+                                edited(q) => { root.bookmarks-search-edited(q); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            CompactActionButton {
+                                label: "Import";
+                                clicked => { root.import-bookmarks(); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            CompactActionButton {
+                                label: "Export HTML";
+                                clicked => { root.export-bookmarks-html(); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            CompactActionButton {
+                                label: "Export JSON";
+                                clicked => { root.export-bookmarks-json(); }
+                            }
                         }
                     }
 

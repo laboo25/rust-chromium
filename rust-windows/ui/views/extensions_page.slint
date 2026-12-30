@@ -3,6 +3,7 @@ import { Theme } from "../styles/theme.slint";
 import { RemixIcons } from "../styles/remix_icons.slint";
 import {
     ExtensionItemData,
+    ExtensionCommandItemData,
     StoreExtensionData,
     BadgeChip,
     CompactActionButton,
@@ -22,6 +23,7 @@ import {
 export component ExtensionsAndStorePage inherits Rectangle {
     in property <string> active-page: "installed";
     in-out property <[ExtensionItemData]> filtered-extensions: [];
+    in-out property <[ExtensionCommandItemData]> command-items: [];
     in-out property <[StoreExtensionData]> store-items: [];
     in property <int> active-extension-count: 0;
     in property <bool> developer-mode: false;
@@ -32,6 +34,12 @@ export component ExtensionsAndStorePage inherits Rectangle {
     in property <bool> store-installing: false;
     in-out property <string> store-import-input: "";
     in-out property <string> expanded-ext-id: "";
+    in-out property <bool> shortcuts-mode: false;
+    in-out property <string> editing-cmd-key: "";
+    in-out property <string> editing-cmd-input: "";
+    in-out property <bool> detail-tech-expanded: false;
+    in-out property <string> detail-site-input: "";
+    in-out property <string> detail-copied-id: "";
 
     callback navigate-page(string);
     callback ext-search-edited(string);
@@ -41,14 +49,23 @@ export component ExtensionsAndStorePage inherits Rectangle {
     callback install-extension-archive();
     callback reload-extensions();
     callback open-extensions-folder();
+    callback open-extension-folder(string);
+    callback copy-text(string);
     callback toggle-extension(string, bool);
     callback toggle-pin-extension(string);
     callback open-extension-popup(string);
     callback open-extension-options(string);
+    callback open-extension-side-panel(string);
+    callback inspect-extension-service-worker(string);
+    callback save-command-shortcut(string, string, string);
+    callback trigger-command(string, string);
     callback uninstall-extension(string);
     callback toggle-ext-incognito(string, bool);
     callback toggle-ext-file-urls(string, bool);
+    callback toggle-ext-user-scripts(string, bool);
     callback cycle-ext-site-access(string);
+    callback add-ext-specific-site(string, string);
+    callback remove-ext-specific-site(string, string);
     callback install-store-extension(string);
     callback install-chromium-extension(string);
 
@@ -92,14 +109,30 @@ export component ExtensionsAndStorePage inherits Rectangle {
 
                 MenuRowButton {
                     title: "Installed Extensions";
-                    active: root.active-page == "installed";
-                    clicked => { root.navigate-page(Theme.url-extensions); }
+                    active: root.active-page == "installed" && !root.shortcuts-mode;
+                    clicked => {
+                        root.shortcuts-mode = false;
+                        root.navigate-page(Theme.url-extensions);
+                    }
+                }
+
+                MenuRowButton {
+                    title: "Keyboard Shortcuts";
+                    active: root.active-page == "installed" && root.shortcuts-mode;
+                    clicked => {
+                        root.expanded-ext-id = "";
+                        root.shortcuts-mode = true;
+                        root.navigate-page(Theme.url-extensions);
+                    }
                 }
 
                 MenuRowButton {
                     title: Theme.brand-name + " Store";
                     active: root.active-page == "store";
-                    clicked => { root.navigate-page(Theme.url-store); }
+                    clicked => {
+                        root.shortcuts-mode = false;
+                        root.navigate-page(Theme.url-store);
+                    }
                 }
 
                 MenuDivider {}
@@ -242,8 +275,8 @@ export component ExtensionsAndStorePage inherits Rectangle {
                         icon-commands: RemixIcons.shield-check-line;
                     }
 
-                    // INSTALLED EXTENSIONS VIEW
-                    if root.active-page == "installed" : VerticalLayout {
+                    // INSTALLED EXTENSIONS VIEW (List, Shortcuts, or Dedicated Professional Detail View)
+                    if root.active-page == "installed" && root.expanded-ext-id == "" && !root.shortcuts-mode : VerticalLayout {
                         spacing: 14px;
 
                         SurfaceCard {
@@ -421,14 +454,12 @@ export component ExtensionsAndStorePage inherits Rectangle {
 
                                     CompactActionButton {
                                         height: Theme.btn-height-sm;
-                                        label: root.expanded-ext-id == ext.id ? "Hide Details" : "Details";
-                                        active: root.expanded-ext-id == ext.id;
+                                        label: "Details";
                                         clicked => {
-                                            if (root.expanded-ext-id == ext.id) {
-                                                root.expanded-ext-id = "";
-                                            } else {
-                                                root.expanded-ext-id = ext.id;
-                                            }
+                                            root.detail-tech-expanded = false;
+                                            root.detail-site-input = "";
+                                            root.detail-copied-id = "";
+                                            root.expanded-ext-id = ext.id;
                                         }
                                     }
 
@@ -440,60 +471,794 @@ export component ExtensionsAndStorePage inherits Rectangle {
                                 }
 
                                 Text {
-                                    text: ext.enabled ? "Enabled in Chromium runtime" : "Disabled";
+                                    text: ext.enabled ? ("Size " + ext.size_label + " · Active") : "Disabled";
                                     color: ext.enabled ? Theme.status-success : Theme.text-muted;
                                     font-size: Theme.font-ui-sm;
                                     font-weight: Theme.weight-semibold;
                                     vertical-alignment: center;
                                 }
                             }
+                        }
+                    }
 
-                            // Expandable Extension Details Panel
-                            if root.expanded-ext-id == ext.id : SurfaceCard {
-                                card-radius: Theme.radius-md;
-                                card-bg: Theme.bg-canvas;
+                    // DEDICATED EXPANDABLE EXTENSION DETAILS VIEW (Edge / Chrome Professional Layout)
+                    if root.active-page == "installed" && root.expanded-ext-id != "" : VerticalLayout {
+                        spacing: Theme.space-lg;
+
+                        // Back Breadcrumb Header
+                        HorizontalLayout {
+                            spacing: Theme.space-sm;
+                            alignment: start;
+
+                            Rectangle {
+                                width: 30px;
+                                height: 30px;
+                                border-radius: Theme.radius-sm;
+                                background: back-touch.has-hover ? Theme.bg-surface-hover : transparent;
+                                animate background { duration: Theme.anim-fast; }
+
+                                VectorIcon {
+                                    width: 100%;
+                                    height: 100%;
+                                    icon-size: Theme.icon-md;
+                                    icon-commands: RemixIcons.arrow-left-s-line;
+                                    icon-color: Theme.text-primary;
+                                }
+
+                                back-touch := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.expanded-ext-id = ""; }
+                                }
+                            }
+
+                            Text {
+                                text: "Installed extensions";
+                                color: Theme.text-secondary;
+                                font-size: Theme.font-heading;
+                                font-weight: Theme.weight-semibold;
+                                vertical-alignment: center;
+
+                                TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.expanded-ext-id = ""; }
+                                }
+                            }
+
+                            Text {
+                                text: "/";
+                                color: Theme.text-muted;
+                                font-size: Theme.font-heading;
+                                vertical-alignment: center;
+                            }
+
+                            for ext in root.filtered-extensions : HorizontalLayout {
+                                if ext.id == root.expanded-ext-id : Text {
+                                    text: ext.name;
+                                    color: Theme.text-primary;
+                                    font-size: Theme.font-heading;
+                                    font-weight: Theme.weight-bold;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+
+                        // Detail Card Body
+                        for ext in root.filtered-extensions : VerticalLayout {
+                            if ext.id == root.expanded-ext-id : SurfaceCard {
+                                card-radius: Theme.radius-lg;
+                                card-bg: Theme.bg-card;
+                                card-border: Theme.border-hairline;
 
                                 VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 10px;
+                                    padding: Theme.space-page;
+                                    spacing: Theme.space-xl;
 
-                                    Text {
-                                        text: "Extension ID: " + ext.id + (ext.has_popup ? " · Has Browser Action Popup" : "");
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.font-ui-sm;
-                                    }
-
-                                    Text {
-                                        text: "Permissions: " + ext.permissions;
-                                        color: Theme.text-primary;
-                                        font-size: Theme.font-ui;
-                                        wrap: word-wrap;
-                                    }
-
-                                    SettingToggleRow {
-                                        title: "Allow in InPrivate / Incognito";
-                                        checked: ext.allow_incognito;
-                                        toggled(val) => { root.toggle-ext-incognito(ext.id, val); }
-                                    }
-
-                                    SettingToggleRow {
-                                        title: "Allow access to file URLs";
-                                        checked: ext.allow_file_urls;
-                                        toggled(val) => { root.toggle-ext-file-urls(ext.id, val); }
-                                    }
-
+                                    // 1. Hero Header: Icon + Name + Size / Version / Badges + Master Enable Switch
                                     HorizontalLayout {
+                                        spacing: Theme.space-lg;
                                         alignment: space-between;
-                                        Text {
-                                            text: "Site access policy";
-                                            color: Theme.text-primary;
-                                            font-size: Theme.font-body;
-                                            vertical-alignment: center;
+
+                                        HorizontalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: Theme.space-lg;
+
+                                            Rectangle {
+                                                width: 52px;
+                                                height: 52px;
+                                                border-radius: Theme.radius-md;
+                                                background: ext.enabled ? Theme.accent-subtle : Theme.bg-chrome;
+                                                border-width: Theme.border-thin;
+                                                border-color: Theme.border-hairline;
+
+                                                if ext.has_icon : Image {
+                                                    source: ext.icon;
+                                                    width: 36px;
+                                                    height: 36px;
+                                                    x: 8px;
+                                                    y: 8px;
+                                                    image-fit: contain;
+                                                }
+
+                                                if !ext.has_icon : VectorIcon {
+                                                    width: 52px;
+                                                    height: 52px;
+                                                    icon-commands: RemixIcons.puzzle-fill;
+                                                    icon-color: ext.enabled ? Theme.accent-primary : Theme.text-muted;
+                                                    icon-size: 24px;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: Theme.space-xs;
+                                                alignment: center;
+
+                                                HorizontalLayout {
+                                                    spacing: Theme.space-sm;
+                                                    alignment: start;
+
+                                                    Text {
+                                                        text: ext.name;
+                                                        color: Theme.text-primary;
+                                                        font-size: Theme.font-page-title;
+                                                        font-weight: Theme.weight-bold;
+                                                        vertical-alignment: center;
+                                                    }
+
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        BadgeChip {
+                                                            label: "MV" + ext.manifest_version;
+                                                            accent: true;
+                                                        }
+                                                    }
+
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        BadgeChip {
+                                                            label: ext.source_kind;
+                                                        }
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: "Size " + ext.size_label + "   Version " + ext.version;
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.font-body;
+                                                }
+                                            }
                                         }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            ToggleSwitch {
+                                                checked: ext.enabled;
+                                                toggled(val) => { root.toggle-extension(ext.id, val); }
+                                            }
+                                        }
+                                    }
+
+                                    MenuDivider {}
+
+                                    // 2. Description
+                                    VerticalLayout {
+                                        spacing: Theme.space-xs;
+
+                                        Text {
+                                            text: "Description";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.font-md;
+                                            font-weight: Theme.weight-semibold;
+                                        }
+
+                                        Text {
+                                            text: ext.description;
+                                            color: Theme.text-secondary;
+                                            font-size: Theme.font-body;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    // 3. Human-Readable Permissions
+                                    VerticalLayout {
+                                        spacing: Theme.space-xs;
+
+                                        Text {
+                                            text: "Permissions";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.font-md;
+                                            font-weight: Theme.weight-semibold;
+                                        }
+
+                                        Text {
+                                            text: ext.permissions_readable;
+                                            color: Theme.text-secondary;
+                                            font-size: Theme.font-body;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    MenuDivider {}
+
+                                    // 4. Site Access Control + Specific Sites Manager
+                                    VerticalLayout {
+                                        spacing: Theme.space-md;
+
+                                        HorizontalLayout {
+                                            spacing: Theme.space-lg;
+                                            alignment: space-between;
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: Theme.space-2xs;
+
+                                                Text {
+                                                    text: "Site access";
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: Theme.weight-semibold;
+                                                }
+
+                                                Text {
+                                                    text: ext.site_access == "On all sites"
+                                                        ? "Allow this extension to read and change all your data on websites you visit."
+                                                        : (ext.site_access == "On click"
+                                                            ? "Allow this extension only when you click its toolbar icon on the current site."
+                                                            : "Allow this extension only on the specific websites listed below.");
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                CompactActionButton {
+                                                    width: 170px;
+                                                    height: Theme.btn-height-md;
+                                                    label: ext.site_access;
+                                                    clicked => { root.cycle-ext-site-access(ext.id); }
+                                                }
+                                            }
+                                        }
+
+                                        if ext.site_access == "On specific sites" : SurfaceCard {
+                                            card-radius: Theme.radius-md;
+                                            card-bg: Theme.bg-canvas;
+                                            card-border: Theme.border-hairline;
+
+                                            VerticalLayout {
+                                                padding: Theme.space-lg;
+                                                spacing: Theme.space-md;
+
+                                                Text {
+                                                    text: ext.specific_sites != "" ? ("Allowed sites: " + ext.specific_sites) : "No sites added yet. Add a host or match pattern below (e.g. github.com).";
+                                                    color: ext.specific_sites != "" ? Theme.text-primary : Theme.text-secondary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+
+                                                HorizontalLayout {
+                                                    spacing: Theme.space-sm;
+
+                                                    SearchPillInput {
+                                                        horizontal-stretch: 1;
+                                                        height: Theme.input-height-sm;
+                                                        pill-radius: Theme.radius-sm;
+                                                        text <=> root.detail-site-input;
+                                                        placeholder: "example.com or https://*.example.com/*";
+                                                        submitted(val) => {
+                                                            if (val != "") {
+                                                                root.add-ext-specific-site(ext.id, val);
+                                                                root.detail-site-input = "";
+                                                            }
+                                                        }
+                                                    }
+
+                                                    CompactActionButton {
+                                                        height: Theme.btn-height-md;
+                                                        label: "Add site";
+                                                        primary: true;
+                                                        clicked => {
+                                                            if (root.detail-site-input != "") {
+                                                                root.add-ext-specific-site(ext.id, root.detail-site-input);
+                                                                root.detail-site-input = "";
+                                                            }
+                                                        }
+                                                    }
+
+                                                    if ext.specific_sites != "" : CompactActionButton {
+                                                        height: Theme.btn-height-md;
+                                                        label: "Clear all";
+                                                        clicked => { root.remove-ext-specific-site(ext.id, "__all__"); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 5. Security & Capability Toggles
+                                    VerticalLayout {
+                                        spacing: Theme.space-lg;
+
+                                        // Allow User Scripts
+                                        HorizontalLayout {
+                                            spacing: Theme.space-lg;
+                                            alignment: space-between;
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: Theme.space-2xs;
+
+                                                Text {
+                                                    text: "Allow User Scripts";
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: Theme.weight-semibold;
+                                                }
+
+                                                Text {
+                                                    text: "The extension will be able to run custom user scripts which have not been reviewed by " + Theme.brand-name + " and could put your device or data at risk. Only turn this on if you fully trust the extension.";
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                ToggleSwitch {
+                                                    checked: ext.allow_user_scripts;
+                                                    toggled(val) => { root.toggle-ext-user-scripts(ext.id, val); }
+                                                }
+                                            }
+                                        }
+
+                                        // Allow in InPrivate / Incognito
+                                        HorizontalLayout {
+                                            spacing: Theme.space-lg;
+                                            alignment: space-between;
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: Theme.space-2xs;
+
+                                                Text {
+                                                    text: "Allow in InPrivate / Incognito";
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: Theme.weight-semibold;
+                                                }
+
+                                                Text {
+                                                    text: "If you select this option, your browsing history may still be recorded by the extension. " + Theme.brand-name + " can't prevent the extension from saving data even in Incognito mode.";
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                ToggleSwitch {
+                                                    checked: ext.allow_incognito;
+                                                    toggled(val) => { root.toggle-ext-incognito(ext.id, val); }
+                                                }
+                                            }
+                                        }
+
+                                        // Allow access to file URLs
+                                        HorizontalLayout {
+                                            spacing: Theme.space-lg;
+                                            alignment: space-between;
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: Theme.space-2xs;
+
+                                                Text {
+                                                    text: "Allow access to file URLs";
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: Theme.weight-semibold;
+                                                }
+
+                                                Text {
+                                                    text: "Allow this extension to read local file:// pages opened in the browser.";
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                ToggleSwitch {
+                                                    checked: ext.allow_file_urls;
+                                                    toggled(val) => { root.toggle-ext-file-urls(ext.id, val); }
+                                                }
+                                            }
+                                        }
+
+                                        // Pin to toolbar
+                                        HorizontalLayout {
+                                            spacing: Theme.space-lg;
+                                            alignment: space-between;
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: Theme.space-2xs;
+
+                                                Text {
+                                                    text: "Pin to toolbar";
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: Theme.weight-semibold;
+                                                }
+
+                                                Text {
+                                                    text: "Keep this extension's action icon visible next to the address bar for quick access.";
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                ToggleSwitch {
+                                                    checked: ext.pinned;
+                                                    toggled(_val) => { root.toggle-pin-extension(ext.id); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    MenuDivider {}
+
+                                    // 6. Quick Actions Bar
+                                    HorizontalLayout {
+                                        spacing: Theme.space-md;
+                                        alignment: space-between;
+
+                                        HorizontalLayout {
+                                            spacing: Theme.space-md;
+
+                                            if ext.enabled && ext.has_popup : CompactActionButton {
+                                                height: Theme.btn-height-md;
+                                                label: "Open popup";
+                                                primary: true;
+                                                clicked => { root.open-extension-popup(ext.id); }
+                                            }
+
+                                            if ext.enabled && ext.has_side_panel : CompactActionButton {
+                                                height: Theme.btn-height-md;
+                                                label: "Open side panel";
+                                                clicked => { root.open-extension-side-panel(ext.id); }
+                                            }
+
+                                            if ext.enabled && ext.has_options : CompactActionButton {
+                                                height: Theme.btn-height-md;
+                                                label: "Extension options";
+                                                clicked => { root.open-extension-options(ext.id); }
+                                            }
+
+                                            CompactActionButton {
+                                                height: Theme.btn-height-md;
+                                                label: "Open folder";
+                                                clicked => { root.open-extension-folder(ext.id); }
+                                            }
+
+                                            CompactActionButton {
+                                                height: Theme.btn-height-md;
+                                                label: "Reload";
+                                                clicked => { root.reload-extensions(); }
+                                            }
+
+                                            CompactActionButton {
+                                                height: Theme.btn-height-md;
+                                                label: root.detail-copied-id == ext.id ? "ID Copied!" : "Copy ID";
+                                                clicked => {
+                                                    root.copy-text(ext.id);
+                                                    root.detail-copied-id = ext.id;
+                                                }
+                                            }
+                                        }
+
                                         CompactActionButton {
-                                            height: Theme.btn-height-sm;
-                                            label: ext.site_access;
-                                            clicked => { root.cycle-ext-site-access(ext.id); }
+                                            height: Theme.btn-height-md;
+                                            label: "Remove";
+                                            clicked => {
+                                                root.expanded-ext-id = "";
+                                                root.uninstall-extension(ext.id);
+                                            }
+                                        }
+                                    }
+
+                                    MenuDivider {}
+
+                                    // 7. Collapsible Technical & Inspect Details Accordion
+                                    VerticalLayout {
+                                        spacing: Theme.space-md;
+
+                                        Rectangle {
+                                            height: 36px;
+                                            border-radius: Theme.radius-sm;
+                                            background: tech-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-canvas;
+                                            border-width: Theme.border-thin;
+                                            border-color: Theme.border-hairline;
+
+                                            HorizontalLayout {
+                                                padding-left: Theme.space-lg;
+                                                padding-right: Theme.space-lg;
+                                                spacing: Theme.space-sm;
+                                                alignment: space-between;
+
+                                                HorizontalLayout {
+                                                    spacing: Theme.space-sm;
+                                                    alignment: start;
+
+                                                    VectorIcon {
+                                                        width: 16px;
+                                                        height: 16px;
+                                                        icon-size: 14px;
+                                                        icon-commands: RemixIcons.code-s-slash-line;
+                                                        icon-color: Theme.text-secondary;
+                                                    }
+
+                                                    Text {
+                                                        text: "Inspect views & technical details";
+                                                        color: Theme.text-primary;
+                                                        font-size: Theme.font-body;
+                                                        font-weight: Theme.weight-semibold;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                VectorIcon {
+                                                    width: 16px;
+                                                    height: 16px;
+                                                    icon-size: 15px;
+                                                    icon-commands: root.detail-tech-expanded ? RemixIcons.arrow-up-s-line : RemixIcons.arrow-down-s-line;
+                                                    icon-color: Theme.text-secondary;
+                                                }
+                                            }
+
+                                            tech-touch := TouchArea {
+                                                width: 100%;
+                                                height: 100%;
+                                                mouse-cursor: pointer;
+                                                clicked => { root.detail-tech-expanded = !root.detail-tech-expanded; }
+                                            }
+                                        }
+
+                                        if root.detail-tech-expanded : SurfaceCard {
+                                            card-radius: Theme.radius-md;
+                                            card-bg: Theme.bg-canvas;
+                                            card-border: Theme.border-hairline;
+
+                                            VerticalLayout {
+                                                padding: Theme.space-lg;
+                                                spacing: Theme.space-md;
+
+                                                Text {
+                                                    text: "Extension ID: " + ext.id;
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+
+                                                HorizontalLayout {
+                                                    spacing: Theme.space-md;
+                                                    alignment: space-between;
+
+                                                    Text {
+                                                        horizontal-stretch: 1;
+                                                        text: "Background worker: " + ext.background_info;
+                                                        color: Theme.text-secondary;
+                                                        font-size: Theme.font-ui;
+                                                        vertical-alignment: center;
+                                                        wrap: word-wrap;
+                                                    }
+
+                                                    if ext.enabled : CompactActionButton {
+                                                        height: Theme.btn-height-sm;
+                                                        label: "Inspect service worker";
+                                                        primary: true;
+                                                        clicked => { root.inspect-extension-service-worker(ext.id); }
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: "Content scripts: " + ext.content_scripts_info;
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+
+                                                Text {
+                                                    text: "Raw permissions: " + ext.permissions;
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+
+                                                Text {
+                                                    text: "Host permissions: " + ext.host_permissions;
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+
+                                                if ext.optional_permissions != "" : Text {
+                                                    text: "Optional permissions: " + ext.optional_permissions;
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+
+                                                if ext.update_url != "" : Text {
+                                                    text: "Update source: " + ext.update_url;
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.font-ui;
+                                                    wrap: word-wrap;
+                                                }
+
+                                                Text {
+                                                    text: "Install path: " + ext.install_path;
+                                                    color: Theme.text-muted;
+                                                    font-size: Theme.font-sm;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // KEYBOARD SHORTCUTS MANAGEMENT VIEW (chrome.commands)
+                    if root.active-page == "installed" && root.shortcuts-mode : VerticalLayout {
+                        spacing: 14px;
+
+                        VerticalLayout {
+                            spacing: Theme.space-2xs;
+
+                            Text {
+                                text: "Extension Keyboard Shortcuts";
+                                color: Theme.text-primary;
+                                font-size: Theme.font-heading;
+                                font-weight: Theme.weight-bold;
+                            }
+
+                            Text {
+                                text: "Customize global shortcuts declared in extension manifests (e.g. Ctrl+Shift+K, Alt+Shift+D). Leave blank to clear.";
+                                color: Theme.text-secondary;
+                                font-size: Theme.font-body;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.command-items.length == 0 : EmptyStateCard {
+                            title: "No extension shortcuts found";
+                            subtitle: "Install an extension that declares commands in its manifest.json to customize shortcuts here.";
+                            icon-commands: RemixIcons.terminal-box-line;
+                        }
+
+                        for cmd in root.command-items : SurfaceCard {
+                            property <string> row-key: cmd.ext_id + "::" + cmd.command_name;
+                            card-radius: Theme.radius-md;
+                            card-bg: Theme.bg-card;
+                            card-border: Theme.border-hairline;
+
+                            VerticalLayout {
+                                padding: Theme.space-lg;
+                                spacing: Theme.space-md;
+
+                                HorizontalLayout {
+                                    spacing: Theme.space-md;
+                                    alignment: space-between;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+
+                                        Text {
+                                            text: cmd.ext_name + "  ·  " + cmd.command_name;
+                                            color: Theme.text-primary;
+                                            font-size: Theme.font-md;
+                                            font-weight: Theme.weight-semibold;
+                                        }
+
+                                        Text {
+                                            text: cmd.description;
+                                            color: Theme.text-secondary;
+                                            font-size: Theme.font-ui;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        BadgeChip {
+                                            label: cmd.shortcut != "" ? cmd.shortcut : "Not set";
+                                            accent: cmd.shortcut != "";
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: Theme.space-xs;
+
+                                            CompactActionButton {
+                                                height: Theme.btn-height-sm;
+                                                label: root.editing-cmd-key == row-key ? "Cancel" : "Edit";
+                                                clicked => {
+                                                    if (root.editing-cmd-key == row-key) {
+                                                        root.editing-cmd-key = "";
+                                                    } else {
+                                                        root.editing-cmd-key = row-key;
+                                                        root.editing-cmd-input = cmd.shortcut;
+                                                    }
+                                                }
+                                            }
+
+                                            CompactActionButton {
+                                                height: Theme.btn-height-sm;
+                                                label: "Run";
+                                                clicked => { root.trigger-command(cmd.ext_id, cmd.command_name); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.editing-cmd-key == row-key : HorizontalLayout {
+                                    spacing: Theme.space-sm;
+
+                                    SearchPillInput {
+                                        horizontal-stretch: 1;
+                                        height: Theme.input-height-sm;
+                                        pill-radius: Theme.radius-sm;
+                                        text <=> root.editing-cmd-input;
+                                        placeholder: "e.g. Ctrl+Shift+Y or Alt+D";
+                                        submitted(val) => {
+                                            root.save-command-shortcut(cmd.ext_id, cmd.command_name, val);
+                                            root.editing-cmd-key = "";
+                                        }
+                                    }
+
+                                    CompactActionButton {
+                                        height: Theme.btn-height-sm;
+                                        label: "Save";
+                                        primary: true;
+                                        clicked => {
+                                            root.save-command-shortcut(cmd.ext_id, cmd.command_name, root.editing-cmd-input);
+                                            root.editing-cmd-key = "";
+                                        }
+                                    }
+
+                                    if cmd.default_shortcut != "" : CompactActionButton {
+                                        height: Theme.btn-height-sm;
+                                        label: "Reset";
+                                        clicked => {
+                                            root.save-command-shortcut(cmd.ext_id, cmd.command_name, cmd.default_shortcut);
+                                            root.editing-cmd-key = "";
+                                        }
+                                    }
+
+                                    CompactActionButton {
+                                        height: Theme.btn-height-sm;
+                                        label: "Clear";
+                                        clicked => {
+                                            root.save-command-shortcut(cmd.ext_id, cmd.command_name, "");
+                                            root.editing-cmd-key = "";
                                         }
                                     }
                                 }

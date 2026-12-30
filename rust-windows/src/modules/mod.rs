@@ -1,3 +1,4 @@
+pub mod autofill_store;
 pub mod bookmark_store;
 pub mod browser_engine;
 pub mod cef_bindings;
@@ -10,6 +11,9 @@ pub mod favicon_cache;
 pub mod history_store;
 pub mod password_store;
 pub mod popup_shadow;
+pub mod reading_list_store;
 pub mod settings_store;
+pub mod site_inspector;
 pub mod tab_manager;
+pub mod updater;
 pub mod webui_server;
