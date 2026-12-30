@@ -1,4 +1,4 @@
-# Aurora Browser — Alpha Version Roadmap (`v0.9.0`)
+# Aurora Browser — Alpha Version Roadmap (`v0.9.1`)
 
 Main Desktop Project: `rust-windows/` (Rust + Slint UI + Chromium Embedded Framework / CEF).
 React Simulator: `src/` (Interactive preview & architecture simulator only).
@@ -9,7 +9,7 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 - Central `ModuleRegistry` (`rust-windows/src/registry/mod.rs`) with dependency ordering, lifecycle hooks (`on_init`, `on_shutdown`), and central brand/internal URL scheme constants (`APP_NAME`, `APP_DISPLAY_NAME`, `INTERNAL_SCHEME`, `internal_url`).
 - Decoupled `CommandBusModule` for browser actions (`NewTab`, `Navigate`, `ToggleBookmark`, `TriggerExtensionAction`).
 - Persistent local stores: `BookmarkStoreModule`, `HistoryStoreModule` (`history.json` with range/filtered removal), `SettingsStoreModule` (`settings.json`), `DownloadStoreModule` (`downloads.json`, excluding incognito downloads), and `session.json` open/closed tab session snapshots under `%LOCALAPPDATA%\KestrelBrowser\`.
-- Version single source of truth via `rust-windows/VERSION` (`0.9.0`) injected at compile time via `build.rs`.
+- Version single source of truth via `rust-windows/VERSION` (`0.9.1`) injected at compile time via `build.rs`.
 
 ### Phase 2: Slint Global Styling, Tab Islands, Context Menus, System Pages & Window Chrome
 - Global design tokens & CSS variables in `rust-windows/ui/styles/theme.slint`, `rust-windows/assets/webui/theme.css`, and `src/styles/theme.css` (Light & Dark color palettes, typography scale, spacing, radii, borders, animation timings, start-page preset brushes, and `Theme.url-*` internal URL variables with zero hardcoded UI properties).
@@ -54,9 +54,9 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 
 ### Phase 5: Automated Windows Build & GitHub Release Pipeline
 - Free GitHub Actions workflow (`.github/workflows/release-rust-windows.yml`) targeting `windows-latest`.
-- Version-tagged Windows Setup Installer (`kestrel-browser-setup-windows-x64-v0.9.0.exe`), single-file Portable EXE Bundle (`kestrel-browser-portable-windows-x64-v0.9.0.exe`), Portable Folder ZIP (`kestrel-browser-windows-x64-v0.9.0.zip`), and SHA-256 checksums (`kestrel-browser-windows-x64-v0.9.0.sha256.txt`) automatically published to GitHub Releases under clean SemVer tag `v0.9.0`.
+- Version-tagged Windows Setup Installer (`kestrel-browser-setup-windows-x64-v0.9.1.exe`), single-file Portable EXE Bundle (`kestrel-browser-portable-windows-x64-v0.9.1.exe`), Portable Folder ZIP (`kestrel-browser-windows-x64-v0.9.1.zip`), and SHA-256 checksums (`kestrel-browser-windows-x64-v0.9.1.sha256.txt`) automatically published to GitHub Releases under clean SemVer tag `v0.9.1`.
 
 ---
 
 ## Transition Gate to Beta (`beta-version.md`)
-All 5 Alpha phases, all `alpha.42`–`alpha.112` features and fixes, `v0.3.0` Extension Power Features, `v0.4.0` Media, Accounts & System Polish, `v0.5.0` Productivity, Memory Saver & Reader Tools, `v0.6.0` Encrypted Autofill Vault, `v0.6.1` 100px Minimum Scrollbar Thumb Size, `v0.7.0` Yandex-Style Site Details, Preview & Media Downloads, `v0.7.1` Tab Minimum Width & Overflow Arrow Controls, `v0.8.0` Dual Portable Editions & Hard Reload Menu, `v0.8.1` Bug Audit & Fast-Launch Optimizations, `v0.8.2` Slint Build Fixes, and **`v0.9.0` Aurora Browser Rebrand, Clean Windows Metadata & Modern Minimal Icon** (removed `(Chromium + Slint)` from Windows `FileDescription`, rebranded all user-facing labels to **Aurora Browser**, and embedded new transparent multi-resolution `aurora.ico`/`aurora.png`/`aurora.svg` icon) are implemented. Going forward, follow `major.minor.patch` (`major-update.new-feature.fix-bug`): patch bumps for bug fixes, minor bumps for new features, and `v1.0.0` for major updates. See **`rust-windows/docs/beta-version.md`** for ongoing roadmap items.
+All 5 Alpha phases, all `alpha.42`–`alpha.112` features and fixes, `v0.3.0` Extension Power Features, `v0.4.0` Media, Accounts & System Polish, `v0.5.0` Productivity, Memory Saver & Reader Tools, `v0.6.0` Encrypted Autofill Vault, `v0.6.1` 100px Minimum Scrollbar Thumb Size, `v0.7.0` Yandex-Style Site Details, Preview & Media Downloads, `v0.7.1` Tab Minimum Width & Overflow Arrow Controls, `v0.8.0` Dual Portable Editions & Hard Reload Menu, `v0.8.1` Bug Audit & Fast-Launch Optimizations, `v0.8.2` Slint Build Fixes, `v0.9.0` Aurora Browser Rebrand & Modern Minimal Icon, and **`v0.9.1` Rust Compiler Fixes** (fixed `AppContext`→`AppCtx`, `open_ext_side_panel` `Option<&str>`, missing `af` in `WebUiServerModule`, and `st.payload.as_mut()` double-borrow in `autofill_store.rs`) are implemented. Going forward, follow `major.minor.patch` (`major-update.new-feature.fix-bug`): patch bumps for bug fixes, minor bumps for new features, and `v1.0.0` for major updates. See **`rust-windows/docs/beta-version.md`** for ongoing roadmap items.

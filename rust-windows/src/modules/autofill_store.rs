@@ -1109,29 +1109,37 @@ impl AutofillStoreModule {
         let _guard = self.write_lock.lock().map_err(|_| "Autofill write lock poisoned")?;
         let (removed, env_opt) = {
             let mut st = self.inner.write().map_err(|_| "Autofill vault lock poisoned")?;
-            let payload = st.payload.as_mut().ok_or_else(|| "Vault is locked".to_string())?;
-            let removed = match kind {
-                "address" => {
-                    let before = payload.addresses.len();
-                    payload.addresses.retain(|a| a.id != id);
-                    payload.addresses.len() != before
-                }
-                "card" => {
-                    let before = payload.cards.len();
-                    payload.cards.retain(|c| c.id != id);
-                    payload.cards.len() != before
-                }
-                "note" => {
-                    let before = payload.notes.len();
-                    payload.notes.retain(|n| n.id != id);
-                    payload.notes.len() != before
-                }
-                _ => return Err("Unknown autofill item type".to_string()),
+            let (removed, addr_cnt, card_cnt, note_cnt) = {
+                let payload = st.payload.as_mut().ok_or_else(|| "Vault is locked".to_string())?;
+                let removed = match kind {
+                    "address" => {
+                        let before = payload.addresses.len();
+                        payload.addresses.retain(|a| a.id != id);
+                        payload.addresses.len() != before
+                    }
+                    "card" => {
+                        let before = payload.cards.len();
+                        payload.cards.retain(|c| c.id != id);
+                        payload.cards.len() != before
+                    }
+                    "note" => {
+                        let before = payload.notes.len();
+                        payload.notes.retain(|n| n.id != id);
+                        payload.notes.len() != before
+                    }
+                    _ => return Err("Unknown autofill item type".to_string()),
+                };
+                (
+                    removed,
+                    payload.addresses.len(),
+                    payload.cards.len(),
+                    payload.notes.len(),
+                )
             };
             if removed {
-                st.address_count_cache = payload.addresses.len();
-                st.card_count_cache = payload.cards.len();
-                st.note_count_cache = payload.notes.len();
+                st.address_count_cache = addr_cnt;
+                st.card_count_cache = card_cnt;
+                st.note_count_cache = note_cnt;
                 st.last_activity_unix = now_unix();
                 (true, Some(self.seal_payload_locked(&mut st)?))
             } else {

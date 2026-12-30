@@ -1239,6 +1239,7 @@ impl WebUiServerModule {
             ext_bus,
             hs,
             ps,
+            af,
             bs,
             tm,
             ds,

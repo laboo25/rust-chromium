@@ -221,7 +221,7 @@ fn sanitize_export_stem(raw: &str, fallback: &str) -> String {
     }
 }
 
-fn trigger_page_pdf_export(c: &AppContext, ui: &AppWindow) {
+fn trigger_page_pdf_export(c: &AppCtx, ui: &AppWindow) {
     let Some(tab) = c.tm.active_tab() else {
         return;
     };
@@ -246,7 +246,7 @@ fn trigger_page_pdf_export(c: &AppContext, ui: &AppWindow) {
     }
 }
 
-fn trigger_page_screenshot_export(c: &AppContext, ui: &AppWindow) {
+fn trigger_page_screenshot_export(c: &AppCtx, ui: &AppWindow) {
     let Some(tab) = c.tm.active_tab() else {
         return;
     };
@@ -271,7 +271,7 @@ fn trigger_page_screenshot_export(c: &AppContext, ui: &AppWindow) {
     }
 }
 
-fn sleep_inactive_tabs_now(c: &AppContext, timeout_secs: u64) -> usize {
+fn sleep_inactive_tabs_now(c: &AppCtx, timeout_secs: u64) -> usize {
     let mut protected = HashSet::new();
     protected.insert("__split_pane__".to_string());
     let targets = c.tm.list_sleepable_tabs(timeout_secs, &protected);
@@ -9300,7 +9300,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui_dirty = true;
                         }
                         WebUiAction::OpenExtSidePanel { ext_id, path } => {
-                            c.open_ext_side_panel(&ui, &ext_id, path.as_deref());
+                            c.open_ext_side_panel(
+                                &ui,
+                                &ext_id,
+                                if path.is_empty() {
+                                    None
+                                } else {
+                                    Some(path.as_str())
+                                },
+                            );
                             ui_dirty = true;
                         }
                         WebUiAction::CloseExtSidePanel => {
