@@ -1,4 +1,4 @@
-; Kestrel Browser — Free & Open-Source NSIS Windows Setup Installer
+; Aurora Browser — Free & Open-Source NSIS Windows Setup Installer
 ; Installs kestrel-browser.exe together with every required Chromium/CEF runtime
 ; DLL, resource pack, locale, extension, Start Menu shortcut, optional Desktop
 ; shortcut, and clean Add/Remove Programs uninstaller. Per-user install requires
@@ -7,10 +7,10 @@
 Unicode True
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.8.1"
+  !define APP_VERSION "0.9.0"
 !endif
 !ifndef APP_VI_VERSION
-  !define APP_VI_VERSION "0.8.1.0"
+  !define APP_VI_VERSION "0.9.0.0"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "..\dist\portable"
@@ -19,11 +19,11 @@ Unicode True
   !define OUT_FILE "..\kestrel-browser-setup-windows-x64-v${APP_VERSION}.exe"
 !endif
 !ifndef ICON_FILE
-  !define ICON_FILE "..\assets\kestrel.ico"
+  !define ICON_FILE "..\assets\aurora.ico"
 !endif
 
-!define APP_NAME "Kestrel Browser"
-!define APP_PUBLISHER "Kestrel Browser Contributors"
+!define APP_NAME "Aurora Browser"
+!define APP_PUBLISHER "Aurora Browser Contributors"
 !define APP_EXE "kestrel-browser.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\KestrelBrowser"
 

@@ -1,7 +1,7 @@
 import { Theme } from "../styles/theme.slint";
 import { RemixIcons } from "../styles/remix_icons.slint";
 import { SpeedDialItemData, PageMediaItemData } from "./types.slint";
-import { SvgIconButton, ToggleSwitch, VectorIcon, CompactActionButton, SearchPillInput } from "./inputs.slint";
+import { SvgIconButton, ToggleSwitch, VectorIcon, CompactActionButton, SearchPillInput, BadgeChip } from "./inputs.slint";
 
 export component SurfaceCard inherits Rectangle {
     in property <length> card-radius: Theme.radius-lg;
@@ -289,6 +289,40 @@ export component FloatingTooltipSurface inherits Rectangle {
         background: transparent;
         border-width: Theme.border-popover-width;
         border-color: Theme.border-popover;
+    }
+}
+
+export component DialogFooter inherits HorizontalLayout {
+    in property <bool> show-cancel: true;
+    in property <string> cancel-label: "Cancel";
+    in property <string> confirm-label: "OK";
+    in property <bool> confirm-primary: true;
+    in property <bool> confirm-danger: false;
+    in property <bool> cancel-primary: false;
+    in property <bool> cancel-danger: false;
+    in property <bool> confirm-enabled: true;
+    in property <bool> stretch-buttons: true;
+    callback cancel-clicked();
+    callback confirm-clicked();
+
+    spacing: Theme.space-md;
+    alignment: root.stretch-buttons ? space-between : end;
+
+    if root.show-cancel : CompactActionButton {
+        horizontal-stretch: root.stretch-buttons ? 1 : 0;
+        label: root.cancel-label;
+        primary: root.cancel-primary && !root.cancel-danger;
+        danger: root.cancel-danger;
+        clicked => { root.cancel-clicked(); }
+    }
+
+    CompactActionButton {
+        horizontal-stretch: root.stretch-buttons ? 1 : 0;
+        label: root.confirm-label;
+        primary: root.confirm-primary && !root.confirm-danger;
+        danger: root.confirm-danger;
+        enabled: root.confirm-enabled;
+        clicked => { root.confirm-clicked(); }
     }
 }
 
@@ -862,40 +896,6 @@ export component IslandOptionRow inherits Rectangle {
                 text-color: Theme.island-accent(root.color-name);
             }
         }
-    }
-}
-
-export component DialogFooter inherits HorizontalLayout {
-    in property <bool> show-cancel: true;
-    in property <string> cancel-label: "Cancel";
-    in property <string> confirm-label: "OK";
-    in property <bool> confirm-primary: true;
-    in property <bool> confirm-danger: false;
-    in property <bool> cancel-primary: false;
-    in property <bool> cancel-danger: false;
-    in property <bool> confirm-enabled: true;
-    in property <bool> stretch-buttons: true;
-    callback cancel-clicked();
-    callback confirm-clicked();
-
-    spacing: Theme.space-md;
-    alignment: root.stretch-buttons ? space-between : end;
-
-    if root.show-cancel : CompactActionButton {
-        horizontal-stretch: root.stretch-buttons ? 1 : 0;
-        label: root.cancel-label;
-        primary: root.cancel-primary && !root.cancel-danger;
-        danger: root.cancel-danger;
-        clicked => { root.cancel-clicked(); }
-    }
-
-    CompactActionButton {
-        horizontal-stretch: root.stretch-buttons ? 1 : 0;
-        label: root.confirm-label;
-        primary: root.confirm-primary && !root.confirm-danger;
-        danger: root.confirm-danger;
-        enabled: root.confirm-enabled;
-        clicked => { root.confirm-clicked(); }
     }
 }
 

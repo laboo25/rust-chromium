@@ -26,9 +26,14 @@ export function AppTopBar({
         <button
           type="button"
           onClick={() => onSelectView('simulator')}
-          className="text-left font-['Plus_Jakarta_Sans'] text-lg font-bold tracking-tight text-ink whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
+          className="inline-flex items-center gap-2.5 text-left font-['Plus_Jakarta_Sans'] text-lg font-bold tracking-tight text-ink whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
         >
-          Kestrel Browser
+          <img
+            src="/assets/aurora.png"
+            alt="Aurora Browser"
+            className="h-6 w-6 rounded-md object-contain"
+          />
+          <span>Aurora Browser</span>
         </button>
 
         <nav

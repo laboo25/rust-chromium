@@ -161,7 +161,7 @@ fn assemble_report_body(
     reason: &str,
 ) -> String {
     let mut out = String::with_capacity(4096);
-    out.push_str("=== Kestrel Browser Diagnostic / Crash Report ===\n");
+    out.push_str("=== Aurora Browser Diagnostic / Crash Report ===\n");
     out.push_str(&format!("App Version: v{}\n", app_version));
     out.push_str(&format!("OS: {} ({})\n", std::env::consts::OS, std::env::consts::ARCH));
     out.push_str(&format!("Report Reason: {}\n", reason));
@@ -513,9 +513,9 @@ fn show_native_crash_dialog(app_version: &str, summary: &str, full_body: &str, s
         .take(28)
         .collect::<Vec<_>>()
         .join("\n");
-    let title = format!("Kestrel Browser Crash Report (v{})\0", app_version);
+    let title = format!("Aurora Browser Crash Report (v{})\0", app_version);
     let message = format!(
-        "Kestrel Browser crashed unexpectedly.\n\nError: {}\nSaved to: {}\n\n{}\n\nYes = Copy full report & open folder\nNo = Close\0",
+        "Aurora Browser crashed unexpectedly.\n\nError: {}\nSaved to: {}\n\n{}\n\nYes = Copy full report & open folder\nNo = Close\0",
         summary,
         saved_path.display(),
         preview_lines
@@ -541,7 +541,7 @@ fn show_native_crash_dialog(app_version: &str, summary: &str, full_body: &str, s
 #[cfg(not(target_os = "windows"))]
 fn show_native_crash_dialog(app_version: &str, summary: &str, _full_body: &str, saved_path: &Path) {
     eprintln!(
-        "Kestrel Browser Crash Report (v{}): {} (saved to {})",
+        "Aurora Browser Crash Report (v{}): {} (saved to {})",
         app_version,
         summary,
         saved_path.display()

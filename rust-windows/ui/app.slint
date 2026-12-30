@@ -83,7 +83,7 @@ export {
 export component AppWindow inherits Window {
     no-frame: true;
     resize-border-width: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
-    icon: @image-url("../assets/kestrel.png");
+    icon: @image-url("../assets/aurora.png");
     title: Theme.brand-display-name + " (" + root.app-version + ")";
     preferred-width: 1320px;
     preferred-height: 840px;
@@ -92,7 +92,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.8.1";
+    in-out property <string> app-version: "v0.9.0";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -201,7 +201,6 @@ export component AppWindow inherits Window {
     in-out property <bool> is-internal-page: true;
     in-out property <string> url-input: "";
     in-out property <string> current-title: "New Tab";
-    in-out property <string> active-profile-name: "Default";
     in-out property <bool> can-go-back: false;
     in-out property <bool> can-go-forward: false;
     in-out property <bool> is-page-loading: false;
@@ -960,7 +959,7 @@ export component AppWindow inherits Window {
                         }
 
                         Image {
-                            source: @image-url("../assets/kestrel.png");
+                            source: @image-url("../assets/aurora.png");
                             width: 18px;
                             height: 18px;
                             x: (parent.width - self.width) / 2;
@@ -1682,7 +1681,7 @@ export component AppWindow inherits Window {
                                     height: 22px;
                                     label: root.active-cws-installed
                                         ? "Installed"
-                                        : (root.store-installing ? "Installing..." : "Add to Kestrel");
+                                        : (root.store-installing ? "Installing..." : "Add to Aurora");
                                     primary: !root.active-cws-installed;
                                     clicked => {
                                         if (root.active-cws-installed) {
@@ -4194,9 +4193,9 @@ export component AppWindow inherits Window {
 
                     DrawerHeader {
                         compact: true;
-                        title: root.site-info-host != "" ? root.site-info-host : "Kestrel Browser";
+                        title: root.site-info-host != "" ? root.site-info-host : "Aurora Browser";
                         subtitle: root.site-info-is-internal
-                            ? "Internal Kestrel page"
+                            ? "Internal Aurora page"
                             : (root.site-info-is-secure ? "Connection is secure · HTTPS" : "Not secure · HTTP");
                         subtitle-color: root.site-info-is-internal
                             ? Theme.text-secondary
@@ -5320,7 +5319,7 @@ export component AppWindow inherits Window {
                     }
 
                     if root.extensions.length == 0 : Text {
-                        text: "No extensions installed yet. Open Chrome Web Store or Kestrel Store to add extensions.";
+                        text: "No extensions installed yet. Open Chrome Web Store or Aurora Store to add extensions.";
                         color: Theme.text-secondary;
                         font-size: Theme.font-ui;
                         wrap: word-wrap;
@@ -5370,7 +5369,7 @@ export component AppWindow inherits Window {
 
                         CompactActionButton {
                             horizontal-stretch: 1;
-                            label: "Kestrel Store";
+                            label: "Aurora Store";
                             clicked => {
                                 root.navigate-requested(Theme.url-store);
                                 root.toggle-panel("");
@@ -5591,7 +5590,7 @@ export component AppWindow inherits Window {
                     spacing: 10px;
 
                     DrawerHeader {
-                        title: "\"" + root.toast-extension-name + "\" added to Kestrel";
+                        title: "\"" + root.toast-extension-name + "\" added to Aurora";
                         close-requested => { root.toggle-panel(""); }
                     }
 
@@ -7225,7 +7224,7 @@ export component AppWindow inherits Window {
                             MenuRowButton {
                                 compact: true;
                                 icon-commands: RemixIcons.store-2-line;
-                                title: "Kestrel Extension Store";
+                                title: "Aurora Extension Store";
                                 clicked => {
                                     root.navigate-requested(Theme.url-store);
                                     root.toggle-panel("");
@@ -7325,7 +7324,7 @@ export component AppWindow inherits Window {
                             MenuRowButton {
                                 compact: true;
                                 icon-commands: RemixIcons.close-line;
-                                title: "Exit Kestrel";
+                                title: "Exit Aurora";
                                 shortcut: "Alt+F4";
                                 danger: true;
                                 clicked => {
@@ -7391,7 +7390,7 @@ export component AppWindow inherits Window {
                     }
 
                     Text {
-                        text: "Attackers might try to steal passwords, messages, or card details from this site. Kestrel recommends returning to safety unless you trust this network or self-signed server.";
+                        text: "Attackers might try to steal passwords, messages, or card details from this site. Aurora recommends returning to safety unless you trust this network or self-signed server.";
                         color: Theme.text-secondary;
                         font-size: Theme.font-ui;
                         wrap: word-wrap;

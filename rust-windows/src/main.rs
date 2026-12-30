@@ -1376,7 +1376,7 @@ fn populate_site_info_ui(
         BrowserEngineModule::origin_key_from_url(url)
     };
     let host = if is_internal || origin.is_empty() {
-        "Kestrel Browser".to_string()
+        "Aurora Browser".to_string()
     } else {
         origin_display_host(&origin)
     };
@@ -2954,7 +2954,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(
         version = APP_VERSION,
         profile = profile_id_cli.as_str(),
-        "Starting Kestrel Browser (Rust + Slint + Chromium)"
+        "Starting Aurora Browser"
     );
 
     let registry = ModuleRegistry::new();
@@ -6090,7 +6090,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ext.manifest
                     .description
                     .as_deref()
-                    .unwrap_or("Chromium extension active in Kestrel."),
+                    .unwrap_or("Chromium extension active in Aurora."),
             ));
             ui.set_active_ext_popup_perms(SharedString::from(perms));
             ui.set_active_ext_popup_has_html(popup_url.is_some());
@@ -7161,7 +7161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             c.refresh_download_prefs();
             if let Some(ui) = c.ui() {
                 ui.set_downloads_status_banner(SharedString::from(if val {
-                    "Kestrel will ask where to save each download."
+                    "Aurora will ask where to save each download."
                 } else {
                     "Downloads save automatically to your default folder."
                 }));
@@ -9763,7 +9763,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 ui.set_toast_extension_id(SharedString::from(ext.id.as_str()));
                                 ui.set_toast_extension_name(SharedString::from(ext.manifest.name.as_str()));
                                 ui.set_toast_extension_message(SharedString::from(
-                                    "Added to Kestrel and pinned to the toolbar! Click its icon anytime to open or use it.",
+                                    "Added to Aurora and pinned to the toolbar! Click its icon anytime to open or use it.",
                                 ));
                                 ui.set_active_panel(SharedString::from("ext-installed"));
                             }

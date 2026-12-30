@@ -1,4 +1,4 @@
-; Kestrel Browser — Free & Open-Source Single-File Portable EXE Bundle (NSIS 3)
+; Aurora Browser — Free & Open-Source Single-File Portable EXE Bundle (NSIS 3)
 ; Packages kestrel-browser.exe + all Chromium/CEF 131 runtime DLLs/resources into
 ; ONE standalone executable. Writes zero Registry keys, zero Start Menu entries,
 ; and zero Add/Remove Programs entries. User data stays beside the portable EXE
@@ -13,10 +13,10 @@ XPStyle on
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.8.1"
+  !define APP_VERSION "0.9.0"
 !endif
 !ifndef APP_VI_VERSION
-  !define APP_VI_VERSION "0.8.1.0"
+  !define APP_VI_VERSION "0.9.0.0"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "..\dist\portable"
@@ -25,17 +25,17 @@ XPStyle on
   !define OUT_FILE "..\kestrel-browser-portable-windows-x64-v${APP_VERSION}.exe"
 !endif
 !ifndef ICON_FILE
-  !define ICON_FILE "..\assets\kestrel.ico"
+  !define ICON_FILE "..\assets\aurora.ico"
 !endif
 
-!define APP_NAME "Kestrel Browser Portable"
-!define APP_PUBLISHER "Kestrel Browser Contributors"
+!define APP_NAME "Aurora Browser Portable"
+!define APP_PUBLISHER "Aurora Browser Contributors"
 
 Name "${APP_NAME} v${APP_VERSION}"
 Caption "${APP_NAME} v${APP_VERSION}"
 OutFile "${OUT_FILE}"
 Icon "${ICON_FILE}"
-BrandingText "Kestrel Browser Portable v${APP_VERSION}"
+BrandingText "Aurora Browser Portable v${APP_VERSION}"
 SetCompressor zlib
 SetOverwrite on
 

@@ -2805,7 +2805,7 @@ fn build_ext_bg_host_html(eh: &ExtensionHostModule) -> String {
         ));
     }
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Kestrel Background Host</title></head><body>{}</body></html>",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Aurora Background Host</title></head><body>{}</body></html>",
         frames
     )
 }

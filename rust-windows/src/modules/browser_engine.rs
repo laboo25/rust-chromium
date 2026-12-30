@@ -217,7 +217,7 @@ pub fn trace_log(stage: &str) {
 pub fn reset_trace_log() {
     let _ = std::fs::write(
         trace_log_path(),
-        format!("=== Kestrel Browser v{} trace ===\n", APP_VERSION),
+        format!("=== Aurora Browser v{} trace ===\n", APP_VERSION),
     );
 }
 
@@ -4759,8 +4759,8 @@ fn build_webstore_bridge_js(installed_ids: &[String]) -> String {
         }}
       }} else if (btn.getAttribute('data-kestrel-ws-state') !== 'installing') {{
         btn.setAttribute('data-kestrel-ws-state', 'ready');
-        if (txt !== 'add to kestrel') {{
-          setButtonLabel(btn, 'Add to Kestrel');
+        if (txt !== 'add to aurora') {{
+          setButtonLabel(btn, 'Add to Aurora');
         }}
       }}
     }}
@@ -11778,7 +11778,7 @@ impl BrowserEngineModule {
             }}
             var t=document.getElementById('__kestrel_af_toast__');
             if(!t){{t=document.createElement('div');t.id='__kestrel_af_toast__';document.body.appendChild(t);}}
-            t.textContent=count>0?('Kestrel filled '+count+' address field'+(count===1?'':'s')):'No matching address fields found';
+            t.textContent=count>0?('Aurora filled '+count+' address field'+(count===1?'':'s')):'No matching address fields found';
             t.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#1c1c1e;color:#f5f5f7;padding:10px 14px;border-radius:10px;font:500 13px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;';
             clearTimeout(t.__tm);t.__tm=setTimeout(function(){{try{{t.remove();}}catch(_){{}}}},2600);
         }}catch(_e){{}}}})();"##
@@ -11865,7 +11865,7 @@ impl BrowserEngineModule {
             }}
             var t=document.getElementById('__kestrel_af_toast__');
             if(!t){{t=document.createElement('div');t.id='__kestrel_af_toast__';document.body.appendChild(t);}}
-            t.textContent=count>0?('Kestrel filled '+count+' payment field'+(count===1?'':'s')):'No matching payment fields found';
+            t.textContent=count>0?('Aurora filled '+count+' payment field'+(count===1?'':'s')):'No matching payment fields found';
             t.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#1c1c1e;color:#f5f5f7;padding:10px 14px;border-radius:10px;font:500 13px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;';
             clearTimeout(t.__tm);t.__tm=setTimeout(function(){{try{{t.remove();}}catch(_){{}}}},2600);
         }}catch(_e){{}}}})();"##
@@ -12106,7 +12106,7 @@ impl BrowserEngineModule {
         };
         const WS_OVERLAPPEDWINDOW_VISIBLE: u32 = 0x00CF_0000 | 0x1000_0000 | 0x0200_0000;
         const CEF_RUNTIME_STYLE_ALLOY: i32 = 2;
-        let title_str = OwnedCefString::from_str("Kestrel DevTools");
+        let title_str = OwnedCefString::from_str("Aurora DevTools");
         let mut win_info = CefWindowInfo::default();
         win_info.style = WS_OVERLAPPEDWINDOW_VISIBLE;
         win_info.window_name = title_str.raw;
@@ -12771,7 +12771,7 @@ impl BrowserEngineModule {
             const WS_VISIBLE_FLAG: u32 = 0x1000_0000;
             const CEF_RUNTIME_STYLE_ALLOY: i32 = 2;
 
-            let title_str = OwnedCefString::from_str("Kestrel Chromium Viewport");
+            let title_str = OwnedCefString::from_str("Aurora Browser Viewport");
             let url_str = OwnedCefString::from_str(url);
 
             let mut win_info = CefWindowInfo::default();

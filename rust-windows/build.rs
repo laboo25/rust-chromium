@@ -10,12 +10,12 @@ fn main() {
 
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let mut res = winresource::WindowsResource::new();
-        res.set_icon("assets/kestrel.ico");
-        res.set("ProductName", "Kestrel Browser");
-        res.set("CompanyName", "Kestrel Browser Contributors");
-        res.set("FileDescription", "Kestrel Browser (Chromium + Slint)");
+        res.set_icon("assets/aurora.ico");
+        res.set("ProductName", "Aurora Browser");
+        res.set("CompanyName", "Aurora Browser Contributors");
+        res.set("FileDescription", "Aurora Browser");
         res.set("OriginalFilename", "kestrel-browser.exe");
-        res.set("InternalName", "kestrel-browser");
+        res.set("InternalName", "aurora-browser");
         res.set("FileVersion", clean_version);
         res.set("ProductVersion", clean_version);
         let core = clean_version.split('-').next().unwrap_or("0.0.0");

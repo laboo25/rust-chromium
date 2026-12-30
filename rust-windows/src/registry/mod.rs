@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 pub const APP_VERSION: &str = env!("KESTREL_APP_VERSION");
-pub const APP_NAME: &str = "Kestrel";
-pub const APP_DISPLAY_NAME: &str = "Kestrel Browser";
+pub const APP_NAME: &str = "Aurora";
+pub const APP_DISPLAY_NAME: &str = "Aurora Browser";
 pub const INTERNAL_SCHEME: &str = "kestrel";
 pub const INTERNAL_SCHEME_PREFIX: &str = "kestrel://";
 

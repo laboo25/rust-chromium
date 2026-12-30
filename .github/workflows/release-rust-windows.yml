@@ -1,4 +1,4 @@
-name: Build and Release Kestrel Browser (Windows)
+name: Build and Release Aurora Browser (Windows)
 
 on:
   push:
@@ -194,7 +194,7 @@ jobs:
           $checksumPath = Join-Path $rootDir $checksumFile
           $nsiScript = Join-Path $rootDir "installer\kestrel.nsi"
           $portableNsiScript = Join-Path $rootDir "installer\kestrel_portable.nsi"
-          $iconFile = Join-Path $rootDir "assets\kestrel.ico"
+          $iconFile = Join-Path $rootDir "assets\aurora.ico"
 
           if (-not (Test-Path (Join-Path $rootDir "target\release\kestrel-browser.exe"))) {
             throw "Built executable not found at target\release\kestrel-browser.exe"
@@ -231,7 +231,7 @@ jobs:
 
           # Include clear usage instructions inside the bundle
           @(
-            "Kestrel Browser v$version (Windows x64)"
+            "Aurora Browser v$version (Windows x64)"
             "========================================="
             ""
             "HOW TO USE:"
@@ -337,7 +337,7 @@ jobs:
           $portableExe = "${{ steps.meta.outputs.portable_exe }}"
           $checksumFile = "${{ steps.meta.outputs.checksum_file }}"
           $tag = "v$version"
-          $title = "Kestrel Browser v$version (Windows x64)"
+          $title = "Aurora Browser v$version (Windows x64)"
           $zipFile = "$artifact.zip"
 
           foreach ($f in @($setupExe, $portableExe, $zipFile, $checksumFile)) {
@@ -348,7 +348,7 @@ jobs:
 
           $notesFile = Join-Path $env:RUNNER_TEMP "kestrel-release-notes.md"
           @(
-            "Automated Windows x64 build for **Kestrel Browser** (``$tag``)."
+            "Automated Windows x64 build for **Aurora Browser** (``$tag``)."
             ""
             "### Downloads"
             "- **Windows Setup Installer (Recommended, no admin needed):** ``$setupExe``"

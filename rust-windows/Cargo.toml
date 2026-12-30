@@ -1,9 +1,9 @@
 [package]
 name = "kestrel-browser"
-version = "0.8.1"
+version = "0.9.0"
 edition = "2021"
-authors = ["Kestrel Browser Contributors"]
-description = "Chromium-based desktop browser for Windows built with Rust, Slint UI, and Chromium Embedded Framework (CEF) with extension support."
+authors = ["Aurora Browser Contributors"]
+description = "Aurora Browser — fast, modern minimal desktop browser for Windows with extension support."
 license = "Apache-2.0"
 build = "build.rs"
 

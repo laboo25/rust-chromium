@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Kestrel Shield AdBlocker",
+  "name": "Aurora Shield AdBlocker",
   "version": "0.1.0",
-  "description": "Free open-source Manifest V3 tracker and banner blocker bundled with Kestrel Browser.",
+  "description": "Free open-source Manifest V3 tracker and banner blocker bundled with Aurora Browser.",
   "permissions": [
     "declarativeNetRequest",
     "storage",
@@ -16,7 +16,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Kestrel Shield"
+    "default_title": "Aurora Shield"
   },
   "declarative_net_request": {
     "rule_resources": [

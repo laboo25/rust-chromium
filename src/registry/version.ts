@@ -1,7 +1,7 @@
-export const APP_VERSION = '0.8.1';
+export const APP_VERSION = '0.9.0';
 export const NEXT_BETA_VERSION = '1.0.0';
-export const APP_NAME = 'Kestrel';
-export const APP_DISPLAY_NAME = 'Kestrel Browser';
+export const APP_NAME = 'Aurora';
+export const APP_DISPLAY_NAME = 'Aurora Browser';
 export const INTERNAL_SCHEME = 'kestrel';
 export const INTERNAL_SCHEME_PREFIX = `${INTERNAL_SCHEME}://`;
 

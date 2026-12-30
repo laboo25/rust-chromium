@@ -553,8 +553,8 @@ const STORE_CATALOG: &[StoreExtensionPackage] = &[
         id: "sample-adblock-alpha",
         cws_id: None,
         source_badge: "Built-in MV3",
-        name: "Kestrel Shield AdBlocker",
-        author: "Kestrel Labs",
+        name: "Aurora Shield AdBlocker",
+        author: "Aurora Labs",
         version: "1.2.0",
         category: "Privacy & Security",
         rating: "4.9",
@@ -567,7 +567,7 @@ const STORE_CATALOG: &[StoreExtensionPackage] = &[
                 "manifest.json",
                 r#"{
   "manifest_version": 3,
-  "name": "Kestrel Shield AdBlocker",
+  "name": "Aurora Shield AdBlocker",
   "version": "1.2.0",
   "description": "MV3 declarativeNetRequest shield that blocks ad networks and intrusive analytics trackers natively.",
   "permissions": ["declarativeNetRequest", "storage", "activeTab"],
@@ -578,7 +578,7 @@ const STORE_CATALOG: &[StoreExtensionPackage] = &[
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Kestrel Shield"
+    "default_title": "Aurora Shield"
   }
 }"#,
             ),
@@ -603,8 +603,8 @@ const STORE_CATALOG: &[StoreExtensionPackage] = &[
                 "popup.html",
                 r#"<!doctype html><html><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:#0F172A;color:#F8FAFC;">
 <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
-  <div style="width:32px;height:32px;border-radius:8px;background:#2563EB;display:flex;align-items:center;justify-content:center;font-weight:700;">KS</div>
-  <div><div style="font-size:15px;font-weight:700;">Kestrel Shield</div><div style="font-size:11px;color:#94A3B8;">Tracker & Ad Blocker · v1.2.0</div></div>
+  <div style="width:32px;height:32px;border-radius:8px;background:#2563EB;display:flex;align-items:center;justify-content:center;font-weight:700;">AS</div>
+  <div><div style="font-size:15px;font-weight:700;">Aurora Shield</div><div style="font-size:11px;color:#94A3B8;">Tracker & Ad Blocker · v1.2.0</div></div>
 </div>
 <div style="background:#1E293B;border:1px solid #334155;border-radius:10px;padding:12px;margin-bottom:12px;">
   <div style="font-size:12px;color:#94A3B8;">Current Site</div>
@@ -992,7 +992,7 @@ impl ExtensionHostModule {
             fs::write(&file_path, contents)
                 .map_err(|e| format!("Failed writing {}: {}", file_path.display(), e))?;
         }
-        self.record_source_label(pkg.id, "Kestrel Store");
+        self.record_source_label(pkg.id, "Aurora Store");
         self.load_unpacked_dir(&target_dir)
     }
 
@@ -1421,7 +1421,7 @@ impl ExtensionHostModule {
         let Some(ext) = self.get_extension(ext_id) else {
             return serde_json::json!({
                 "manifest_version": 3,
-                "name": "Kestrel Extension",
+                "name": "Aurora Extension",
                 "version": "1.0"
             });
         };
@@ -3153,7 +3153,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
       return makePromiseOrCb({{ os: 'win', arch: 'x86-64', nacl_arch: 'x86-64' }}, cb);
     }},
     getBrowserInfo: function(cb){{
-      return makePromiseOrCb({{ name: 'Kestrel', vendor: 'Kestrel', version: '131.0', buildID: '' }}, cb);
+      return makePromiseOrCb({{ name: 'Aurora', vendor: 'Aurora', version: '131.0', buildID: '' }}, cb);
     }},
     getBackgroundPage: function(cb){{ return makePromiseOrCb(null, cb); }},
     getPackageDirectoryEntry: function(cb){{ return makePromiseOrCb(null, cb); }},
