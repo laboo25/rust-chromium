@@ -2,11 +2,11 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-pub const APP_VERSION: &str = env!("KESTREL_APP_VERSION");
+pub const APP_VERSION: &str = env!("AURORA_APP_VERSION");
 pub const APP_NAME: &str = "Aurora";
 pub const APP_DISPLAY_NAME: &str = "Aurora Browser";
-pub const INTERNAL_SCHEME: &str = "kestrel";
-pub const INTERNAL_SCHEME_PREFIX: &str = "kestrel://";
+pub const INTERNAL_SCHEME: &str = "aurora";
+pub const INTERNAL_SCHEME_PREFIX: &str = "aurora://";
 
 pub fn internal_url(page: &str) -> String {
     format!("{}{}", INTERNAL_SCHEME_PREFIX, page)
@@ -45,7 +45,7 @@ pub fn normalize_site_host(raw: &str) -> Option<String> {
             || lowered.starts_with("tel:")
             || lowered.starts_with("chrome:")
             || lowered.starts_with("edge:")
-            || lowered.starts_with("kestrel:")
+            || lowered.starts_with("aurora:")
         {
             return None;
         }
@@ -156,7 +156,7 @@ pub fn atomic_write_json_file<T: serde::Serialize + ?Sized>(
         .file_name()
         .and_then(|n| n.to_str())
         .map(|n| format!("{}.tmp", n))
-        .unwrap_or_else(|| "kestrel_write.tmp".to_string());
+        .unwrap_or_else(|| "aurora_write.tmp".to_string());
     let tmp_path = path.with_file_name(tmp_name);
     if let Err(err) = std::fs::write(&tmp_path, json.as_bytes()) {
         let _ = std::fs::remove_file(&tmp_path);

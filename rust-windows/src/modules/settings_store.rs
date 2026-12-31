@@ -331,7 +331,7 @@ impl Default for BrowserSettings {
             do_not_track: true,
             block_third_party_cookies: true,
             hardware_acceleration: true,
-            startup_url: "kestrel://start".to_string(),
+            startup_url: "aurora://start".to_string(),
             restore_tabs_on_startup: true,
             newtab_bg_preset: default_bg_preset(),
             newtab_bg_overlay: true,
@@ -524,7 +524,7 @@ impl SettingsStoreModule {
         }
         let normalized_url = if trimmed_url.starts_with("http://")
             || trimmed_url.starts_with("https://")
-            || trimmed_url.starts_with("kestrel://")
+            || trimmed_url.starts_with("aurora://")
         {
             trimmed_url.to_string()
         } else if trimmed_url.starts_with("localhost") {
@@ -645,7 +645,7 @@ fn derive_shortcut_title(url: &str) -> String {
     let stripped = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
-        .or_else(|| url.strip_prefix("kestrel://"))
+        .or_else(|| url.strip_prefix("aurora://"))
         .unwrap_or(url);
     let host = stripped.split('/').next().unwrap_or(stripped);
     let clean = host.strip_prefix("www.").unwrap_or(host);

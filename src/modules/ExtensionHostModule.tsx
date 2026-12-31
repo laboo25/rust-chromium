@@ -18,7 +18,7 @@ const DEFAULT_CUSTOM_MANIFEST = JSON.stringify(
     manifest_version: 3,
     name: 'Custom DevTools Helper',
     version: '0.1.0',
-    description: 'User-loaded unpacked MV3 extension tested in Kestrel Simulator.',
+    description: 'User-loaded unpacked MV3 extension tested in Aurora Simulator.',
     permissions: ['activeTab', 'storage'],
     host_permissions: ['https://*/*'],
   },

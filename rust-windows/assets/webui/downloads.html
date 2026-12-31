@@ -367,7 +367,7 @@
     let settingsLoaded = false;
 
     function apiFetch(url, opts = {}) {
-      const headers = Object.assign({ "X-Kestrel-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
+      const headers = Object.assign({ "X-Aurora-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
       if (opts.body && typeof opts.body === "string" && !headers["Content-Type"]) {
         headers["Content-Type"] = "application/json";
       }

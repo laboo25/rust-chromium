@@ -27,7 +27,7 @@ const MAX_ICON_READ_BYTES: u64 = 512 * 1024;
 const MAX_SVG_READ_BYTES: usize = 256 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const BROWSER_USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 KestrelBrowser";
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 AuroraBrowser";
 
 thread_local! {
     static UI_FAVICON_IMAGE_CACHE: RefCell<(u64, HashMap<String, Image>)> =
@@ -265,7 +265,7 @@ impl FaviconCacheModule {
 
         let thread_url = icon_url.clone();
         let spawn_res = std::thread::Builder::new()
-            .name("kestrel-favicon".to_string())
+            .name("aurora-favicon".to_string())
             .spawn(move || {
                 let decoded = fetch_and_decode_favicon(&thread_url);
                 let is_ready = decoded.is_some();

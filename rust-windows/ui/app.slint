@@ -92,7 +92,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.9.1";
+    in-out property <string> app-version: "v0.11.0";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -1448,7 +1448,7 @@ export component AppWindow inherits Window {
                     // Flexible width shrinks smoothly as pinned extensions grow, while enforcing a standard readable min-width.
                     url-bar-shell := Rectangle {
                         horizontal-stretch: 1;
-                        min-width: 240px;
+                        min-width: 200px;
                         height: 30px;
                         border-radius: Theme.radius-island;
                         background: address-bar.has-focus ? Theme.bg-surface : Theme.bg-input;
@@ -1456,9 +1456,7 @@ export component AppWindow inherits Window {
                         border-color: address-bar.has-focus
                             ? (root.active-tab-incognito ? Theme.incognito-accent : Theme.accent-primary)
                             : Theme.border-hairline;
-                        drop-shadow-blur: address-bar.has-focus ? 6px : 0px;
-                        drop-shadow-color: (root.active-tab-incognito ? Theme.incognito-accent : Theme.accent-primary).with-alpha(0.22);
-                        animate background, border-color, drop-shadow-blur { duration: Theme.anim-fast; }
+                        animate background, border-color { duration: Theme.anim-fast; }
 
                         HorizontalLayout {
                             x: 0px;
@@ -1739,8 +1737,13 @@ export component AppWindow inherits Window {
                     // Grows smoothly as extensions are pinned while reserving at least 240px for the URL bar;
                     // extra pinned icons stay cleanly scrollable instead of squeezing or overflowing the toolbar.
                     options-panel := Rectangle {
-                        private property <length> nav-fixed-overhead: (root.show-home-button ? 118px : 88px) + 146px + 62px + 44px;
-                        private property <length> url-bar-standard-min: 240px;
+                        // 7 always-visible action buttons (Extensions, Downloads, Passwords, History, Media, Reading List, Split)
+                        // plus optional Extension Side Panel button when active.
+                        private property <int> base-icon-count: 7 + ((root.side-panel-open || root.side-panel-ext-id != "") ? 1 : 0);
+                        private property <length> base-icons-w: self.base-icon-count * 26px + (self.base-icon-count - 1) * 2px + 8px;
+                        private property <length> pinned-sep-w: 5px;
+                        private property <length> nav-fixed-overhead: (root.show-home-button ? 118px : 88px) + self.base-icons-w + 60px + 34px;
+                        private property <length> url-bar-standard-min: 220px;
                         private property <length> pinned-strip-natural-w: root.pinned-extensions.length > 0
                             ? (root.pinned-extensions.length * 26px + (root.pinned-extensions.length - 1) * 2px)
                             : 0px;
@@ -1749,8 +1752,11 @@ export component AppWindow inherits Window {
                             ? min(self.pinned-strip-natural-w, self.max-ext-strip-w)
                             : 0px;
                         horizontal-stretch: 0;
-                        width: self.pinned-strip-visible-w > 0px ? (149px + self.pinned-strip-visible-w) : 144px;
+                        width: self.pinned-strip-visible-w > 0px
+                            ? (self.base-icons-w + self.pinned-sep-w + self.pinned-strip-visible-w)
+                            : self.base-icons-w;
                         height: 30px;
+                        clip: true;
                         border-radius: Theme.radius-island;
                         background: Theme.bg-canvas;
                         border-width: 1px;
@@ -1761,8 +1767,8 @@ export component AppWindow inherits Window {
                             y: 0px;
                             width: parent.width;
                             height: parent.height;
-                            padding-left: 3px;
-                            padding-right: 3px;
+                            padding-left: 4px;
+                            padding-right: 4px;
                             padding-top: 2px;
                             padding-bottom: 2px;
                             spacing: 2px;
@@ -1962,10 +1968,16 @@ export component AppWindow inherits Window {
                     // User Profile & 3-Dot Menu Icons
                     VerticalLayout {
                         alignment: center;
+                        horizontal-stretch: 0;
+                        width: 60px;
+
                         HorizontalLayout {
                             spacing: 4px;
+                            alignment: center;
 
                             SvgIconButton {
+                                width: 28px;
+                                height: 28px;
                                 corner-radius: 14px;
                                 icon-size: 15px;
                                 icon-commands: RemixIcons.user-3-line;
@@ -1975,6 +1987,8 @@ export component AppWindow inherits Window {
                             }
 
                             SvgIconButton {
+                                width: 28px;
+                                height: 28px;
                                 corner-radius: 14px;
                                 icon-size: 16px;
                                 icon-commands: RemixIcons.more-2-fill;
@@ -2928,7 +2942,7 @@ export component AppWindow inherits Window {
 
                     for s[idx] in root.omnibox-suggestions : Rectangle {
                         property <bool> is-selected: idx == root.omnibox-selected-index;
-                        height: 40px;
+                        height: 34px;
                         border-radius: Theme.radius-sm;
                         background: is-selected
                             ? Theme.accent-subtle
@@ -2951,15 +2965,15 @@ export component AppWindow inherits Window {
 
                         HorizontalLayout {
                             padding-left: 8px;
-                            padding-right: 8px;
+                            padding-right: 10px;
                             spacing: 8px;
 
                             VerticalLayout {
                                 alignment: center;
                                 Rectangle {
-                                    width: 24px;
-                                    height: 24px;
-                                    border-radius: 12px;
+                                    width: 22px;
+                                    height: 22px;
+                                    border-radius: 11px;
                                     background: s.kind == "bookmark"
                                         ? Theme.status-warning.with-alpha(0.14)
                                         : (s.kind == "tab" || s.kind == "page"
@@ -2969,7 +2983,7 @@ export component AppWindow inherits Window {
                                     VectorIcon {
                                         width: 100%;
                                         height: 100%;
-                                        icon-size: 13px;
+                                        icon-size: 12px;
                                         icon-commands: s.kind == "bookmark" ? RemixIcons.star-fill :
                                                        s.kind == "history" ? RemixIcons.history-line :
                                                        s.kind == "tab" ? RemixIcons.window-line :
@@ -2982,47 +2996,14 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            VerticalLayout {
+                            Text {
                                 horizontal-stretch: 1;
-                                alignment: center;
-                                spacing: 1px;
-
-                                Text {
-                                    text: s.title;
-                                    color: is-selected ? Theme.accent-primary : Theme.text-primary;
-                                    font-size: Theme.font-ui;
-                                    font-weight: is-selected ? 600 : 500;
-                                    overflow: elide;
-                                }
-                                Text {
-                                    text: s.url;
-                                    color: Theme.text-secondary;
-                                    font-size: Theme.font-micro;
-                                    overflow: elide;
-                                }
-                            }
-
-                            if s.badge != "" : VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    height: 18px;
-                                    border-radius: Theme.radius-xs;
-                                    background: is-selected
-                                        ? Theme.accent-primary.with-alpha(0.14)
-                                        : Theme.bg-input;
-
-                                    HorizontalLayout {
-                                        padding-left: 6px;
-                                        padding-right: 6px;
-                                        Text {
-                                            text: s.badge;
-                                            color: is-selected ? Theme.accent-primary : Theme.text-secondary;
-                                            font-size: Theme.font-micro;
-                                            font-weight: 500;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
+                                text: s.title;
+                                color: is-selected ? Theme.accent-primary : Theme.text-primary;
+                                font-size: Theme.font-ui;
+                                font-weight: is-selected ? 600 : 400;
+                                vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
                     }
@@ -3040,7 +3021,7 @@ export component AppWindow inherits Window {
                         CompactActionButton {
                             height: 24px;
                             borderless: true;
-                            label: "History (Ctrl+H)";
+                            label: "History";
                             clicked => {
                                 root.omnibox-selected-index = -1;
                                 root.toggle-panel("");
@@ -3052,7 +3033,7 @@ export component AppWindow inherits Window {
                         CompactActionButton {
                             height: 24px;
                             borderless: true;
-                            label: "Clear History...";
+                            label: "Clear History";
                             danger: true;
                             clicked => {
                                 root.omnibox-selected-index = -1;
@@ -3867,8 +3848,8 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
-                                    // Reorder controls shown cleanly on the active tab row
-                                    if t.active : VerticalLayout {
+                                    // Reorder controls shown only when multiple tabs exist
+                                    if t.active && root.manager-tabs.length > 1 : VerticalLayout {
                                         alignment: center;
                                         SvgIconButton {
                                             width: 20px;
@@ -3880,7 +3861,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
-                                    if t.active : VerticalLayout {
+                                    if t.active && root.manager-tabs.length > 1 : VerticalLayout {
                                         alignment: center;
                                         SvgIconButton {
                                             width: 20px;
@@ -5585,7 +5566,7 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // CHROME-STYLE "ADDED TO KESTREL" CONFIRMATION POPUP
+                // CHROME-STYLE "ADDED TO AURORA" CONFIRMATION POPUP
                 if root.active-panel == "ext-installed" : VerticalLayout {
                     spacing: 10px;
 

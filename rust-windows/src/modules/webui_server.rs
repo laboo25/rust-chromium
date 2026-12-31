@@ -100,6 +100,13 @@ pub enum WebUiAction {
         clear_bookmarks: bool,
         reply: WebUiReply<String>,
     },
+    ClearCacheOnly {
+        hosts: Vec<String>,
+        reply: WebUiReply<String>,
+    },
+    ClearCookiesOnly {
+        reply: WebUiReply<String>,
+    },
     SettingsUpdated {
         dark_mode_changed: bool,
         privacy_changed: bool,
@@ -1169,7 +1176,7 @@ impl WebUiServerModule {
             let csrf_w = csrf_token.clone();
             let wp_epoch_w = wallpaper_epoch.clone();
             std::thread::Builder::new()
-                .name(format!("kestrel-webui-{}", idx))
+                .name(format!("aurora-webui-{}", idx))
                 .spawn(move || loop {
                     let stream = {
                         let (lock, cvar) = &*q_w;
@@ -1214,7 +1221,7 @@ impl WebUiServerModule {
         let sd = shutdown.clone();
         let q_accept = queue.clone();
         std::thread::Builder::new()
-            .name("kestrel-webui".to_string())
+            .name("aurora-webui".to_string())
             .spawn(move || {
                 for stream_res in listener.incoming() {
                     if sd.load(Ordering::Relaxed) {
@@ -1714,7 +1721,7 @@ fn handle_connection(
         return;
     }
 
-    // Live extension read APIs backed by real Kestrel stores (bookmarks, history, downloads, management)
+    // Live extension read APIs backed by real Aurora stores (bookmarks, history, downloads, management)
     if method == "GET" && path.starts_with("/api/ext/") {
         let query_param = |key: &str| -> String {
             query_str
@@ -2452,6 +2459,7 @@ fn handle_connection(
                 &header_str,
                 body,
                 csrf_token,
+                app_data_dir,
                 hs,
                 ps,
                 bs,
@@ -2912,13 +2920,13 @@ fn build_ext_bg_page_html(
     }
 
     Some(format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><script>window.__kestrelBgDir={};</script><script data-kestrel-polyfill=\"1\">{}</script></head><body>{}</body></html>",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><script>window.__auroraBgDir={};</script><script data-aurora-polyfill=\"1\">{}</script></head><body>{}</body></html>",
         bg_dir_json, polyfill, scripts_html
     ))
 }
 
 fn inject_script_into_html_head(html: &str, script_js: &str) -> String {
-    let tag = format!("<script data-kestrel-polyfill=\"1\">{}</script>", script_js);
+    let tag = format!("<script data-aurora-polyfill=\"1\">{}</script>", script_js);
     let low = html.to_ascii_lowercase();
     if let Some(head_idx) = low.find("<head") {
         if let Some(gt_rel) = low[head_idx..].find('>') {
@@ -3170,7 +3178,7 @@ fn render_webui_template_for_settings(
     s: &BrowserSettings,
 ) -> String {
     let mut classes: Vec<&str> = Vec::new();
-    if s.dark_mode {
+    if resolve_effective_dark_mode(s) {
         classes.push("dark");
     }
     if s.reduce_motion {
@@ -3259,7 +3267,7 @@ fn is_safe_open_url(url: &str) -> bool {
     }
     lower.starts_with("http://")
         || lower.starts_with("https://")
-        || lower.starts_with("kestrel://")
+        || lower.starts_with("aurora://")
         || lower == "about:blank"
 }
 
@@ -3294,7 +3302,7 @@ fn verify_webui_request(stream: &mut TcpStream, header_str: &str, expected_token
         write_json_err(stream, "403 Forbidden", "Cross-origin access denied");
         return false;
     }
-    let token = header_value(header_str, "X-Kestrel-WebUI-Token").unwrap_or("");
+    let token = header_value(header_str, "X-Aurora-WebUI-Token").unwrap_or("");
     if !constant_time_eq(token, expected_token) {
         write_json_err(stream, "403 Forbidden", "Invalid session token");
         return false;
@@ -3324,6 +3332,116 @@ struct SiteDataClearReq {
     clear_bookmarks: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SiteDataCacheReq {
+    #[serde(default)]
+    hosts: Vec<String>,
+}
+
+#[derive(Default)]
+struct ProfileStorageMetrics {
+    cache_bytes: u64,
+    cookies_bytes: u64,
+    local_storage_bytes: u64,
+    indexeddb_bytes: u64,
+    service_worker_bytes: u64,
+    per_host_storage_bytes: HashMap<String, u64>,
+}
+
+fn bounded_dir_size(path: &Path, max_depth: usize, remaining_entries: &mut usize) -> u64 {
+    if max_depth == 0 || *remaining_entries == 0 || !path.exists() {
+        return 0;
+    }
+    if let Ok(meta) = fs::metadata(path) {
+        if meta.is_file() {
+            *remaining_entries = remaining_entries.saturating_sub(1);
+            return meta.len();
+        }
+    }
+    let Ok(rd) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        if *remaining_entries == 0 {
+            break;
+        }
+        *remaining_entries = remaining_entries.saturating_sub(1);
+        let p = entry.path();
+        if let Ok(ft) = entry.file_type() {
+            if ft.is_file() {
+                if let Ok(m) = entry.metadata() {
+                    total = total.saturating_add(m.len());
+                }
+            } else if ft.is_dir() {
+                total = total.saturating_add(bounded_dir_size(&p, max_depth - 1, remaining_entries));
+            }
+        }
+    }
+    total
+}
+
+fn parse_indexeddb_host(dir_name: &str) -> Option<String> {
+    let stripped = dir_name
+        .strip_prefix("https_")
+        .or_else(|| dir_name.strip_prefix("http_"))?;
+    let host_part = stripped.split("_0.").next()?;
+    normalize_site_host(host_part)
+}
+
+fn measure_profile_storage(app_data_dir: &Path) -> ProfileStorageMetrics {
+    let mut out = ProfileStorageMetrics::default();
+    let profile_root = if app_data_dir.join("Default").exists() {
+        app_data_dir.join("Default")
+    } else {
+        app_data_dir.to_path_buf()
+    };
+    let mut budget = 12_000usize;
+    for sub in ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"] {
+        out.cache_bytes = out
+            .cache_bytes
+            .saturating_add(bounded_dir_size(&profile_root.join(sub), 5, &mut budget));
+    }
+    for sub in ["Network/Cookies", "Network/Cookies-journal", "Cookies", "Cookies-journal"] {
+        if let Ok(meta) = fs::metadata(profile_root.join(sub)) {
+            if meta.is_file() {
+                out.cookies_bytes = out.cookies_bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    for sub in ["Local Storage", "Session Storage", "WebStorage"] {
+        out.local_storage_bytes = out
+            .local_storage_bytes
+            .saturating_add(bounded_dir_size(&profile_root.join(sub), 4, &mut budget));
+    }
+    out.service_worker_bytes =
+        bounded_dir_size(&profile_root.join("Service Worker"), 5, &mut budget);
+
+    let idb_dir = profile_root.join("IndexedDB");
+    if let Ok(rd) = fs::read_dir(&idb_dir) {
+        for entry in rd.flatten() {
+            if budget == 0 {
+                break;
+            }
+            let p = entry.path();
+            let sz = bounded_dir_size(&p, 4, &mut budget);
+            out.indexeddb_bytes = out.indexeddb_bytes.saturating_add(sz);
+            if let Some(name) = entry.file_name().to_str() {
+                if let Some(host) = parse_indexeddb_host(name) {
+                    *out.per_host_storage_bytes.entry(host).or_insert(0) = out
+                        .per_host_storage_bytes
+                        .get(&host)
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_add(sz);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_site_data_api(
     stream: &mut TcpStream,
@@ -3332,6 +3450,7 @@ fn handle_site_data_api(
     header_str: &str,
     body: &[u8],
     csrf_token: &str,
+    app_data_dir: &Path,
     hs: &HistoryStoreModule,
     ps: &PasswordStoreModule,
     bs: &BookmarkStoreModule,
@@ -3348,12 +3467,19 @@ fn handle_site_data_api(
             #[derive(Default)]
             struct Agg {
                 history_count: usize,
+                history_bytes: u64,
                 visit_count: u32,
                 permission_count: usize,
+                permission_bytes: u64,
                 protocol_count: usize,
+                protocol_bytes: u64,
                 download_count: usize,
+                download_bytes: u64,
                 password_count: usize,
+                password_bytes: u64,
                 bookmark_count: usize,
+                bookmark_bytes: u64,
+                storage_bytes: u64,
                 is_open: bool,
                 last_active_unix: u64,
             }
@@ -3361,27 +3487,49 @@ fn handle_site_data_api(
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
+            let disk = measure_profile_storage(app_data_dir);
             let mut map: HashMap<String, Agg> = HashMap::new();
+            let mut total_history_bytes = 0u64;
+            let mut total_download_bytes = 0u64;
+            let mut total_saved_bytes = 0u64;
+
+            for (host, sz) in disk.per_host_storage_bytes {
+                let a = map.entry(host).or_default();
+                a.storage_bytes = a.storage_bytes.saturating_add(sz);
+            }
             for h in hs.list() {
                 if let Some(host) = normalize_site_host(&h.url) {
+                    let entry_bytes = (h.url.len() + h.title.len() + 64) as u64;
                     let a = map.entry(host).or_default();
                     a.history_count = a.history_count.saturating_add(1);
+                    a.history_bytes = a.history_bytes.saturating_add(entry_bytes);
                     a.visit_count = a.visit_count.saturating_add(h.visit_count);
                     a.last_active_unix = a.last_active_unix.max(h.visited_at_unix);
+                    total_history_bytes = total_history_bytes.saturating_add(entry_bytes);
                 }
             }
             let settings = ss.get();
             for (origin, rules) in &settings.site_permissions {
                 if let Some(host) = normalize_site_host(origin) {
+                    let b: u64 = rules
+                        .iter()
+                        .map(|(k, v)| (k.len() + v.len() + 16) as u64)
+                        .sum::<u64>()
+                        + origin.len() as u64;
                     let a = map.entry(host).or_default();
                     a.permission_count = a.permission_count.saturating_add(rules.len().max(1));
+                    a.permission_bytes = a.permission_bytes.saturating_add(b);
+                    total_saved_bytes = total_saved_bytes.saturating_add(b);
                 }
             }
             for entry in &settings.external_protocol_allowlist {
                 let origin = entry.split('|').next().unwrap_or(entry);
                 if let Some(host) = normalize_site_host(origin) {
+                    let b = (entry.len() + 16) as u64;
                     let a = map.entry(host).or_default();
                     a.protocol_count = a.protocol_count.saturating_add(1);
+                    a.protocol_bytes = a.protocol_bytes.saturating_add(b);
+                    total_saved_bytes = total_saved_bytes.saturating_add(b);
                 }
             }
             for d in ds.list() {
@@ -3396,23 +3544,32 @@ fn handle_site_data_api(
                     matched.insert(h);
                 }
                 let ts = d.completed_at_unix.unwrap_or(d.started_at_unix);
+                let sz = d.total_bytes.max(d.received_bytes).max(0) as u64;
                 for host in matched {
                     let a = map.entry(host).or_default();
                     a.download_count = a.download_count.saturating_add(1);
+                    a.download_bytes = a.download_bytes.saturating_add(sz);
                     a.last_active_unix = a.last_active_unix.max(ts);
+                    total_download_bytes = total_download_bytes.saturating_add(sz);
                 }
             }
             // Metadata counts only — never expose credentials or vault secrets.
             let (pw_counts, vault_unlocked) = ps.list_host_counts();
             for (host, count) in pw_counts {
+                let est = (count as u64).saturating_mul(256);
                 let a = map.entry(host).or_default();
                 a.password_count = a.password_count.saturating_add(count);
+                a.password_bytes = a.password_bytes.saturating_add(est);
+                total_saved_bytes = total_saved_bytes.saturating_add(est);
             }
             for b in bs.list() {
                 if let Some(host) = normalize_site_host(&b.url) {
+                    let entry_bytes = (b.url.len() + b.title.len() + 64) as u64;
                     let a = map.entry(host).or_default();
                     a.bookmark_count = a.bookmark_count.saturating_add(1);
+                    a.bookmark_bytes = a.bookmark_bytes.saturating_add(entry_bytes);
                     a.last_active_unix = a.last_active_unix.max(b.created_at_unix);
+                    total_saved_bytes = total_saved_bytes.saturating_add(entry_bytes);
                 }
             }
             for t in tm.list_tabs() {
@@ -3439,26 +3596,64 @@ fn handle_site_data_api(
                     } else {
                         String::new()
                     };
+                    let total_bytes = a
+                        .storage_bytes
+                        .saturating_add(a.history_bytes)
+                        .saturating_add(a.permission_bytes)
+                        .saturating_add(a.protocol_bytes)
+                        .saturating_add(a.download_bytes)
+                        .saturating_add(a.password_bytes)
+                        .saturating_add(a.bookmark_bytes);
                     serde_json::json!({
                         "host": host,
                         "monogram": monogram,
                         "historyCount": a.history_count,
+                        "historyBytes": a.history_bytes,
                         "visitCount": a.visit_count,
                         "permissionCount": a.permission_count,
+                        "permissionBytes": a.permission_bytes,
                         "protocolCount": a.protocol_count,
+                        "protocolBytes": a.protocol_bytes,
                         "downloadCount": a.download_count,
+                        "downloadBytes": a.download_bytes,
                         "passwordCount": a.password_count,
+                        "passwordBytes": a.password_bytes,
                         "bookmarkCount": a.bookmark_count,
+                        "bookmarkBytes": a.bookmark_bytes,
+                        "storageBytes": a.storage_bytes,
+                        "totalBytes": total_bytes,
                         "isOpen": a.is_open,
                         "lastActiveUnix": a.last_active_unix,
                         "lastActiveLabel": last_active_label,
                     })
                 })
                 .collect();
+            let site_storage_total = disk
+                .local_storage_bytes
+                .saturating_add(disk.indexeddb_bytes)
+                .saturating_add(disk.service_worker_bytes);
+            let grand_total = disk
+                .cache_bytes
+                .saturating_add(disk.cookies_bytes)
+                .saturating_add(site_storage_total)
+                .saturating_add(total_history_bytes)
+                .saturating_add(total_saved_bytes);
             let json = serde_json::to_vec(&serde_json::json!({
-                "darkMode": settings.dark_mode,
+                "darkMode": resolve_effective_dark_mode(&settings),
                 "vaultUnlocked": vault_unlocked,
                 "totalSites": items.len(),
+                "storageSummary": {
+                    "cacheBytes": disk.cache_bytes,
+                    "cookiesBytes": disk.cookies_bytes,
+                    "localStorageBytes": disk.local_storage_bytes,
+                    "indexedDbBytes": disk.indexeddb_bytes,
+                    "serviceWorkerBytes": disk.service_worker_bytes,
+                    "siteStorageBytes": site_storage_total,
+                    "historyBytes": total_history_bytes,
+                    "downloadBytes": total_download_bytes,
+                    "savedDataBytes": total_saved_bytes,
+                    "totalBytes": grand_total,
+                },
                 "items": items,
             }))
             .unwrap_or_else(|_| b"{}".to_vec());
@@ -3519,6 +3714,47 @@ fn handle_site_data_api(
                 .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
             write_private_response(stream, "200 OK", "application/json", &json);
         }
+        ("POST", "/api/site-data/clear-cache") => {
+            let hosts = serde_json::from_slice::<SiteDataCacheReq>(body)
+                .map(|r| {
+                    let mut seen = HashSet::new();
+                    let mut valid = Vec::new();
+                    for raw in r.hosts {
+                        if let Some(h) = normalize_site_host(&raw) {
+                            if seen.insert(h.clone()) {
+                                valid.push(h);
+                            }
+                        }
+                    }
+                    valid
+                })
+                .unwrap_or_default();
+            let reply: WebUiReply<String> = Arc::new((Mutex::new(None), Condvar::new()));
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::ClearCacheOnly {
+                    hosts,
+                    reply: reply.clone(),
+                });
+            }
+            let message = wait_webui_reply(&reply, Duration::from_secs(3))
+                .unwrap_or_else(|| "Cache clear request queued.".to_string());
+            let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "message": message }))
+                .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/site-data/clear-cookies") => {
+            let reply: WebUiReply<String> = Arc::new((Mutex::new(None), Condvar::new()));
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::ClearCookiesOnly {
+                    reply: reply.clone(),
+                });
+            }
+            let message = wait_webui_reply(&reply, Duration::from_secs(3))
+                .unwrap_or_else(|| "Cookies clear request queued.".to_string());
+            let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "message": message }))
+                .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
         _ => write_json_err(stream, "404 Not Found", "Unknown site-data endpoint"),
     }
 }
@@ -3557,7 +3793,7 @@ fn handle_settings_api(
             .collect();
         serde_json::json!({
             "appVersion": APP_VERSION,
-            "darkMode": s.dark_mode,
+            "darkMode": resolve_effective_dark_mode(s),
             "themeMode": s.theme_mode,
             "systemDarkMode": detect_system_dark_mode(),
             "accentColor": s.accent_color,
@@ -4679,7 +4915,7 @@ fn handle_passwords_api(
         write_json_err(stream, "403 Forbidden", "Cross-origin access denied");
         return;
     }
-    let token = header_value(header_str, "X-Kestrel-PM-Token").unwrap_or("");
+    let token = header_value(header_str, "X-Aurora-PM-Token").unwrap_or("");
     if !ps.verify_csrf(token) {
         write_json_err(stream, "403 Forbidden", "Invalid vault session token");
         return;
@@ -4697,7 +4933,7 @@ fn handle_passwords_api(
         ("GET", "/api/passwords") => {
             ps.check_auto_lock();
             let status = ps.status();
-            let dark_mode = ss.get().dark_mode;
+            let dark_mode = resolve_effective_dark_mode(&ss.get());
             if status.locked {
                 let json = serde_json::to_vec(&serde_json::json!({
                     "darkMode": dark_mode,
@@ -4921,7 +5157,7 @@ fn handle_autofill_api(
         write_json_err(stream, "403 Forbidden", "Cross-origin access denied");
         return;
     }
-    let token = header_value(header_str, "X-Kestrel-AF-Token").unwrap_or("");
+    let token = header_value(header_str, "X-Aurora-AF-Token").unwrap_or("");
     if !af.verify_csrf(token) {
         write_json_err(stream, "403 Forbidden", "Invalid autofill session token");
         return;
@@ -4941,7 +5177,7 @@ fn handle_autofill_api(
             let q = query_param(query_str, "q").unwrap_or_default();
             let list = af.list_summary(&q, s.autofill_addresses_enabled, s.autofill_cards_enabled);
             let json = serde_json::to_vec(&serde_json::json!({
-                "darkMode": s.dark_mode,
+                "darkMode": resolve_effective_dark_mode(&s),
                 "status": list.status,
                 "addresses": list.addresses,
                 "cards": list.cards,

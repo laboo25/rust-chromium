@@ -10,12 +10,12 @@ export const INITIAL_EXTENSIONS: ChromiumExtension[] = [
     effectType: 'adblock',
     manifest: {
       manifest_version: 3,
-      name: 'Kestrel Shield AdBlocker',
+      name: 'Aurora Shield AdBlocker',
       version: '0.1.0',
-      description: 'Free open-source Manifest V3 tracker and banner blocker bundled with Kestrel Browser.',
+      description: 'Free open-source Manifest V3 tracker and banner blocker bundled with Aurora Browser.',
       permissions: ['declarativeNetRequest', 'storage', 'activeTab'],
       host_permissions: ['<all_urls>'],
-      actionTitle: 'Kestrel Shield',
+      actionTitle: 'Aurora Shield',
     },
   },
   {
@@ -43,7 +43,7 @@ export const INITIAL_EXTENSIONS: ChromiumExtension[] = [
     manifest: {
       manifest_version: 3,
       name: 'JSON Tree Inspector',
-      version: '0.9.1',
+      version: '0.11.0',
       description: 'Formats raw application/json responses into collapsible, syntax-highlighted trees.',
       permissions: ['activeTab'],
       host_permissions: ['<all_urls>'],
@@ -126,7 +126,7 @@ export const RUST_WINDOWS_SOURCES: SourceFileEntry[] = [
     language: 'toml',
     summary: 'Rust manifest with Slint 1.9, open-source CEF bindings, and Windows API crates.',
     content: `[package]
-name = "kestrel-browser"
+name = "aurora-browser"
 version = "${APP_VERSION}"
 edition = "2021"
 license = "Apache-2.0"
@@ -158,7 +158,7 @@ slint-build = "1.9"`,
     path: 'rust-windows/src/registry/mod.rs',
     language: 'rust',
     summary: 'Central ModuleRegistry enforcing dependency validation, lifecycle hooks, and version sync.',
-    content: `pub const APP_VERSION: &str = env!("KESTREL_APP_VERSION");
+    content: `pub const APP_VERSION: &str = env!("AURORA_APP_VERSION");
 
 pub trait BrowserModule: Send + Sync {
     fn descriptor(&self) -> ModuleDescriptor;
@@ -233,7 +233,7 @@ pub fn cef_extension_flags(&self) -> Vec<String> {
     path: '.github/workflows/release-rust-windows.yml',
     language: 'yaml',
     summary: 'Automated Windows CI workflow building rust-windows and publishing versioned GitHub Releases.',
-    content: `name: Build and Release Kestrel Browser (Windows Alpha)
+    content: `name: Build and Release Aurora Browser (Windows Alpha)
 on:
   push:
     branches: ["main"]

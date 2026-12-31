@@ -74,6 +74,16 @@ fn apply_appearance_to_ui(ui: &AppWindow, eng: &BrowserEngineModule, s: &Browser
     theme.set_reduce_motion(s.reduce_motion);
     theme.set_high_contrast(s.high_contrast);
     eng.set_dark_mode(effective_dark);
+    eng.sync_webui_appearance_live(
+        effective_dark,
+        &s.accent_color,
+        &s.theme_surface,
+        &s.ui_density,
+        &s.corner_style,
+        s.font_size,
+        s.reduce_motion,
+        s.high_contrast,
+    );
 }
 
 struct PendingDownloadBoost {
@@ -194,8 +204,8 @@ impl SiteMediaState {
     }
 }
 
-fn root_kestrel_data_dir() -> PathBuf {
-    modules::browser_engine::kestrel_root_data_dir()
+fn root_aurora_data_dir() -> PathBuf {
+    modules::browser_engine::aurora_root_data_dir()
 }
 
 fn sanitize_export_stem(raw: &str, fallback: &str) -> String {
@@ -768,7 +778,7 @@ impl AppCtx {
     }
 
     fn sync_site_data(&self, ui: &AppWindow) {
-        if ui.get_active_page_url().as_str() != "kestrel://site-data" {
+        if ui.get_active_page_url().as_str() != "aurora://site-data" {
             return;
         }
         #[derive(Default)]
@@ -2107,7 +2117,7 @@ fn navigate_active_tab_and_sync(
             ctx.tm.reset_cef_anchor(&tab.id);
         }
         ctx.nav_and_sync(&ui, &tab.id, &tab.url, true);
-        if focus_start_address && tab.url == "kestrel://start" {
+        if focus_start_address && tab.url == "aurora://start" {
             ui.invoke_focus_address_bar();
         }
     }
@@ -2271,7 +2281,7 @@ fn reveal_file_in_explorer(path: &std::path::Path) {
 
 fn normalize_download_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.starts_with("kestrel://") || trimmed.starts_with("about:") {
+    if trimmed.is_empty() || trimmed.starts_with("aurora://") || trimmed.starts_with("about:") {
         return None;
     }
     if trimmed.starts_with("http://")
@@ -2568,7 +2578,7 @@ fn extract_display_domain(url: &str) -> String {
     let stripped = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
-        .or_else(|| url.strip_prefix("kestrel://"))
+        .or_else(|| url.strip_prefix("aurora://"))
         .unwrap_or(url);
     let host = stripped.split('/').next().unwrap_or(stripped);
     let clean = host.strip_prefix("www.").unwrap_or(host);
@@ -2846,7 +2856,7 @@ fn format_relative_time(unix_secs: u64) -> String {
 }
 
 
-fn spawn_kestrel_window_with_url(flag: Option<&str>, url: Option<&str>) {
+fn spawn_aurora_window_with_url(flag: Option<&str>, url: Option<&str>) {
     if let Ok(exe) = std::env::current_exe() {
         let mut cmd = std::process::Command::new(exe);
         if modules::browser_engine::is_portable_mode() {
@@ -2868,8 +2878,8 @@ fn spawn_kestrel_window_with_url(flag: Option<&str>, url: Option<&str>) {
     }
 }
 
-fn spawn_kestrel_window(flag: Option<&str>) {
-    spawn_kestrel_window_with_url(flag, None);
+fn spawn_aurora_window(flag: Option<&str>) {
+    spawn_aurora_window_with_url(flag, None);
 }
 
 fn tab_uses_cef(url: &str, eng: &BrowserEngineModule) -> bool {
@@ -2921,7 +2931,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         let mut cfg = ChromiumConfig::for_cli(incognito_cli, new_window_cli, &profile_id_cli);
         let early_settings_path =
-            profile_data_dir(&root_kestrel_data_dir(), &profile_id_cli).join("settings.json");
+            profile_data_dir(&root_aurora_data_dir(), &profile_id_cli).join("settings.json");
         if let Ok(raw) = std::fs::read_to_string(&early_settings_path) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
                 if let Some(hw) = val.get("hardware_acceleration").and_then(|v| v.as_bool()) {
@@ -2948,7 +2958,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     tracing_subscriber::fmt()
-        .with_env_filter("kestrel_browser=info")
+        .with_env_filter("aurora_browser=info")
         .init();
 
     tracing::info!(
@@ -2958,7 +2968,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let registry = ModuleRegistry::new();
-    let root_data_dir = root_kestrel_data_dir();
+    let root_data_dir = root_aurora_data_dir();
     let app_data_dir = profile_data_dir(&root_data_dir, &profile_id_cli);
     let _ = std::fs::create_dir_all(&app_data_dir);
 
@@ -2969,7 +2979,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if std::fs::create_dir_all(dir).is_err() {
                 return false;
             }
-            let probe = dir.join(".kestrel_write_probe");
+            let probe = dir.join(".aurora_write_probe");
             if std::fs::write(&probe, b"").is_ok() {
                 let _ = std::fs::remove_file(&probe);
                 true
@@ -3038,7 +3048,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     registry.register(ArcModuleBridge(settings_store_arc.clone()))?;
     registry.register(ArcModuleBridge(download_store_arc.clone()))?;
     registry.register(ArcModuleBridge(favicon_cache_arc.clone()))?;
-    let updater_arc = Arc::new(UpdaterModule::new(std::env::temp_dir().join("kestrel-updates")));
+    let updater_arc = Arc::new(UpdaterModule::new(std::env::temp_dir().join("aurora-updates")));
     registry.register(ArcModuleBridge(updater_arc.clone()))?;
     let reading_list_arc = Arc::new(ReadingListStoreModule::new(app_data_dir.join("reading_list.json")));
     registry.register(ArcModuleBridge(reading_list_arc.clone()))?;
@@ -4044,7 +4054,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_stop_load_requested(move || {
             if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") {
+                if !active.url.starts_with("aurora://") {
                     let _ = c.eng.stop_tab_load(&active.id);
                     c.tm.set_tab_loading(&active.id, false);
                 }
@@ -4066,7 +4076,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
                 if let Some(ui) = c.ui() {
-                    if !target.url.starts_with("kestrel://") && c.eng.reload_tab(&target.id) {
+                    if !target.url.starts_with("aurora://") && c.eng.reload_tab(&target.id) {
                         c.tm.set_tab_loading(&target.id, true);
                         c.sync(&ui, false);
                         sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
@@ -4074,7 +4084,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     if c.tm.active_tab().map(|a| a.id == target.id).unwrap_or(false) {
                         c.nav_and_sync(&ui, &target.id, &target.url, true);
-                    } else if !target.url.starts_with("kestrel://") {
+                    } else if !target.url.starts_with("aurora://") {
                         if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
                             let ((mx, my, mw, mh), _) = compute_viewport_layout_rects(&ui);
                             c.eng.mount_tab_in_hwnd_with_options(
@@ -4102,7 +4112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let copy_reset_timer = Rc::new(slint::Timer::default());
         app.on_copy_url_requested(move || {
             if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") {
+                if !active.url.starts_with("aurora://") {
                     copy_string_to_clipboard(&active.url);
                     if let Some(ui) = c.ui() {
                         ui.set_url_copied(true);
@@ -4335,7 +4345,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_go_home_requested(move || {
             let home_url = c.ss.get().startup_url;
             let normalized = if home_url.trim().is_empty() {
-                "kestrel://start".to_string()
+                "aurora://start".to_string()
             } else {
                 modules::tab_manager::normalize_omnibox_input_with_engine(
                     &home_url,
@@ -4353,9 +4363,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_new_tab_requested(move || {
             if c.is_incognito_window {
-                c.tm.open_incognito_tab("kestrel://start");
+                c.tm.open_incognito_tab("aurora://start");
             } else {
-                c.tm.open_tab("kestrel://start", Some("New Tab"));
+                c.tm.open_tab("aurora://start", Some("New Tab"));
             }
             if let Some(ui) = c.ui() {
                 if ui.get_active_panel() == "omnibox" {
@@ -4380,7 +4390,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_new_incognito_tab_requested(move || {
-            c.tm.open_incognito_tab("kestrel://start");
+            c.tm.open_incognito_tab("aurora://start");
             if let Some(ui) = c.ui() {
                 if ui.get_active_panel() == "omnibox" {
                     ui.set_active_panel(SharedString::from(""));
@@ -4394,13 +4404,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         app.on_new_window_requested(move || {
-            spawn_kestrel_window(Some("--new-window"));
+            spawn_aurora_window(Some("--new-window"));
         });
     }
 
     {
         app.on_new_incognito_window_requested(move || {
-            spawn_kestrel_window(Some("--incognito"));
+            spawn_aurora_window(Some("--incognito"));
         });
     }
 
@@ -4414,7 +4424,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let _created = c.tm.open_tab_after_with_incognito(
                 anchor_id.as_str(),
-                "kestrel://start",
+                "aurora://start",
                 title,
                 c.is_incognito_window,
             );
@@ -4707,7 +4717,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_toggle_mute_active_tab_requested(move || {
             if let Some(active) = c.tm.active_tab() {
                 if let Some(muted) = c.tm.toggle_tab_muted(&active.id) {
-                    if !active.url.starts_with("kestrel://") {
+                    if !active.url.starts_with("aurora://") {
                         let _ = c.eng.set_tab_audio_muted(&active.id, muted);
                     }
                     if let Some(ui) = c.ui() {
@@ -4919,7 +4929,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let target = c.tm.get_tab(tab_id.as_str());
                 let is_internal = target
                     .as_ref()
-                    .map(|t| t.url.is_empty() || t.url.starts_with("kestrel://"))
+                    .map(|t| t.url.is_empty() || t.url.starts_with("aurora://"))
                     .unwrap_or(true);
                 let is_bm = target
                     .as_ref()
@@ -5136,7 +5146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_new_tab_in_group_requested(move |group_id| {
-            if let Some(tab) = c.tm.open_new_tab_in_group(group_id.as_str(), "kestrel://start") {
+            if let Some(tab) = c.tm.open_new_tab_in_group(group_id.as_str(), "aurora://start") {
                 c.persist_session();
                 if let Some(ui) = c.ui() {
                     c.nav_and_sync(&ui, &tab.id, &tab.url, false);
@@ -5236,7 +5246,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_toggle_bookmark_tab_requested(move |tab_id| {
             if let Some(target) = c.tm.get_tab(tab_id.as_str()) {
-                if !target.url.starts_with("kestrel://") {
+                if !target.url.starts_with("aurora://") {
                     c.bs.toggle_bookmark(&target.url, &target.title);
                 }
             }
@@ -5251,7 +5261,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let copy_reset_timer = Rc::new(slint::Timer::default());
         app.on_copy_tab_url_requested(move |tab_id| {
             if let Some(target) = c.tm.get_tab(tab_id.as_str()) {
-                if !target.url.starts_with("kestrel://") {
+                if !target.url.starts_with("aurora://") {
                     copy_string_to_clipboard(&target.url);
                     if let Some(ui) = c.ui() {
                         if c.tm.active_tab().map(|a| a.id == target.id).unwrap_or(false) {
@@ -5278,7 +5288,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_open_tab_in_split_requested(move |tab_id| {
             if let Some(target) = c.tm.get_tab(tab_id.as_str()) {
                 if let Some(ui) = c.ui() {
-                    if !target.url.is_empty() && !target.url.starts_with("kestrel://") {
+                    if !target.url.is_empty() && !target.url.starts_with("aurora://") {
                         ui.set_split_tabs_enabled(true);
                         ui.set_split_url(SharedString::from(target.url.as_str()));
                         if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
@@ -5329,7 +5339,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     && !lower.ends_with('.');
                 let looks_like_url = lower.starts_with("http://")
                     || lower.starts_with("https://")
-                    || lower.starts_with("kestrel://")
+                    || lower.starts_with("aurora://")
                     || lower.starts_with("edge://")
                     || lower.starts_with("chrome://")
                     || is_local_host
@@ -5391,7 +5401,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let jl = joined.trim().to_ascii_lowercase();
                 if jl.starts_with("http://")
                     || jl.starts_with("https://")
-                    || jl.starts_with("kestrel://")
+                    || jl.starts_with("aurora://")
                     || jl.starts_with("edge://")
                     || jl.starts_with("chrome://")
                 {
@@ -5594,7 +5604,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 "copy_url" => {
-                    if !target_url.is_empty() && !target_url.starts_with("kestrel://") {
+                    if !target_url.is_empty() && !target_url.starts_with("aurora://") {
                         copy_string_to_clipboard(&target_url);
                         if !is_split {
                             ui.set_url_copied(true);
@@ -5612,7 +5622,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 "bookmark" => {
-                    if !target_url.is_empty() && !target_url.starts_with("kestrel://") {
+                    if !target_url.is_empty() && !target_url.starts_with("aurora://") {
                         let title = if !is_split {
                             active_tab
                                 .as_ref()
@@ -5660,14 +5670,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let raw = ui.get_ctx_link_url().to_string();
                     let trimmed = raw.trim();
                     if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
-                        spawn_kestrel_window_with_url(Some("--new-window"), Some(trimmed));
+                        spawn_aurora_window_with_url(Some("--new-window"), Some(trimmed));
                     }
                 }
                 "open_link_incognito_window" => {
                     let raw = ui.get_ctx_link_url().to_string();
                     let trimmed = raw.trim();
                     if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
-                        spawn_kestrel_window_with_url(Some("--incognito"), Some(trimmed));
+                        spawn_aurora_window_with_url(Some("--incognito"), Some(trimmed));
                     }
                 }
                 "copy_link_text" => {
@@ -5680,7 +5690,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let raw = ui.get_ctx_src_url().to_string();
                     let trimmed = raw.trim();
                     if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
-                        spawn_kestrel_window_with_url(Some("--new-window"), Some(trimmed));
+                        spawn_aurora_window_with_url(Some("--new-window"), Some(trimmed));
                     }
                 }
                 "search_image_lens" => {
@@ -5718,13 +5728,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "open_page_new_window" => {
                     let trimmed = target_url.trim();
                     if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
-                        spawn_kestrel_window_with_url(Some("--new-window"), Some(trimmed));
+                        spawn_aurora_window_with_url(Some("--new-window"), Some(trimmed));
                     }
                 }
                 "open_page_incognito_window" => {
                     let trimmed = target_url.trim();
                     if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
-                        spawn_kestrel_window_with_url(Some("--incognito"), Some(trimmed));
+                        spawn_aurora_window_with_url(Some("--incognito"), Some(trimmed));
                     }
                 }
                 "open_link_split" | "open_image_split" | "open_page_split" => {
@@ -5734,7 +5744,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         _ => target_url,
                     };
                     let trimmed = raw.trim();
-                    if is_safe_openable_url(trimmed) && !trimmed.starts_with("kestrel://") {
+                    if is_safe_openable_url(trimmed) && !trimmed.starts_with("aurora://") {
                         ui.set_split_tabs_enabled(true);
                         ui.set_split_url(SharedString::from(trimmed));
                         if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
@@ -5777,7 +5787,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_toggle_bookmark_requested(move || {
             if let Some(active) = c.tm.active_tab() {
-                if !active.url.starts_with("kestrel://") {
+                if !active.url.starts_with("aurora://") {
                     c.bs.toggle_bookmark(&active.url, &active.title);
                 }
             }
@@ -6147,7 +6157,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(ui) = c.ui() {
                     ui.set_active_panel(SharedString::from(""));
                 }
-                let _ = navigate_active_tab_and_sync(&c, "kestrel://extensions", false);
+                let _ = navigate_active_tab_and_sync(&c, "aurora://extensions", false);
             }
         });
     }
@@ -6859,7 +6869,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_save_startup_url_requested(move |raw_url| {
             let clean = if raw_url.trim().is_empty() {
-                "kestrel://start".to_string()
+                "aurora://start".to_string()
             } else {
                 raw_url.trim().to_string()
             };
@@ -7234,7 +7244,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let normalized =
                 modules::tab_manager::normalize_omnibox_input_with_engine(input.as_str(), &engine);
             if let Some(ui) = c.ui() {
-                if normalized == "kestrel://start" {
+                if normalized == "aurora://start" {
                     c.eng.close_tab_browser("__split_pane__");
                     ui.set_split_url(SharedString::from(""));
                     ui.set_split_can_go_back(false);
@@ -7329,7 +7339,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ui) = c.ui() {
                 let raw = ui.get_split_url().to_string();
                 let target = if raw.trim().is_empty() {
-                    "kestrel://start".to_string()
+                    "aurora://start".to_string()
                 } else {
                     raw
                 };
@@ -7349,7 +7359,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if target != current || c.is_incognito_window {
                 let flag = format!("--profile={}", target);
-                spawn_kestrel_window(Some(&flag));
+                spawn_aurora_window(Some(&flag));
             }
         });
     }
@@ -7390,7 +7400,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 c.sync(&ui, false);
             }
             let flag = format!("--profile={}", id);
-            spawn_kestrel_window(Some(&flag));
+            spawn_aurora_window(Some(&flag));
         });
     }
 
@@ -8167,7 +8177,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ========================================================================
-    // Advanced Site Data Manager (`kestrel://site-data`)
+    // Advanced Site Data Manager (`aurora://site-data`)
     // ========================================================================
     {
         let c = ctx.clone();
@@ -8376,7 +8386,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 c.site_data_state.borrow_mut().expanded.insert(norm);
             }
             if let Some(active) = c.tm.active_tab() {
-                c.nav_and_sync(&ui, &active.id, "kestrel://site-data", false);
+                c.nav_and_sync(&ui, &active.id, "aurora://site-data", false);
             }
         });
     }
@@ -8617,7 +8627,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "reopen-closed" => ui.invoke_reopen_closed_tab_requested(),
                         "cycle-tab" => ui.invoke_cycle_next_tab_requested(),
                         "bookmarks" => {
-                            ui.invoke_navigate_requested(SharedString::from("kestrel://bookmarks"))
+                            ui.invoke_navigate_requested(SharedString::from("aurora://bookmarks"))
                         }
                         "autofill-login" => {
                             if let Some(active) = c.tm.active_tab() {
@@ -8636,16 +8646,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui.invoke_panel_changed(SharedString::from("passwords"));
                         }
                         "extensions" => {
-                            ui.invoke_navigate_requested(SharedString::from("kestrel://extensions"))
+                            ui.invoke_navigate_requested(SharedString::from("aurora://extensions"))
                         }
                         "history" => {
-                            ui.invoke_navigate_requested(SharedString::from("kestrel://history"))
+                            ui.invoke_navigate_requested(SharedString::from("aurora://history"))
                         }
                         "downloads" => {
-                            ui.invoke_navigate_requested(SharedString::from("kestrel://downloads"))
+                            ui.invoke_navigate_requested(SharedString::from("aurora://downloads"))
                         }
                         "settings" => {
-                            ui.invoke_navigate_requested(SharedString::from("kestrel://settings"))
+                            ui.invoke_navigate_requested(SharedString::from("aurora://settings"))
                         }
                         "incognito-tab" => ui.invoke_new_incognito_tab_requested(),
                         "incognito-window" => ui.invoke_new_incognito_window_requested(),
@@ -8684,14 +8694,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     ui.invoke_panel_changed(SharedString::from(""));
                                 }
                                 if let Some(active) = c.tm.active_tab() {
-                                    if !active.url.starts_with("kestrel://") {
+                                    if !active.url.starts_with("aurora://") {
                                         c.eng.focus_tab_browser(&active.id);
                                     }
                                 }
                             } else if ui.get_find_bar_open() {
                                 ui.invoke_close_find_bar_requested();
                                 if let Some(active) = c.tm.active_tab() {
-                                    if !active.url.starts_with("kestrel://") {
+                                    if !active.url.starts_with("aurora://") {
                                         c.eng.focus_tab_browser(&active.id);
                                     }
                                 }
@@ -9353,6 +9363,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             send_webui_reply(&reply, msg);
                             ui_dirty = true;
                         }
+                        WebUiAction::ClearCacheOnly { hosts, reply } => {
+                            let msg = if hosts.is_empty() {
+                                c.eng.clear_cache_only();
+                                "Cleared HTTP cache and Cache Storage globally (cookies & logins preserved).".to_string()
+                            } else {
+                                let count = c.eng.clear_site_cache_only(&hosts);
+                                format!(
+                                    "Cleared cache for {} selected {}.",
+                                    count,
+                                    if count == 1 { "site" } else { "sites" }
+                                )
+                            };
+                            ui.set_site_data_status_banner(SharedString::from(msg.as_str()));
+                            send_webui_reply(&reply, msg);
+                            ui_dirty = true;
+                        }
+                        WebUiAction::ClearCookiesOnly { reply } => {
+                            c.eng.clear_browsing_data(true, false);
+                            let msg = "Cleared all browser cookies (cache & saved data preserved).".to_string();
+                            ui.set_site_data_status_banner(SharedString::from(msg.as_str()));
+                            send_webui_reply(&reply, msg);
+                            ui_dirty = true;
+                        }
                         WebUiAction::SettingsUpdated {
                             dark_mode_changed,
                             privacy_changed,
@@ -9668,7 +9701,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 for ws_req in c.eng.drain_webstore_install_requests() {
                     if ws_req.starts_with("manage:") {
-                        ui.invoke_navigate_requested(SharedString::from("kestrel://extensions"));
+                        ui.invoke_navigate_requested(SharedString::from("aurora://extensions"));
                         ui_dirty = true;
                     } else if modules::extension_host::parse_chromium_store_target(&ws_req).is_some()
                         && !ui.get_store_installing()
@@ -9897,7 +9930,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .unwrap_or_default()
                     };
                     let ctx_internal = resolved_url.is_empty()
-                        || resolved_url.starts_with("kestrel://")
+                        || resolved_url.starts_with("aurora://")
                         || resolved_url.starts_with("about:");
                     let (ctx_back, ctx_fwd, ctx_loading) = if is_split_ctx {
                         (
@@ -10406,7 +10439,7 @@ fn sync_ui_from_state(
             .unwrap_or('K')
             .to_uppercase()
             .to_string();
-        let fav_img = if !t.url.starts_with("kestrel://") {
+        let fav_img = if !t.url.starts_with("aurora://") {
             fc.get_or_fetch_slint_image(t.favicon_url.as_deref(), &t.url)
         } else {
             None
@@ -10641,8 +10674,8 @@ fn sync_ui_from_state(
     }
 
     if let Some(tab) = active {
-        let is_internal = tab.url.starts_with("kestrel://") || tab.url.is_empty();
-        let is_start = tab.url == "kestrel://start" || tab.url.is_empty();
+        let is_internal = tab.url.starts_with("aurora://") || tab.url.is_empty();
+        let is_start = tab.url == "aurora://start" || tab.url.is_empty();
         let prev_tab_id = last_synced_url_tab.borrow().clone();
         let tab_changed = {
             let mut prev = last_synced_url_tab.borrow_mut();
@@ -11029,7 +11062,7 @@ fn sync_ui_from_state(
     let dl_filter = ui.get_downloads_filter().to_string();
     let dl_epoch = ds.change_epoch();
     let downloads_visible = ui.get_active_panel().as_str() == "downloads"
-        || ui.get_active_page_url().as_str() == "kestrel://downloads";
+        || ui.get_active_page_url().as_str() == "aurora://downloads";
     let dl_key = (dl_epoch, dl_filter.clone(), dl_q.clone(), downloads_visible);
     let need_downloads_rebuild = UI_SYNC_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
@@ -11315,7 +11348,7 @@ fn sync_ui_from_state(
         }
     });
     if need_profiles_rebuild {
-        let root_dir = root_kestrel_data_dir();
+        let root_dir = root_aurora_data_dir();
         let profiles: Vec<UserProfileData> = load_profiles_registry(&root_dir)
             .into_iter()
             .map(|p| UserProfileData {

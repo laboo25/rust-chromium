@@ -176,7 +176,7 @@ impl UpdaterModule {
 
     pub fn check_for_updates(&self, repo_slug: &str) {
         let effective_repo = sanitize_github_repo(repo_slug).or_else(|| {
-            option_env!("KESTREL_GITHUB_REPO").and_then(sanitize_github_repo)
+            option_env!("AURORA_GITHUB_REPO").and_then(sanitize_github_repo)
         });
         let Some(repo) = effective_repo else {
             if let Ok(mut g) = self.state.lock() {
@@ -207,7 +207,7 @@ impl UpdaterModule {
                 .build();
             let resp = agent
                 .get(&api_url)
-                .set("User-Agent", &format!("KestrelBrowser/{}", APP_VERSION))
+                .set("User-Agent", &format!("AuroraBrowser/{}", APP_VERSION))
                 .set("Accept", "application/vnd.github+json")
                 .call();
 
@@ -339,7 +339,7 @@ impl UpdaterModule {
 
             let resp = match agent
                 .get(&download_url)
-                .set("User-Agent", &format!("KestrelBrowser/{}", APP_VERSION))
+                .set("User-Agent", &format!("AuroraBrowser/{}", APP_VERSION))
                 .call()
             {
                 Ok(r) => r,
@@ -411,7 +411,7 @@ impl UpdaterModule {
             if !checksum_url.is_empty() && checksum_url.starts_with("https://") {
                 if let Ok(cs_resp) = agent
                     .get(&checksum_url)
-                    .set("User-Agent", &format!("KestrelBrowser/{}", APP_VERSION))
+                    .set("User-Agent", &format!("AuroraBrowser/{}", APP_VERSION))
                     .call()
                 {
                     if let Ok(cs_text) = cs_resp.into_string() {

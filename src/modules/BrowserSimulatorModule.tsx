@@ -164,13 +164,13 @@ const DEFAULT_SIM_SHORTCUTS: SimulatorShortcut[] = [
     subtitle: 'Private search',
   },
   {
-    title: 'Kestrel News',
-    url: 'https://news.kestrel.dev',
+    title: 'Aurora News',
+    url: 'https://news.aurora.dev',
     subtitle: 'Tests MV3 AdBlocker',
   },
   {
     title: 'JSON Endpoint',
-    url: 'https://api.kestrel.dev/manifest.json',
+    url: 'https://api.aurora.dev/manifest.json',
     subtitle: 'Tests JSON Inspector',
   },
   {
@@ -491,7 +491,7 @@ export function BrowserSimulatorModule({
     e.preventDefault();
     const rawUrl = newShortcutUrl.trim();
     if (!rawUrl || shortcuts.length >= 12) return;
-    const normalized = rawUrl.startsWith('http') || rawUrl.startsWith('kestrel://')
+    const normalized = rawUrl.startsWith('http') || rawUrl.startsWith('aurora://')
       ? rawUrl
       : `https://${rawUrl}`;
     const title = newShortcutTitle.trim() || normalized.replace(/^https?:\/\//, '').split('/')[0];
@@ -573,12 +573,12 @@ export function BrowserSimulatorModule({
           )}
           <div className="relative z-10 w-full max-w-2xl space-y-7">
             <div className="flex items-center justify-center gap-2.5">
-              <h1 className="text-2xl font-bold tracking-tight drop-shadow-sm">{APP_NAME}</h1>
+              <h1 className="text-2xl font-bold tracking-tight">{APP_NAME}</h1>
             </div>
 
             <form onSubmit={handleHomeSearch} className="relative mx-auto max-w-xl">
               <div
-                className={`flex h-12 items-center gap-3 rounded-full border px-4 shadow-sm focus-within:border-blue-600 ${
+                className={`flex h-12 items-center gap-3 rounded-full border px-4 shadow-xs focus-within:border-blue-600 ${
                   pageDarkSurface || isVivid
                     ? 'border-slate-700 bg-slate-900/90 text-slate-100'
                     : 'border-slate-200 bg-white text-slate-900'
@@ -604,7 +604,7 @@ export function BrowserSimulatorModule({
               </div>
 
               {homeSearchFocused && (
-                <div className="absolute left-0 right-0 top-14 z-20 rounded-xl border border-hairline bg-surface p-2 shadow-lg text-ink">
+                <div className="absolute left-0 right-0 top-14 z-20 rounded-xl border border-hairline bg-surface p-2 shadow-sm text-ink">
                   {homeSuggestions.length === 0 ? (
                     <p className="px-2.5 py-2 text-xs text-ink-muted">
                       No matching history yet.
@@ -621,15 +621,10 @@ export function BrowserSimulatorModule({
                             setHomeQuery('');
                             setHomeSearchFocused(false);
                           }}
-                          className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-subtle transition-colors"
+                          className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-subtle transition-colors"
                         >
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold text-ink">{s.title}</p>
-                            <p className="truncate font-mono text-token-xs text-ink-muted">{s.url}</p>
-                          </div>
-                          <span className="rounded badge-token-accent px-1.5 py-0.5 text-token-2xs font-semibold shrink-0">
-                            {s.badge}
-                          </span>
+                          <Search className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                          <span className="truncate text-xs font-medium text-ink">{s.title}</span>
                         </button>
                       ))}
                     </div>
@@ -705,7 +700,7 @@ export function BrowserSimulatorModule({
                     setCustomizeOpen(false);
                     setAddShortcutOpen(true);
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-semibold shadow-sm transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-semibold transition-colors ${
                     pageDarkSurface || isVivid
                       ? 'border-slate-700/80 bg-slate-900/80 text-slate-100 hover:border-blue-400/70'
                       : 'border-slate-200 bg-white text-slate-800 hover:border-blue-500/60 hover:bg-slate-50'
@@ -726,9 +721,11 @@ export function BrowserSimulatorModule({
             </div>
           )}
 
-          {/* Floating Bottom-Right Customize Button */}
+          {/* Floating Bottom-Right Minimal Icon-Only Customize Button */}
           <button
             type="button"
+            title="Customize Home Page"
+            aria-label="Customize Home Page"
             onClick={() => {
               setHistoryOpen(false);
               setMenuOpen(false);
@@ -736,16 +733,15 @@ export function BrowserSimulatorModule({
               setAddShortcutOpen(false);
               setCustomizeOpen((prev) => !prev);
             }}
-            className={`absolute right-4 bottom-4 z-10 inline-flex w-auto items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold shadow-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`absolute right-4 bottom-4 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors shrink-0 ${
               customizeOpen
                 ? 'border-[var(--accent-primary)] btn-token-primary'
                 : pageDarkSurface || isVivid
-                  ? 'border-slate-700/80 bg-slate-900/85 text-slate-100 hover:border-blue-400/70'
+                  ? 'border-slate-700/80 bg-slate-900/90 text-slate-100 hover:border-blue-400/70'
                   : 'border-slate-200 bg-white text-slate-800 hover:border-blue-500/60 hover:bg-slate-50'
             }`}
           >
-            <Palette className="h-3.5 w-3.5" />
-            <span>Customize</span>
+            <Palette className="h-4 w-4" />
           </button>
         </div>
       );
@@ -768,7 +764,7 @@ export function BrowserSimulatorModule({
               </div>
               <button
                 type="button"
-                onClick={() => onNavigate('kestrel://start')}
+                onClick={() => onNavigate('aurora://start')}
                 className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors"
               >
                 Open Home Page
@@ -806,7 +802,7 @@ export function BrowserSimulatorModule({
       );
     }
 
-    if (url.includes('news.kestrel.dev')) {
+    if (url.includes('news.aurora.dev')) {
       return (
         <div
           className={`min-h-[440px] p-8 transition-colors duration-150 ${
@@ -816,14 +812,14 @@ export function BrowserSimulatorModule({
           <div className="mx-auto max-w-3xl space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-hairline pb-4">
               <div>
-                <p className="text-xs text-ink-secondary">Kestrel Daily · Tech Briefing</p>
+                <p className="text-xs text-ink-secondary">Aurora Daily · Tech Briefing</p>
                 <h2 className="text-2xl font-bold">
                   Rust & Slint Native Desktop Rendering Benchmarks
                 </h2>
               </div>
               <div className="text-xs font-medium tabular-nums text-ink-secondary">
                 {adBlockActive
-                  ? 'Kestrel Shield: 2 ad frames blocked'
+                  ? 'Aurora Shield: 2 ad frames blocked'
                   : '2 ad requests loaded (Shield Off)'}
               </div>
             </div>
@@ -835,7 +831,7 @@ export function BrowserSimulatorModule({
                     Simulated Third-Party Ad Banner (doubleclick.net)
                   </p>
                   <p className="text-xs text-ink-secondary mt-0.5">
-                    Enable Kestrel Shield AdBlocker in the extension toolbar to filter this node.
+                    Enable Aurora Shield AdBlocker in the extension toolbar to filter this node.
                   </p>
                 </div>
                 <button
@@ -875,7 +871,7 @@ export function BrowserSimulatorModule({
     if (url.includes('manifest.json')) {
       const sampleJson = {
         manifest_version: 3,
-        name: 'Kestrel Shield AdBlocker',
+        name: 'Aurora Shield AdBlocker',
         version: '0.1.0',
         app_target: `v${APP_VERSION}`,
         permissions: ['declarativeNetRequest', 'storage', 'activeTab'],
@@ -927,10 +923,10 @@ export function BrowserSimulatorModule({
           </p>
           <button
             type="button"
-            onClick={() => onNavigate('kestrel://start')}
+            onClick={() => onNavigate('aurora://start')}
             className="rounded-lg border border-hairline px-4 py-2 text-xs font-semibold hover:bg-subtle transition-colors"
           >
-            Return to Kestrel Start
+            Return to Aurora Start
           </button>
         </div>
       </div>
@@ -1049,7 +1045,7 @@ export function BrowserSimulatorModule({
 
             <IconActionButton
               label="New Tab"
-              onClick={() => onNewTab('kestrel://start', 'New Tab')}
+              onClick={() => onNewTab('aurora://start', 'New Tab')}
             >
               <Plus className="h-4 w-4" />
             </IconActionButton>
@@ -1116,7 +1112,7 @@ export function BrowserSimulatorModule({
             </div>
 
             {omniboxFocused && omniboxSuggestions.length > 0 && (
-              <div className="absolute left-0 right-0 top-9 z-30 rounded-xl border border-hairline bg-surface p-2 shadow-lg">
+              <div className="absolute left-0 right-0 top-9 z-30 rounded-xl border border-hairline bg-surface p-2 shadow-sm">
                 <div className="space-y-1">
                   {omniboxSuggestions.map((s) => (
                     <button
@@ -1127,15 +1123,10 @@ export function BrowserSimulatorModule({
                         onNavigate(s.url);
                         setOmniboxFocused(false);
                       }}
-                      className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-subtle transition-colors"
+                      className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-subtle transition-colors"
                     >
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-ink">{s.title}</p>
-                        <p className="truncate font-mono text-token-xs text-ink-muted">{s.url}</p>
-                      </div>
-                      <span className="rounded badge-token-accent px-1.5 py-0.5 text-token-2xs font-semibold shrink-0">
-                        {s.badge}
-                      </span>
+                      <Search className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                      <span className="truncate text-xs font-medium text-ink">{s.title}</span>
                     </button>
                   ))}
                 </div>
@@ -1240,7 +1231,7 @@ export function BrowserSimulatorModule({
 
           {/* Toolbar History Quick Popover */}
           {historyOpen && (
-            <div className="absolute right-20 top-12 z-20 w-80 max-h-[400px] overflow-y-auto rounded-xl border border-hairline bg-surface p-3.5 shadow-lg space-y-2.5">
+            <div className="absolute right-20 top-12 z-20 w-80 max-h-[400px] overflow-y-auto rounded-xl border border-hairline bg-surface p-3.5 shadow-sm space-y-2.5">
               <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
                 <div className="flex items-center gap-2">
                   <Clock className="h-4 w-4 text-blue-600" />
@@ -1320,11 +1311,11 @@ export function BrowserSimulatorModule({
 
           {/* 3-Dot Menu with Bookmarks */}
           {menuOpen && (
-            <div className="absolute right-3 top-12 z-20 w-72 rounded-xl border border-hairline bg-surface p-3 shadow-lg space-y-2">
+            <div className="absolute right-3 top-12 z-20 w-72 rounded-xl border border-hairline bg-surface p-3 shadow-sm space-y-2">
               <button
                 type="button"
                 onClick={() => {
-                  onNewTab('kestrel://start', 'New Tab');
+                  onNewTab('aurora://start', 'New Tab');
                   setMenuOpen(false);
                 }}
                 className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
@@ -1456,7 +1447,7 @@ export function BrowserSimulatorModule({
 
           {/* Extension Popup Surface */}
           {activePopupExt && (
-            <div className="absolute right-3 top-12 z-20 w-72 rounded-xl border border-hairline bg-surface p-4 shadow-lg">
+            <div className="absolute right-3 top-12 z-20 w-72 rounded-xl border border-hairline bg-surface p-4 shadow-sm">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-ink">
@@ -1501,7 +1492,7 @@ export function BrowserSimulatorModule({
 
             {/* Bottom-right Customize Home Page Modal (no search engine selector) */}
             {customizeOpen && (
-              <div className="absolute right-4 bottom-14 z-20 w-[360px] max-w-[calc(100%-2rem)] rounded-xl border border-hairline bg-surface p-3.5 shadow-xl space-y-3">
+              <div className="absolute right-4 bottom-14 z-20 w-[360px] max-w-[calc(100%-2rem)] rounded-xl border border-hairline bg-surface p-3.5 shadow-md space-y-3">
                 <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
                   <div className="flex items-center gap-2">
                     <Palette className="h-4 w-4 text-blue-600" />
@@ -1511,7 +1502,7 @@ export function BrowserSimulatorModule({
                     <button
                       type="button"
                       onClick={() => {
-                        onNavigate('kestrel://customize');
+                        onNavigate('aurora://customize');
                         setCustomizeOpen(false);
                       }}
                       className="text-token-xs font-semibold text-accent hover:underline"
@@ -1548,7 +1539,7 @@ export function BrowserSimulatorModule({
             {/* Dedicated Add Shortcut Modal (separate from Customize) */}
             {addShortcutOpen && (
               <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/25 p-4">
-                <div className="w-full max-w-sm rounded-xl border border-hairline bg-surface p-4 shadow-xl space-y-3">
+                <div className="w-full max-w-sm rounded-xl border border-hairline bg-surface p-4 shadow-md space-y-3">
                   <div className="flex items-center justify-between border-b border-hairline pb-2">
                     <h3 className="text-xs font-semibold text-ink">
                       Add Shortcut ({shortcuts.length}/12)

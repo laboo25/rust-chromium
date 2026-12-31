@@ -209,7 +209,7 @@
     .ap-seg-btn.active {
       background: var(--surface);
       color: var(--accent);
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+      box-shadow: 0 1px 1px rgba(0, 0, 0, 0.06);
     }
     .ap-divider {
       height: 1px;
@@ -893,7 +893,7 @@
     }
 
     function apiFetch(url, opts = {}) {
-      const headers = Object.assign({ "X-Kestrel-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
+      const headers = Object.assign({ "X-Aurora-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
       if (opts.body && !headers["Content-Type"]) {
         headers["Content-Type"] = "application/json";
       }

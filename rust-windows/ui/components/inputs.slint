@@ -117,8 +117,10 @@ export component SvgIconButton inherits Rectangle {
         fill: root.enabled
             ? (root.active
                 ? Theme.accent-primary
-                : ((root.danger && touch.has-hover) ? Theme.status-danger : Theme.text-primary))
-            : Theme.text-muted;
+                : ((root.danger && touch.has-hover)
+                    ? Theme.status-danger
+                    : (touch.has-hover ? Theme.text-primary : Theme.icon-primary)))
+            : Theme.icon-disabled;
         stroke: transparent;
         animate fill { duration: Theme.anim-fast; }
     }
@@ -126,7 +128,7 @@ export component SvgIconButton inherits Rectangle {
 
 export component VectorIcon inherits Rectangle {
     in property <string> icon-commands;
-    in property <color> icon-color: Theme.text-secondary;
+    in property <color> icon-color: Theme.icon-secondary;
     in property <length> icon-size: Theme.icon-sm;
 
     width: Theme.icon-xl;
@@ -157,7 +159,7 @@ export component ToggleSwitch inherits Rectangle {
     height: 22px;
     border-radius: 11px;
     background: checked ? Theme.accent-primary : Theme.control-track-off;
-    opacity: enabled ? 1.0 : 0.5;
+    opacity: enabled ? 1.0 : 0.34;
     animate background { duration: Theme.anim-normal; }
 
     touch := TouchArea {
@@ -384,7 +386,7 @@ export component CompactActionButton inherits Rectangle {
     min-width: borderless ? 32px : 44px;
     height: Theme.btn-height-md;
     border-radius: Theme.radius-sm;
-    opacity: root.enabled ? 1.0 : 0.42;
+    opacity: root.enabled ? 1.0 : 0.34;
     background: danger
         ? (borderless
             ? (touch.has-hover && root.enabled ? Theme.status-danger-subtle : transparent)
@@ -424,18 +426,22 @@ export component CompactActionButton inherits Rectangle {
                 viewbox-width: 24;
                 viewbox-height: 24;
                 commands: root.icon-commands;
-                fill: borderless
-                    ? (danger ? Theme.status-danger : ((primary || active) ? Theme.accent-primary : Theme.text-secondary))
-                    : ((primary || active || danger) ? Theme.text-on-accent : Theme.text-secondary);
+                fill: !root.enabled
+                    ? Theme.icon-disabled
+                    : (borderless
+                        ? (danger ? Theme.status-danger : ((primary || active) ? Theme.accent-primary : Theme.icon-secondary))
+                        : ((primary || active || danger) ? Theme.text-on-accent : Theme.icon-secondary));
                 stroke: transparent;
             }
         }
 
         Text {
             text: label;
-            color: borderless
-                ? (danger ? Theme.status-danger : ((primary || active) ? Theme.accent-primary : Theme.text-primary))
-                : ((primary || active || danger) ? Theme.text-on-accent : Theme.text-primary);
+            color: !root.enabled
+                ? Theme.text-disabled
+                : (borderless
+                    ? (danger ? Theme.status-danger : ((primary || active) ? Theme.accent-primary : Theme.text-primary))
+                    : ((primary || active || danger) ? Theme.text-on-accent : Theme.text-primary));
             font-size: borderless ? Theme.font-ui-sm : Theme.font-ui;
             font-weight: (borderless && !(primary || active)) ? Theme.weight-medium : Theme.weight-semibold;
             horizontal-alignment: center;
@@ -453,9 +459,11 @@ export component CompactActionButton inherits Rectangle {
                 viewbox-width: 24;
                 viewbox-height: 24;
                 commands: root.icon-right-commands;
-                fill: borderless
-                    ? (danger ? Theme.status-danger : ((primary || active) ? Theme.accent-primary : Theme.text-secondary))
-                    : ((primary || active || danger) ? Theme.text-on-accent : Theme.text-secondary);
+                fill: !root.enabled
+                    ? Theme.icon-disabled
+                    : (borderless
+                        ? (danger ? Theme.status-danger : ((primary || active) ? Theme.accent-primary : Theme.icon-secondary))
+                        : ((primary || active || danger) ? Theme.text-on-accent : Theme.icon-secondary));
                 stroke: transparent;
             }
         }
@@ -553,7 +561,7 @@ export component WindowControlButton inherits Rectangle {
         viewbox-width: 24;
         viewbox-height: 24;
         commands: root.icon-commands;
-        fill: touch.has-hover ? (is-close ? Theme.text-on-accent : Theme.text-primary) : Theme.text-secondary;
+        fill: touch.has-hover ? (is-close ? Theme.text-on-accent : Theme.text-primary) : Theme.icon-secondary;
         stroke: transparent;
         animate fill { duration: Theme.anim-fast; }
     }
@@ -580,7 +588,7 @@ export component MenuRowButton inherits Rectangle {
     background: active
         ? Theme.accent-subtle
         : (touch.has-hover && enabled ? Theme.bg-hover-subtle : transparent);
-    opacity: enabled ? 1.0 : 0.42;
+    opacity: enabled ? 1.0 : 0.34;
     animate background { duration: Theme.anim-fast; }
 
     touch := TouchArea {
@@ -610,7 +618,7 @@ export component MenuRowButton inherits Rectangle {
                 viewbox-width: 24;
                 viewbox-height: 24;
                 commands: root.icon-commands;
-                fill: danger ? Theme.status-danger : (active ? Theme.accent-primary : Theme.text-secondary);
+                fill: !enabled ? Theme.icon-disabled : (danger ? Theme.status-danger : (active ? Theme.accent-primary : Theme.icon-secondary));
                 stroke: transparent;
             }
         }
@@ -622,7 +630,7 @@ export component MenuRowButton inherits Rectangle {
 
             Text {
                 text: title;
-                color: danger ? Theme.status-danger : (active ? Theme.accent-primary : Theme.text-primary);
+                color: !enabled ? Theme.text-disabled : (danger ? Theme.status-danger : (active ? Theme.accent-primary : Theme.text-primary));
                 font-size: compact ? Theme.font-ui-sm : Theme.font-ui;
                 font-weight: active ? Theme.weight-semibold : Theme.weight-medium;
                 overflow: elide;

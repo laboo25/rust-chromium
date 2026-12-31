@@ -59,7 +59,7 @@ impl BrowserModule for CrashReporterModule {
 }
 
 pub fn log_dir() -> PathBuf {
-    crate::modules::browser_engine::kestrel_root_data_dir()
+    crate::modules::browser_engine::aurora_root_data_dir()
 }
 
 pub fn reports_dir() -> PathBuf {
@@ -247,7 +247,7 @@ fn save_archived_report(app_version: &str, body: &str, prefix: &str) -> PathBuf 
     let filename = format!("{}-v{}-{}.txt", prefix, safe_ver, unix_secs());
     let path = rdir.join(filename);
     let _ = std::fs::write(&path, body);
-    let _ = std::fs::write(base.join("kestrel-crash-last.txt"), body);
+    let _ = std::fs::write(base.join("aurora-crash-last.txt"), body);
     prune_old_reports(&rdir);
     path
 }
@@ -258,10 +258,10 @@ pub fn collect_previous_crash_report(app_version: &str, primary_window: bool) ->
     let base = log_dir();
     let unseen_flag = base.join("crash-unseen.flag");
     let session_flag = base.join("session-running.flag");
-    let native_path = base.join("kestrel-crash.log");
-    let veh_path = base.join("kestrel-veh-last.log");
-    let panic_path = base.join("kestrel-panic.log");
-    let trace_path = base.join("kestrel-trace.log");
+    let native_path = base.join("aurora-crash.log");
+    let veh_path = base.join("aurora-veh-last.log");
+    let panic_path = base.join("aurora-panic.log");
+    let trace_path = base.join("aurora-trace.log");
 
     let has_unseen = unseen_flag.exists();
     let has_unclean = primary_window && session_flag.exists();
@@ -320,7 +320,7 @@ pub fn collect_previous_crash_report(app_version: &str, primary_window: bool) ->
 /// Returns the latest saved crash report if present, otherwise builds a live diagnostic snapshot.
 pub fn load_latest_or_live_report(app_version: &str) -> CrashReport {
     let base = log_dir();
-    let last_path = base.join("kestrel-crash-last.txt");
+    let last_path = base.join("aurora-crash-last.txt");
     if let Some(body) = read_text_lossy(&last_path) {
         let summary = body
             .lines()
@@ -341,9 +341,9 @@ pub fn load_latest_or_live_report(app_version: &str) -> CrashReport {
     }
 
     let trace_tail =
-        read_text_lossy(&base.join("kestrel-trace.log")).map(|t| tail_lines(&t, TRACE_TAIL_LINES));
+        read_text_lossy(&base.join("aurora-trace.log")).map(|t| tail_lines(&t, TRACE_TAIL_LINES));
     let cef_tail = read_cef_log_tail();
-    let veh = read_text_lossy(&base.join("kestrel-veh-last.log"));
+    let veh = read_text_lossy(&base.join("aurora-veh-last.log"));
     let body = assemble_report_body(
         app_version,
         None,
@@ -359,7 +359,7 @@ pub fn load_latest_or_live_report(app_version: &str) -> CrashReport {
         summary: "No previous crash report recorded. Showing current trace and log output."
             .to_string(),
         body,
-        path: base.join("kestrel-trace.log"),
+        path: base.join("aurora-trace.log"),
         is_crash: false,
     }
 }
@@ -412,7 +412,7 @@ pub fn copy_report_text(text: &str) {
     }
 }
 
-/// Handles `kestrel-browser.exe --show-crash-report <path>` before CEF/Slint init.
+/// Handles `aurora-browser.exe --show-crash-report <path>` before CEF/Slint init.
 /// Returns `true` if the CLI flag was handled and the process should exit immediately.
 pub fn handle_cli_show_report(cli_args: &[String], app_version: &str) -> bool {
     let Some(pos) = cli_args.iter().position(|a| a == "--show-crash-report") else {
@@ -421,11 +421,11 @@ pub fn handle_cli_show_report(cli_args: &[String], app_version: &str) -> bool {
     let passed_path = cli_args.get(pos + 1).map(PathBuf::from);
     let base = log_dir();
 
-    let native = read_text_lossy(&base.join("kestrel-crash.log"));
-    let veh = read_text_lossy(&base.join("kestrel-veh-last.log"));
-    let panic_txt = read_text_lossy(&base.join("kestrel-panic.log"));
+    let native = read_text_lossy(&base.join("aurora-crash.log"));
+    let veh = read_text_lossy(&base.join("aurora-veh-last.log"));
+    let panic_txt = read_text_lossy(&base.join("aurora-panic.log"));
     let trace_tail =
-        read_text_lossy(&base.join("kestrel-trace.log")).map(|t| tail_lines(&t, TRACE_TAIL_LINES));
+        read_text_lossy(&base.join("aurora-trace.log")).map(|t| tail_lines(&t, TRACE_TAIL_LINES));
     let cef_tail = read_cef_log_tail();
 
     let (full_body, saved_path, summary) =
@@ -578,7 +578,7 @@ fn install_panic_logger(app_version: &'static str) {
             msg,
             bt
         );
-        let panic_path = dir.join("kestrel-panic.log");
+        let panic_path = dir.join("aurora-panic.log");
         let _ = std::fs::write(&panic_path, &body);
         let _ = std::fs::write(dir.join("crash-unseen.flag"), "panic\n");
         crate::modules::browser_engine::trace_log(&format!("RUST_PANIC [{}]: {}", loc, msg));
@@ -1062,7 +1062,7 @@ mod win_native {
         }
     }
 
-    unsafe extern "system" fn kestrel_veh_handler(info: *mut WinExceptionPointers) -> i32 {
+    unsafe extern "system" fn aurora_veh_handler(info: *mut WinExceptionPointers) -> i32 {
         if info.is_null() || (*info).exception_record.is_null() {
             return EXCEPTION_CONTINUE_SEARCH;
         }
@@ -1082,7 +1082,7 @@ mod win_native {
         EXCEPTION_CONTINUE_SEARCH
     }
 
-    unsafe extern "system" fn kestrel_unhandled_exception_filter(
+    unsafe extern "system" fn aurora_unhandled_exception_filter(
         info: *mut WinExceptionPointers,
     ) -> i32 {
         if !SEH_SCRATCH.busy.swap(true, Ordering::AcqRel) {
@@ -1099,7 +1099,7 @@ mod win_native {
         }
 
         let prev = PREV_UNHANDLED_FILTER.load(Ordering::Acquire);
-        let self_addr = kestrel_unhandled_exception_filter as usize;
+        let self_addr = aurora_unhandled_exception_filter as usize;
         if prev != 0 && prev != self_addr {
             let prev_fn: ExceptionFilterFn = std::mem::transmute(prev);
             return prev_fn(info);
@@ -1109,8 +1109,8 @@ mod win_native {
 
     pub fn install(app_version: &'static str, dir: &Path) {
         let _ = APP_VERSION_STR.set(app_version);
-        let crash_path = dir.join("kestrel-crash.log");
-        let veh_path = dir.join("kestrel-veh-last.log");
+        let crash_path = dir.join("aurora-crash.log");
+        let veh_path = dir.join("aurora-veh-last.log");
         let flag_path = dir.join("crash-unseen.flag");
 
         let _ = CRASH_LOG_W.set(encode_wide_nul(&crash_path));
@@ -1127,7 +1127,7 @@ mod win_native {
             if !VEH_INSTALLED.swap(true, Ordering::AcqRel) {
                 // `first = 0` runs after handlers like V8's trap handler that resolve benign faults,
                 // while still capturing unhandled fatal exceptions before termination.
-                let _ = AddVectoredExceptionHandler(0, Some(kestrel_veh_handler));
+                let _ = AddVectoredExceptionHandler(0, Some(aurora_veh_handler));
             }
             reinstall_filter();
         }
@@ -1135,9 +1135,9 @@ mod win_native {
 
     pub fn reinstall_filter() {
         unsafe {
-            let prev = SetUnhandledExceptionFilter(Some(kestrel_unhandled_exception_filter));
+            let prev = SetUnhandledExceptionFilter(Some(aurora_unhandled_exception_filter));
             let prev_addr = prev as usize;
-            let self_addr = kestrel_unhandled_exception_filter as usize;
+            let self_addr = aurora_unhandled_exception_filter as usize;
             if prev_addr != 0 && prev_addr != self_addr {
                 PREV_UNHANDLED_FILTER.store(prev_addr, Ordering::Release);
             }

@@ -548,7 +548,7 @@ const STORE_CATALOG: &[StoreExtensionPackage] = &[
         permissions: &["tabs", "storage", "webRequest", "scripting"],
         files: &[],
     },
-    // Instant Built-in Kestrel MV3 Add-ons (offline zero-latency)
+    // Instant Built-in Aurora MV3 Add-ons (offline zero-latency)
     StoreExtensionPackage {
         id: "sample-adblock-alpha",
         cws_id: None,
@@ -619,16 +619,16 @@ if (window.chrome && chrome.tabs) {
   });
 }
 var btn = document.getElementById('toggle');
-var paused = localStorage.getItem('kestrel_shield_paused') === '1';
+var paused = localStorage.getItem('aurora_shield_paused') === '1';
 function render(){ btn.textContent = paused ? 'Resume Protection' : 'Shield Enabled on This Site'; btn.style.background = paused ? '#475569' : '#2563EB'; }
 render();
-btn.onclick = function(){ paused = !paused; localStorage.setItem('kestrel_shield_paused', paused ? '1' : '0'); render(); };
+btn.onclick = function(){ paused = !paused; localStorage.setItem('aurora_shield_paused', paused ? '1' : '0'); render(); };
 </script></body></html>"#,
             ),
         ],
     },
     StoreExtensionPackage {
-        id: "kestrel-dark-reader",
+        id: "aurora-dark-reader",
         cws_id: None,
         source_badge: "Built-in MV3",
         name: "Nightfall Dark Mode",
@@ -686,7 +686,7 @@ if (window.chrome && chrome.tabs) {
         ],
     },
     StoreExtensionPackage {
-        id: "kestrel-utm-cleaner",
+        id: "aurora-utm-cleaner",
         cws_id: None,
         source_badge: "Built-in MV3",
         name: "Link Hygiene & Tracker Stripper",
@@ -746,7 +746,7 @@ if (window.chrome && chrome.tabs) {
         ],
     },
     StoreExtensionPackage {
-        id: "kestrel-reader-focus",
+        id: "aurora-reader-focus",
         cws_id: None,
         source_badge: "Built-in MV3",
         name: "Calm Reader Focus",
@@ -865,7 +865,7 @@ impl ExtensionHostModule {
     }
 
     fn sources_manifest_path(&self) -> PathBuf {
-        self.extensions_dir.join(".kestrel_sources.json")
+        self.extensions_dir.join(".aurora_sources.json")
     }
 
     fn load_source_labels_from_disk(&self) {
@@ -1541,7 +1541,7 @@ impl ExtensionHostModule {
 
             let xml_resp = match agent
                 .get(&check_url)
-                .set("User-Agent", "Mozilla/5.0 KestrelBrowser/131.0")
+                .set("User-Agent", "Mozilla/5.0 AuroraBrowser/131.0")
                 .call()
             {
                 Ok(r) => r,
@@ -1574,7 +1574,7 @@ impl ExtensionHostModule {
             }
             let crx_resp = match agent
                 .get(&codebase_url)
-                .set("User-Agent", "Mozilla/5.0 KestrelBrowser/131.0")
+                .set("User-Agent", "Mozilla/5.0 AuroraBrowser/131.0")
                 .call()
             {
                 Ok(r) => r,
@@ -2006,7 +2006,7 @@ impl ExtensionHostModule {
             .unwrap_or(0)
     }
 
-    /// Kestrel manages extension popups and MV2/MV3 scripts natively inside Alloy viewports.
+    /// Aurora manages extension popups and MV2/MV3 scripts natively inside Alloy viewports.
     /// Explicitly disable CEF 131's Chrome-bootstrap extension subsystem so it never spawns rogue "Chromium" windows.
     pub fn cef_extension_flags(&self) -> Vec<String> {
         vec![
@@ -2713,8 +2713,8 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
 
     format!(
         r#"(function(){{
-  if (window.__kestrelPolyfillLoaded) return;
-  window.__kestrelPolyfillLoaded = true;
+  if (window.__auroraPolyfillLoaded) return;
+  window.__auroraPolyfillLoaded = true;
 
   var EXT_ID = {ext_id_json};
   var EXT_BASE = {ext_base_json};
@@ -2754,7 +2754,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     title: {tab_title_json},
     favIconUrl: ''
   }};
-  window.__kestrelActiveTab = ACTIVE_TAB;
+  window.__auroraActiveTab = ACTIVE_TAB;
 
   function cloneVal(v){{
     if (v === undefined) return undefined;
@@ -3075,7 +3075,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
 
   try {{
     if (typeof BroadcastChannel !== 'undefined') {{
-      busChannel = new BroadcastChannel('kestrel_ext_bus_' + EXT_ID);
+      busChannel = new BroadcastChannel('aurora_ext_bus_' + EXT_ID);
       busChannel.onmessage = function(m){{ handleBusEvent(m.data); }};
     }}
   }} catch(_e) {{}}
@@ -3255,7 +3255,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
 
   // --- chrome.storage ---
   var storageOnChanged = makeEvent();
-  var lsPrefix = 'kestrel_ext_' + EXT_ID + '_';
+  var lsPrefix = 'aurora_ext_' + EXT_ID + '_';
   function makeStorageArea(areaName, initialObj, persist){{
     var mem = {{}};
     if (persist) {{
@@ -4238,7 +4238,7 @@ pub fn build_extension_polyfill_js(ctx: &ExtensionPolyfillContext<'_>) -> String
     window.self = window;
     if (typeof window.importScripts !== 'function') {{
       window.importScripts = function(){{
-        var bgDir = typeof window.__kestrelBgDir === 'string' ? window.__kestrelBgDir : '';
+        var bgDir = typeof window.__auroraBgDir === 'string' ? window.__auroraBgDir : '';
         for (var i = 0; i < arguments.length; i++) {{
           try {{
             var rawArg = String(arguments[i] || '');
@@ -5383,7 +5383,7 @@ fn extract_crx_or_zip_to_dir(bytes: &[u8], dest_dir: &Path) -> Result<(), String
     }
     let strip_first_component = !has_root_manifest && !multiple_roots && single_prefix.is_some();
 
-    let staging_dir = dest_dir.with_extension("kestrel_staging");
+    let staging_dir = dest_dir.with_extension("aurora_staging");
     if staging_dir.exists() {
         let _ = fs::remove_dir_all(&staging_dir);
     }

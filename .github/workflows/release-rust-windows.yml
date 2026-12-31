@@ -34,10 +34,10 @@ jobs:
           $core = ($version -split '-')[0]
           $viVersion = "$core.0"
           $isPrerelease = if ($version -match '-') { "true" } else { "false" }
-          $artifact = "kestrel-browser-windows-x64-v$version"
-          $setupExe = "kestrel-browser-setup-windows-x64-v$version.exe"
-          $portableExe = "kestrel-browser-portable-windows-x64-v$version.exe"
-          $checksumFile = "kestrel-browser-windows-x64-v$version.sha256.txt"
+          $artifact = "aurora-browser-windows-x64-v$version"
+          $setupExe = "aurora-browser-setup-windows-x64-v$version.exe"
+          $portableExe = "aurora-browser-portable-windows-x64-v$version.exe"
+          $checksumFile = "aurora-browser-windows-x64-v$version.sha256.txt"
 
           echo "version=$version" >> $env:GITHUB_OUTPUT
           echo "vi_version=$viVersion" >> $env:GITHUB_OUTPUT
@@ -192,12 +192,12 @@ jobs:
           $setupPath = Join-Path $rootDir $setupExe
           $portablePath = Join-Path $rootDir $portableExe
           $checksumPath = Join-Path $rootDir $checksumFile
-          $nsiScript = Join-Path $rootDir "installer\kestrel.nsi"
-          $portableNsiScript = Join-Path $rootDir "installer\kestrel_portable.nsi"
+          $nsiScript = Join-Path $rootDir "installer\aurora.nsi"
+          $portableNsiScript = Join-Path $rootDir "installer\aurora_portable.nsi"
           $iconFile = Join-Path $rootDir "assets\aurora.ico"
 
-          if (-not (Test-Path (Join-Path $rootDir "target\release\kestrel-browser.exe"))) {
-            throw "Built executable not found at target\release\kestrel-browser.exe"
+          if (-not (Test-Path (Join-Path $rootDir "target\release\aurora-browser.exe"))) {
+            throw "Built executable not found at target\release\aurora-browser.exe"
           }
           if (-not (Test-Path $nsiScript)) {
             throw "NSIS installer script missing: $nsiScript"
@@ -209,7 +209,7 @@ jobs:
           if (Test-Path $outDir) { Remove-Item $outDir -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-          Copy-Item (Join-Path $rootDir "target\release\kestrel-browser.exe") $outDir -Force
+          Copy-Item (Join-Path $rootDir "target\release\aurora-browser.exe") $outDir -Force
           Copy-Item (Join-Path $rootDir "VERSION") $outDir -Force
           if (Test-Path (Join-Path $rootDir "extensions")) {
             Copy-Item (Join-Path $rootDir "extensions") (Join-Path $outDir "extensions") -Recurse -Force
@@ -237,10 +237,10 @@ jobs:
             "HOW TO USE:"
             "1. Setup Installer: Run $setupExe (no admin required, creates shortcuts & Uninstall.exe)."
             "2. Portable Single-File EXE: Run $portableExe directly (no install, zero Registry writes,"
-            "   saves profile data in KestrelBrowserData\ beside the EXE)."
+            "   saves profile data in AuroraBrowserData\ beside the EXE)."
             "3. Portable Folder ZIP: Extract ALL files from $artifact.zip into one folder and"
-            "   double-click kestrel-browser.exe (includes portable.flag so data stays in .\data\)."
-            "   Keep libcef.dll, *.pak, *.dat, and locales/ in the same folder as kestrel-browser.exe."
+            "   double-click aurora-browser.exe (includes portable.flag so data stays in .\data\)."
+            "   Keep libcef.dll, *.pak, *.dat, and locales/ in the same folder as aurora-browser.exe."
           ) | Set-Content -Path (Join-Path $outDir "README-WINDOWS.txt") -Encoding UTF8
 
           if (-not (Test-Path (Join-Path $outDir "libcef.dll")) -or -not (Test-Path (Join-Path $outDir "icudtl.dat"))) {
@@ -346,13 +346,13 @@ jobs:
             }
           }
 
-          $notesFile = Join-Path $env:RUNNER_TEMP "kestrel-release-notes.md"
+          $notesFile = Join-Path $env:RUNNER_TEMP "aurora-release-notes.md"
           @(
             "Automated Windows x64 build for **Aurora Browser** (``$tag``)."
             ""
             "### Downloads"
             "- **Windows Setup Installer (Recommended, no admin needed):** ``$setupExe``"
-            "- **Portable Single-File EXE Bundle (No install, data in KestrelBrowserData\\):** ``$portableExe``"
+            "- **Portable Single-File EXE Bundle (No install, data in AuroraBrowserData\\):** ``$portableExe``"
             "- **Portable Folder ZIP (Extract & run with portable.flag):** ``$zipFile``"
             "- **SHA-256 Checksums:** ``$checksumFile``"
             ""

@@ -6,7 +6,7 @@ fn main() {
     let version = std::fs::read_to_string("VERSION")
         .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
     let clean_version = version.trim();
-    println!("cargo:rustc-env=KESTREL_APP_VERSION={}", clean_version);
+    println!("cargo:rustc-env=AURORA_APP_VERSION={}", clean_version);
 
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let mut res = winresource::WindowsResource::new();
@@ -14,7 +14,7 @@ fn main() {
         res.set("ProductName", "Aurora Browser");
         res.set("CompanyName", "Aurora Browser Contributors");
         res.set("FileDescription", "Aurora Browser");
-        res.set("OriginalFilename", "kestrel-browser.exe");
+        res.set("OriginalFilename", "aurora-browser.exe");
         res.set("InternalName", "aurora-browser");
         res.set("FileVersion", clean_version);
         res.set("ProductVersion", clean_version);

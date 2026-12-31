@@ -34,13 +34,13 @@ import {
   isInternalUrl,
 } from './registry/version';
 
-const HISTORY_STORAGE_KEY = 'kestrel-sim-history-v1';
+const HISTORY_STORAGE_KEY = 'aurora-sim-history-v1';
 
 const SEED_HISTORY: HistoryEntry[] = [
   {
     id: 'hist-seed-1',
-    url: 'https://news.kestrel.dev',
-    title: 'Kestrel Daily',
+    url: 'https://news.aurora.dev',
+    title: 'Aurora Daily',
     visitedAt: Date.now() - 12 * 60_000,
     visitCount: 3,
   },
@@ -53,7 +53,7 @@ const SEED_HISTORY: HistoryEntry[] = [
   },
   {
     id: 'hist-seed-3',
-    url: 'https://api.kestrel.dev/manifest.json',
+    url: 'https://api.aurora.dev/manifest.json',
     title: 'manifest.json',
     visitedAt: Date.now() - 2 * 86_400_000,
     visitCount: 1,
@@ -65,7 +65,7 @@ function deriveTitleFromUrl(url: string): string {
   if (url === internalUrl('history')) return `${APP_NAME} History`;
   if (url === internalUrl('site-data')) return 'Site Data & Cookies';
   if (url === internalUrl('customize')) return 'Customize Home Page';
-  if (url.includes('news.kestrel.dev')) return 'Kestrel Daily';
+  if (url.includes('news.aurora.dev')) return 'Aurora Daily';
   if (url.includes('manifest.json')) return 'manifest.json';
   if (url.includes('docs.slint-cef.dev')) return 'Slint + CEF Docs';
   try {
@@ -83,20 +83,20 @@ export default function App() {
   const [tabs, setTabs] = useState<BrowserTab[]>([
     {
       id: 'tab-1',
-      title: 'Kestrel Start',
-      url: 'kestrel://start',
+      title: 'Aurora Start',
+      url: 'aurora://start',
       pinned: false,
       loading: false,
-      history: ['kestrel://start'],
+      history: ['aurora://start'],
       historyIndex: 0,
     },
     {
       id: 'tab-2',
-      title: 'Kestrel Daily',
-      url: 'https://news.kestrel.dev',
+      title: 'Aurora Daily',
+      url: 'https://news.aurora.dev',
       pinned: false,
       loading: false,
-      history: ['https://news.kestrel.dev'],
+      history: ['https://news.aurora.dev'],
       historyIndex: 0,
     },
   ]);
@@ -104,7 +104,7 @@ export default function App() {
   const [extensions, setExtensions] =
     useState<ChromiumExtension[]>(INITIAL_EXTENSIONS);
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([
-    { url: 'https://news.kestrel.dev', title: 'Kestrel Daily' },
+    { url: 'https://news.aurora.dev', title: 'Aurora Daily' },
   ]);
   const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>(() => {
     try {
@@ -136,7 +136,7 @@ export default function App() {
     }
   }, [historyEntries]);
 
-  const handleNewTab = (url = 'kestrel://start', title?: string) => {
+  const handleNewTab = (url = 'aurora://start', title?: string) => {
     const id = `tab-${Date.now().toString(36)}`;
     const resolvedTitle = title ?? deriveTitleFromUrl(url);
     setTabs((prev) => [
@@ -172,7 +172,7 @@ export default function App() {
   };
 
   const handleNavigate = (url: string) => {
-    if (url.includes('news.kestrel.dev')) {
+    if (url.includes('news.aurora.dev')) {
       setExtensions((prev) =>
         prev.map((e) =>
           e.effectType === 'adblock' && e.enabled

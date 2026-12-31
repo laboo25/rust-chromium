@@ -58,7 +58,7 @@ const PASSPHRASE_WORDS: &[&str] = &[
     "copper", "coral", "cosmos", "crystal", "cypress", "dawn", "delta", "desert", "drift", "dune",
     "echo", "ember", "falcon", "fjord", "flame", "forest", "fossil", "frost", "galaxy", "garden",
     "glacier", "granite", "grove", "harbor", "harvest", "hazel", "horizon", "indigo", "island", "ivory",
-    "jasper", "juniper", "kestrel", "lagoon", "lantern", "laurel", "lemon", "linen", "lotus", "lunar",
+    "jasper", "juniper", "aurora", "lagoon", "lantern", "laurel", "lemon", "linen", "lotus", "lunar",
     "magnet", "maple", "marble", "meadow", "meteor", "mineral", "mirror", "monolith", "moss", "nebula",
     "nectar", "nimbus", "north", "oak", "obsidian", "ocean", "olive", "onyx", "opal", "orbit",
     "orchid", "origin", "osprey", "otter", "oxygen", "palm", "pebble", "pepper", "petal", "phoenix",
@@ -514,8 +514,8 @@ fn aes256_ctr_xor(key: &[u8; 32], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) fn encrypt_etm(master_key: &[u8; 32], plaintext: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let mut enc_key = hmac_sha256(master_key, b"kestrel-pm-enc-v1");
-    let mut mac_key = hmac_sha256(master_key, b"kestrel-pm-mac-v1");
+    let mut enc_key = hmac_sha256(master_key, b"aurora-pm-enc-v1");
+    let mut mac_key = hmac_sha256(master_key, b"aurora-pm-mac-v1");
     let iv = random_bytes_16();
     let ciphertext = aes256_ctr_xor(&enc_key, &iv, plaintext);
     let mut mac_input = Vec::with_capacity(4 + 16 + ciphertext.len());
@@ -537,8 +537,8 @@ pub(crate) fn decrypt_etm(
     if iv.len() != 16 || mac.len() != 32 {
         return Err("Corrupted vault envelope".to_string());
     }
-    let mut enc_key = hmac_sha256(master_key, b"kestrel-pm-enc-v1");
-    let mut mac_key = hmac_sha256(master_key, b"kestrel-pm-mac-v1");
+    let mut enc_key = hmac_sha256(master_key, b"aurora-pm-enc-v1");
+    let mut mac_key = hmac_sha256(master_key, b"aurora-pm-mac-v1");
     let mut mac_input = Vec::with_capacity(4 + 16 + ciphertext.len());
     mac_input.extend_from_slice(&VAULT_FILE_VERSION.to_be_bytes());
     mac_input.extend_from_slice(iv);
@@ -619,7 +619,7 @@ mod win_dpapi {
                 cb_data: 0,
                 pb_data: std::ptr::null_mut(),
             };
-            let desc = wide_nul("Kestrel Browser Vault Key");
+            let desc = wide_nul("Aurora Browser Vault Key");
             let ok = crypt_protect(
                 &input,
                 desc.as_ptr(),
@@ -2164,7 +2164,7 @@ impl PasswordStoreModule {
         Ok(out)
     }
 
-    /// Imports RFC 4180 CSV from Chrome / Edge / Brave / Firefox / Kestrel exports.
+    /// Imports RFC 4180 CSV from Chrome / Edge / Brave / Firefox / Aurora exports.
     pub fn import_csv(&self, csv_text: &str) -> Result<ImportResult, String> {
         let rows = parse_csv(csv_text);
         if rows.is_empty() {

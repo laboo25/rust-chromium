@@ -1,8 +1,8 @@
 ; Aurora Browser — Free & Open-Source Single-File Portable EXE Bundle (NSIS 3)
-; Packages kestrel-browser.exe + all Chromium/CEF 131 runtime DLLs/resources into
+; Packages aurora-browser.exe + all Chromium/CEF 131 runtime DLLs/resources into
 ; ONE standalone executable. Writes zero Registry keys, zero Start Menu entries,
 ; and zero Add/Remove Programs entries. User data stays beside the portable EXE
-; in KestrelBrowserData\ whenever the folder is writable (USB / portable folder).
+; in AuroraBrowserData\ whenever the folder is writable (USB / portable folder).
 
 Unicode True
 RequestExecutionLevel user
@@ -13,16 +13,16 @@ XPStyle on
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.9.1"
+  !define APP_VERSION "0.11.0"
 !endif
 !ifndef APP_VI_VERSION
-  !define APP_VI_VERSION "0.9.1.0"
+  !define APP_VI_VERSION "0.11.0.0"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "..\dist\portable"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "..\kestrel-browser-portable-windows-x64-v${APP_VERSION}.exe"
+  !define OUT_FILE "..\aurora-browser-portable-windows-x64-v${APP_VERSION}.exe"
 !endif
 !ifndef ICON_FILE
   !define ICON_FILE "..\assets\aurora.ico"
@@ -54,12 +54,12 @@ Var ExtraParams
 Var ProbeFile
 
 Function .onInit
-  StrCpy $RuntimeDir "$TEMP\KestrelBrowserPortable-v${APP_VERSION}"
-  StrCpy $VersionMarker "$RuntimeDir\.kestrel-portable-version"
+  StrCpy $RuntimeDir "$TEMP\AuroraBrowserPortable-v${APP_VERSION}"
+  StrCpy $VersionMarker "$RuntimeDir\.aurora-portable-version"
 
   ; Prefer storing user data beside the portable EXE when that folder is writable.
-  StrCpy $DataDir "$EXEDIR\KestrelBrowserData"
-  StrCpy $ProbeFile "$EXEDIR\.kestrel_write_probe_$HWNDPARENT.tmp"
+  StrCpy $DataDir "$EXEDIR\AuroraBrowserData"
+  StrCpy $ProbeFile "$EXEDIR\.aurora_write_probe_$HWNDPARENT.tmp"
   ClearErrors
   FileOpen $0 "$ProbeFile" w
   IfErrors use_temp_data
@@ -67,7 +67,7 @@ Function .onInit
     Delete "$ProbeFile"
     Goto data_dir_ready
   use_temp_data:
-    StrCpy $DataDir "$TEMP\KestrelBrowserPortable-data"
+    StrCpy $DataDir "$TEMP\AuroraBrowserPortable-data"
   data_dir_ready:
 FunctionEnd
 
@@ -82,7 +82,7 @@ Section "PortableLaunch"
   FileRead $0 $1
   FileClose $0
   StrCmp $1 "${APP_VERSION}" 0 extract_runtime
-  IfFileExists "$RuntimeDir\kestrel-browser.exe" 0 extract_runtime
+  IfFileExists "$RuntimeDir\aurora-browser.exe" 0 extract_runtime
   IfFileExists "$RuntimeDir\libcef.dll" launch_app extract_runtime
 
   extract_runtime:
@@ -104,5 +104,5 @@ Section "PortableLaunch"
     CreateDirectory "$DataDir"
     ${GetParameters} $ExtraParams
     SetOutPath "$RuntimeDir"
-    Exec '"$RuntimeDir\kestrel-browser.exe" --portable "--data-dir=$DataDir" $ExtraParams'
+    Exec '"$RuntimeDir\aurora-browser.exe" --portable "--data-dir=$DataDir" $ExtraParams'
 SectionEnd

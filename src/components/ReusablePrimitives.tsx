@@ -125,7 +125,7 @@ export function ActionButton({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)] disabled:opacity-45 disabled:cursor-not-allowed ${variantClass} ${sizeClass} ${className}`}
+      className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)] disabled:opacity-35 disabled:cursor-not-allowed ${variantClass} ${sizeClass} ${className}`}
     >
       {children}
     </button>
@@ -171,10 +171,10 @@ export function IconActionButton({
       onClick={onClick}
       className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors duration-150 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent-primary)] ${
         disabled
-          ? 'cursor-not-allowed text-ink-muted opacity-40'
+          ? 'cursor-not-allowed text-[var(--icon-disabled)]'
           : active
             ? 'badge-token-accent'
-            : 'text-ink-secondary hover:bg-subtle hover:text-ink'
+            : 'text-[var(--icon-primary)] hover:bg-subtle hover:text-ink'
       }`}
     >
       {children}

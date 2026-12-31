@@ -61,11 +61,11 @@ pub struct ChromiumConfig {
     pub cleanup_dir_on_shutdown: Option<PathBuf>,
 }
 
-/// Resolves and caches the authoritative root data directory for Kestrel Browser.
+/// Resolves and caches the authoritative root data directory for Aurora Browser.
 /// Honors `--data-dir=<path>`, `--portable`, or a `portable.flag` file beside
 /// the executable so both portable editions stay self-contained without writing
 /// to `%LOCALAPPDATA%`.
-pub fn kestrel_root_data_dir() -> PathBuf {
+pub fn aurora_root_data_dir() -> PathBuf {
     static CACHED_ROOT_DIR: OnceLock<PathBuf> = OnceLock::new();
     CACHED_ROOT_DIR
         .get_or_init(|| {
@@ -88,7 +88,7 @@ pub fn kestrel_root_data_dir() -> PathBuf {
             }
             dirs::data_local_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
-                .join("KestrelBrowser")
+                .join("AuroraBrowser")
         })
         .clone()
 }
@@ -122,15 +122,15 @@ pub fn portable_data_dir_arg() -> Option<&'static str> {
 fn trace_log_path() -> &'static PathBuf {
     static CACHED_TRACE_PATH: OnceLock<PathBuf> = OnceLock::new();
     CACHED_TRACE_PATH.get_or_init(|| {
-        let log_dir = kestrel_root_data_dir();
+        let log_dir = aurora_root_data_dir();
         let _ = std::fs::create_dir_all(&log_dir);
-        log_dir.join("kestrel-trace.log")
+        log_dir.join("aurora-trace.log")
     })
 }
 
 impl Default for ChromiumConfig {
     fn default() -> Self {
-        let base = kestrel_root_data_dir();
+        let base = aurora_root_data_dir();
         // CEF requires cache_path to equal or be a child directory of root_cache_path (user_data_dir).
         let user_data_dir = base.join("UserData");
         let cache_path = user_data_dir.join("Default");
@@ -151,10 +151,10 @@ impl ChromiumConfig {
     pub fn for_cli(incognito: bool, new_window: bool, profile_id: &str) -> Self {
         let mut cfg = Self::default();
         let safe_profile = crate::modules::settings_store::sanitize_profile_id(profile_id);
-        let base = kestrel_root_data_dir();
+        let base = aurora_root_data_dir();
         if incognito {
             let temp_root = std::env::temp_dir().join(format!(
-                "KestrelIncognito_{}_{}",
+                "AuroraIncognito_{}_{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -194,7 +194,7 @@ impl ChromiumConfig {
     }
 }
 
-/// Appends a lightweight diagnostic breadcrumb to `<root_data_dir>\kestrel-trace.log`.
+/// Appends a lightweight diagnostic breadcrumb to `<root_data_dir>\aurora-trace.log`.
 /// Never panics and ignores I/O failures so it is safe to invoke during launch and crash paths.
 pub fn trace_log(stage: &str) {
     let path = trace_log_path();
@@ -511,7 +511,7 @@ fn pm_bridge_prefix() -> &'static str {
     PM_BRIDGE_PREFIX
         .get_or_init(|| {
             let id = uuid::Uuid::new_v4().as_simple().to_string();
-            format!("__KESTREL_PM_{}__:", id)
+            format!("__AURORA_PM_{}__:", id)
         })
         .as_str()
 }
@@ -522,7 +522,7 @@ fn ctx_link_bridge_prefix() -> &'static str {
     CTX_LINK_BRIDGE_PREFIX
         .get_or_init(|| {
             let id = uuid::Uuid::new_v4().as_simple().to_string();
-            format!("__KESTREL_CTX_LINK_{}__:", id)
+            format!("__AURORA_CTX_LINK_{}__:", id)
         })
         .as_str()
 }
@@ -533,7 +533,7 @@ fn media_bridge_prefix() -> &'static str {
     MEDIA_BRIDGE_PREFIX
         .get_or_init(|| {
             let id = uuid::Uuid::new_v4().as_simple().to_string();
-            format!("__KESTREL_MEDIA_{}__:", id)
+            format!("__AURORA_MEDIA_{}__:", id)
         })
         .as_str()
 }
@@ -544,14 +544,14 @@ fn site_info_bridge_prefix() -> &'static str {
     SITE_INFO_BRIDGE_PREFIX
         .get_or_init(|| {
             let id = uuid::Uuid::new_v4().as_simple().to_string();
-            format!("__KESTREL_SITE_INFO_{}__:", id)
+            format!("__AURORA_SITE_INFO_{}__:", id)
         })
         .as_str()
 }
 
 fn build_site_details_inspector_js() -> String {
     let prefix_json = serde_json::to_string(site_info_bridge_prefix())
-        .unwrap_or_else(|_| "\"__KESTREL_SITE_INFO__:\"".to_string());
+        .unwrap_or_else(|_| "\"__AURORA_SITE_INFO__:\"".to_string());
     format!(
         r##"(function(){{try{{
             var P={prefix};
@@ -708,10 +708,10 @@ fn build_site_details_inspector_js() -> String {
 
 fn build_media_observer_js() -> String {
     let prefix_json =
-        serde_json::to_string(media_bridge_prefix()).unwrap_or_else(|_| "\"__KESTREL_MEDIA__:\"".to_string());
+        serde_json::to_string(media_bridge_prefix()).unwrap_or_else(|_| "\"__AURORA_MEDIA__:\"".to_string());
     format!(
         "(function(){{try{{\
-         if(window.__kestrelMediaInit)return;window.__kestrelMediaInit=true;\
+         if(window.__auroraMediaInit)return;window.__auroraMediaInit=true;\
          var P={prefix};\
          var last='';\
          function report(){{\
@@ -884,10 +884,10 @@ fn format_popup_window_title(title: &str, origin: &str) -> String {
     let clean_title = title.trim();
     let clean_origin = origin.trim();
     match (clean_title.is_empty(), clean_origin.is_empty()) {
-        (false, false) => format!("{} — {} (Kestrel)", clean_title, clean_origin),
-        (false, true) => format!("{} — Kestrel", clean_title),
-        (true, false) => format!("{} — Kestrel", clean_origin),
-        (true, true) => "Kestrel".to_string(),
+        (false, false) => format!("{} — {} (Aurora)", clean_title, clean_origin),
+        (false, true) => format!("{} — Aurora", clean_title),
+        (true, false) => format!("{} — Aurora", clean_origin),
+        (true, true) => "Aurora".to_string(),
     }
 }
 
@@ -1080,7 +1080,7 @@ fn build_net_error_page_data_url(
         icon_color = icon_color,
     );
     format!(
-        "data:text/html;charset=utf-8;base64,{}#kestrel-error",
+        "data:text/html;charset=utf-8;base64,{}#aurora-error",
         base64_encode(html.as_bytes())
     )
 }
@@ -1090,12 +1090,12 @@ fn build_net_error_page_data_url(
 // ============================================================================
 
 #[repr(C)]
-struct KestrelApp {
+struct AuroraApp {
     raw: CefApp,
     ref_count: AtomicUsize,
 }
 
-impl KestrelApp {
+impl AuroraApp {
     fn new_raw() -> *mut CefApp {
         let boxed = Box::new(Self {
             raw: CefApp {
@@ -1122,7 +1122,7 @@ unsafe extern "system" fn app_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelApp);
+    let this = &*(base as *const AuroraApp);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -1130,7 +1130,7 @@ unsafe extern "system" fn app_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelApp;
+    let this = base as *mut AuroraApp;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -1143,7 +1143,7 @@ unsafe extern "system" fn app_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelApp);
+    let this = &*(base as *const AuroraApp);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -1151,7 +1151,7 @@ unsafe extern "system" fn app_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelApp);
+    let this = &*(base as *const AuroraApp);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -1237,7 +1237,7 @@ unsafe extern "system" fn app_on_before_command_line_processing(
             "disable-component-extensions-with-background-pages",
             // Keep native Windows 11 DirectComposition active for CEF 131 WS_CHILD swapchains;
             // disabling it breaks ANGLE/D3D11 presentation and can punch transparent holes
-            // through borderless hosts to windows behind Kestrel.
+            // through borderless hosts to windows behind Aurora.
             // Reduce idle background CPU/network overhead in embedded browser sessions.
             "disable-background-networking",
             "disable-component-update",
@@ -1256,7 +1256,7 @@ unsafe extern "system" fn app_on_before_command_line_processing(
 }
 
 #[repr(C)]
-struct KestrelLifeSpanHandler {
+struct AuroraLifeSpanHandler {
     raw: CefLifeSpanHandler,
     ref_count: AtomicUsize,
     tab_id: String,
@@ -1264,7 +1264,7 @@ struct KestrelLifeSpanHandler {
     initially_visible: bool,
 }
 
-impl KestrelLifeSpanHandler {
+impl AuroraLifeSpanHandler {
     fn new_raw(tab_id: String, is_incognito: bool, initially_visible: bool) -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefLifeSpanHandler {
@@ -1294,7 +1294,7 @@ unsafe extern "system" fn lsh_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelLifeSpanHandler);
+    let this = &*(base as *const AuroraLifeSpanHandler);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -1302,7 +1302,7 @@ unsafe extern "system" fn lsh_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelLifeSpanHandler;
+    let this = base as *mut AuroraLifeSpanHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -1315,7 +1315,7 @@ unsafe extern "system" fn lsh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelLifeSpanHandler);
+    let this = &*(base as *const AuroraLifeSpanHandler);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -1323,7 +1323,7 @@ unsafe extern "system" fn lsh_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelLifeSpanHandler);
+    let this = &*(base as *const AuroraLifeSpanHandler);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -1344,7 +1344,7 @@ unsafe extern "system" fn lsh_on_before_popup(
     no_javascript_access: *mut c_int,
 ) -> c_int {
     let url = cef_string_to_rust(target_url);
-    if let Some(install_req) = extract_kestrel_install_request(&url) {
+    if let Some(install_req) = extract_aurora_install_request(&url) {
         if let Ok(mut shared) = shared_state().lock() {
             shared.pending_webstore_installs.push(install_req);
         }
@@ -1448,7 +1448,7 @@ unsafe extern "system" fn lsh_on_before_popup(
         if !no_javascript_access.is_null() {
             *no_javascript_access = 0;
         }
-        *client = KestrelClient::new_raw_with_options(popup_tab_id, inc, true);
+        *client = AuroraClient::new_raw_with_options(popup_tab_id, inc, true);
         return 0;
     }
 
@@ -1470,7 +1470,7 @@ unsafe extern "system" fn lsh_on_after_created(
     if self_.is_null() || browser.is_null() {
         return;
     }
-    let this = &*(self_ as *const KestrelLifeSpanHandler);
+    let this = &*(self_ as *const AuroraLifeSpanHandler);
     let tab_id = this.tab_id.clone();
     let handler_incognito = this.is_incognito;
     let initially_visible = this.initially_visible;
@@ -1669,7 +1669,7 @@ unsafe extern "system" fn lsh_do_close(
     browser: *mut CefBrowser,
 ) -> c_int {
     if !self_.is_null() {
-        let this = &*(self_ as *const KestrelLifeSpanHandler);
+        let this = &*(self_ as *const AuroraLifeSpanHandler);
         if this.tab_id == "__devtools__" || this.tab_id.starts_with("__popup_") {
             return 0;
         }
@@ -1843,12 +1843,12 @@ unsafe extern "system" fn lsh_on_before_close(
 }
 
 #[repr(C)]
-struct KestrelLoadHandler {
+struct AuroraLoadHandler {
     raw: CefLoadHandler,
     ref_count: AtomicUsize,
 }
 
-impl KestrelLoadHandler {
+impl AuroraLoadHandler {
     fn new_raw() -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefLoadHandler {
@@ -1873,7 +1873,7 @@ unsafe extern "system" fn lh_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelLoadHandler);
+    let this = &*(base as *const AuroraLoadHandler);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -1881,7 +1881,7 @@ unsafe extern "system" fn lh_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelLoadHandler;
+    let this = base as *mut AuroraLoadHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -1894,7 +1894,7 @@ unsafe extern "system" fn lh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelLoadHandler);
+    let this = &*(base as *const AuroraLoadHandler);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -1902,7 +1902,7 @@ unsafe extern "system" fn lh_has_at_least_one_ref(base: *mut CefBaseRefCounted) 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelLoadHandler);
+    let this = &*(base as *const AuroraLoadHandler);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -1936,7 +1936,7 @@ unsafe extern "system" fn lh_on_loading_state_change(
 }
 
 #[repr(C)]
-struct KestrelNavEntryVisitor {
+struct AuroraNavEntryVisitor {
     raw: CefNavigationEntryVisitor,
     ref_count: AtomicUsize,
     entries: Vec<String>,
@@ -1944,7 +1944,7 @@ struct KestrelNavEntryVisitor {
     error_tab_url: Option<String>,
 }
 
-impl KestrelNavEntryVisitor {
+impl AuroraNavEntryVisitor {
     fn new_raw(error_tab_url: Option<String>) -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefNavigationEntryVisitor {
@@ -1969,7 +1969,7 @@ unsafe extern "system" fn nev_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelNavEntryVisitor);
+    let this = &*(base as *const AuroraNavEntryVisitor);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -1977,7 +1977,7 @@ unsafe extern "system" fn nev_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelNavEntryVisitor;
+    let this = base as *mut AuroraNavEntryVisitor;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -1990,7 +1990,7 @@ unsafe extern "system" fn nev_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelNavEntryVisitor);
+    let this = &*(base as *const AuroraNavEntryVisitor);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -1998,7 +1998,7 @@ unsafe extern "system" fn nev_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelNavEntryVisitor);
+    let this = &*(base as *const AuroraNavEntryVisitor);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -2012,7 +2012,7 @@ unsafe extern "system" fn nev_visit(
     if self_.is_null() || entry.is_null() {
         return 1;
     }
-    let this = &mut *(self_ as *mut KestrelNavEntryVisitor);
+    let this = &mut *(self_ as *mut AuroraNavEntryVisitor);
     let valid = (*entry).is_valid.map(|f| f(entry) != 0).unwrap_or(false);
     if !valid {
         return 1;
@@ -2021,7 +2021,7 @@ unsafe extern "system" fn nev_visit(
         .get_url
         .map(|f| consume_cef_userfree_string(f(entry)))
         .unwrap_or_default();
-    if url.starts_with("data:text/html") && url.contains("kestrel-error") {
+    if url.starts_with("data:text/html") && url.contains("aurora-error") {
         if let Some(ref orig) = this.error_tab_url {
             url = orig.clone();
         } else {
@@ -2065,7 +2065,7 @@ unsafe fn sync_browser_nav_history_on_ui(browser: *mut CefBrowser) {
     }
     let mut snapshot: Option<(Vec<String>, usize)> = None;
     if let Some(get_nav_fn) = (*host).get_navigation_entries {
-        let visitor = KestrelNavEntryVisitor::new_raw(error_tab_url);
+        let visitor = AuroraNavEntryVisitor::new_raw(error_tab_url);
         // Retain one ref for reading results below; CEF's get_navigation_entries adopts one ref.
         nev_add_ref(&mut (*visitor).raw.base);
         get_nav_fn(host, &mut (*visitor).raw, 0);
@@ -2134,13 +2134,13 @@ unsafe fn sync_browser_zoom_on_ui(browser: *mut CefBrowser) {
 }
 
 #[repr(C)]
-struct KestrelZoomSyncTask {
+struct AuroraZoomSyncTask {
     raw: CefTask,
     ref_count: AtomicUsize,
     browser_ptr: usize,
 }
 
-impl KestrelZoomSyncTask {
+impl AuroraZoomSyncTask {
     /// `browser_ptr` must already be `add_ref`'d while holding `shared_state()`.
     unsafe fn new_retained_raw(browser_ptr: usize) -> *mut Self {
         Box::into_raw(Box::new(Self {
@@ -2160,7 +2160,7 @@ impl KestrelZoomSyncTask {
     }
 }
 
-impl Drop for KestrelZoomSyncTask {
+impl Drop for AuroraZoomSyncTask {
     fn drop(&mut self) {
         let browser = self.browser_ptr as *mut CefBrowser;
         if !browser.is_null() {
@@ -2177,7 +2177,7 @@ unsafe extern "system" fn zst_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelZoomSyncTask);
+    let this = &*(base as *const AuroraZoomSyncTask);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -2185,7 +2185,7 @@ unsafe extern "system" fn zst_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelZoomSyncTask;
+    let this = base as *mut AuroraZoomSyncTask;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -2198,7 +2198,7 @@ unsafe extern "system" fn zst_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelZoomSyncTask);
+    let this = &*(base as *const AuroraZoomSyncTask);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -2206,7 +2206,7 @@ unsafe extern "system" fn zst_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelZoomSyncTask);
+    let this = &*(base as *const AuroraZoomSyncTask);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -2214,7 +2214,7 @@ unsafe extern "system" fn zst_execute(self_: *mut CefTask) {
     if self_.is_null() {
         return;
     }
-    let this = &*(self_ as *const KestrelZoomSyncTask);
+    let this = &*(self_ as *const AuroraZoomSyncTask);
     let browser = this.browser_ptr as *mut CefBrowser;
     if browser.is_null() {
         return;
@@ -2304,7 +2304,7 @@ fn push_export_result(ok: bool, message: String) {
 }
 
 #[repr(C)]
-struct KestrelCdpCaptureObserver {
+struct AuroraCdpCaptureObserver {
     raw: CefDevToolsMessageObserver,
     ref_count: AtomicUsize,
     expected_id: c_int,
@@ -2314,7 +2314,7 @@ struct KestrelCdpCaptureObserver {
     completed: AtomicBool,
 }
 
-impl KestrelCdpCaptureObserver {
+impl AuroraCdpCaptureObserver {
     fn new_raw(expected_id: c_int, output_path: PathBuf, label: &'static str) -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefDevToolsMessageObserver {
@@ -2353,7 +2353,7 @@ impl KestrelCdpCaptureObserver {
     }
 }
 
-impl Drop for KestrelCdpCaptureObserver {
+impl Drop for AuroraCdpCaptureObserver {
     fn drop(&mut self) {
         self.release_registration();
     }
@@ -2361,7 +2361,7 @@ impl Drop for KestrelCdpCaptureObserver {
 
 unsafe extern "system" fn cdp_obs_add_ref(base: *mut CefBaseRefCounted) {
     if !base.is_null() {
-        (*(base as *const KestrelCdpCaptureObserver))
+        (*(base as *const AuroraCdpCaptureObserver))
             .ref_count
             .fetch_add(1, Ordering::Relaxed);
     }
@@ -2371,7 +2371,7 @@ unsafe extern "system" fn cdp_obs_release(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelCdpCaptureObserver;
+    let this = base as *mut AuroraCdpCaptureObserver;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -2384,7 +2384,7 @@ unsafe extern "system" fn cdp_obs_has_one_ref(base: *mut CefBaseRefCounted) -> c
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelCdpCaptureObserver))
+    if (*(base as *const AuroraCdpCaptureObserver))
         .ref_count
         .load(Ordering::Relaxed)
         == 1
@@ -2399,7 +2399,7 @@ unsafe extern "system" fn cdp_obs_has_at_least_one_ref(base: *mut CefBaseRefCoun
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelCdpCaptureObserver))
+    if (*(base as *const AuroraCdpCaptureObserver))
         .ref_count
         .load(Ordering::Relaxed)
         >= 1
@@ -2421,7 +2421,7 @@ unsafe extern "system" fn cdp_obs_on_method_result(
     if self_.is_null() {
         return;
     }
-    let this = &*(self_ as *const KestrelCdpCaptureObserver);
+    let this = &*(self_ as *const AuroraCdpCaptureObserver);
     if message_id != this.expected_id {
         return;
     }
@@ -2452,7 +2452,7 @@ unsafe extern "system" fn cdp_obs_on_method_result(
     if let Some(parent) = this.output_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp = this.output_path.with_extension("kestrel_tmp");
+    let tmp = this.output_path.with_extension("aurora_tmp");
     let write_ok = std::fs::write(&tmp, &bytes)
         .and_then(|_| std::fs::rename(&tmp, &this.output_path));
     match write_ok {
@@ -2479,7 +2479,7 @@ unsafe extern "system" fn cdp_obs_on_detached(
     if self_.is_null() {
         return;
     }
-    let this = &*(self_ as *const KestrelCdpCaptureObserver);
+    let this = &*(self_ as *const AuroraCdpCaptureObserver);
     if !this.completed.swap(true, Ordering::AcqRel) {
         push_export_result(false, format!("{} cancelled (page detached)", this.label));
     }
@@ -2487,7 +2487,7 @@ unsafe extern "system" fn cdp_obs_on_detached(
 }
 
 #[repr(C)]
-struct KestrelCdpCaptureTask {
+struct AuroraCdpCaptureTask {
     raw: CefTask,
     ref_count: AtomicUsize,
     browser_ptr: usize,
@@ -2497,7 +2497,7 @@ struct KestrelCdpCaptureTask {
     label: &'static str,
 }
 
-impl KestrelCdpCaptureTask {
+impl AuroraCdpCaptureTask {
     unsafe fn new_retained_raw(
         browser_ptr: usize,
         message_id: c_int,
@@ -2526,7 +2526,7 @@ impl KestrelCdpCaptureTask {
     }
 }
 
-impl Drop for KestrelCdpCaptureTask {
+impl Drop for AuroraCdpCaptureTask {
     fn drop(&mut self) {
         let browser = self.browser_ptr as *mut CefBrowser;
         if !browser.is_null() {
@@ -2541,7 +2541,7 @@ impl Drop for KestrelCdpCaptureTask {
 
 unsafe extern "system" fn cdp_task_add_ref(base: *mut CefBaseRefCounted) {
     if !base.is_null() {
-        (*(base as *const KestrelCdpCaptureTask))
+        (*(base as *const AuroraCdpCaptureTask))
             .ref_count
             .fetch_add(1, Ordering::Relaxed);
     }
@@ -2551,7 +2551,7 @@ unsafe extern "system" fn cdp_task_release(base: *mut CefBaseRefCounted) -> c_in
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelCdpCaptureTask;
+    let this = base as *mut AuroraCdpCaptureTask;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -2564,7 +2564,7 @@ unsafe extern "system" fn cdp_task_has_one_ref(base: *mut CefBaseRefCounted) -> 
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelCdpCaptureTask))
+    if (*(base as *const AuroraCdpCaptureTask))
         .ref_count
         .load(Ordering::Relaxed)
         == 1
@@ -2579,7 +2579,7 @@ unsafe extern "system" fn cdp_task_has_at_least_one_ref(base: *mut CefBaseRefCou
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelCdpCaptureTask))
+    if (*(base as *const AuroraCdpCaptureTask))
         .ref_count
         .load(Ordering::Relaxed)
         >= 1
@@ -2594,7 +2594,7 @@ unsafe extern "system" fn cdp_task_execute(task: *mut CefTask) {
     if task.is_null() {
         return;
     }
-    let this = &*(task as *const KestrelCdpCaptureTask);
+    let this = &*(task as *const AuroraCdpCaptureTask);
     let browser = this.browser_ptr as *mut CefBrowser;
     if browser.is_null() {
         return;
@@ -2615,7 +2615,7 @@ unsafe extern "system" fn cdp_task_execute(task: *mut CefTask) {
         (*host).add_dev_tools_message_observer,
         (*host).send_dev_tools_message,
     ) {
-        let obs = KestrelCdpCaptureObserver::new_raw(
+        let obs = AuroraCdpCaptureObserver::new_raw(
             this.message_id,
             this.output_path.clone(),
             this.label,
@@ -2649,14 +2649,14 @@ unsafe extern "system" fn cdp_task_execute(task: *mut CefTask) {
 }
 
 #[repr(C)]
-struct KestrelStopFindingTask {
+struct AuroraStopFindingTask {
     raw: CefTask,
     ref_count: AtomicUsize,
     browser_ptr: usize,
     clear_selection: bool,
 }
 
-impl KestrelStopFindingTask {
+impl AuroraStopFindingTask {
     /// `browser_ptr` must already be `add_ref`'d while holding `shared_state()`.
     unsafe fn new_retained_raw(browser_ptr: usize, clear_selection: bool) -> *mut Self {
         Box::into_raw(Box::new(Self {
@@ -2677,7 +2677,7 @@ impl KestrelStopFindingTask {
     }
 }
 
-impl Drop for KestrelStopFindingTask {
+impl Drop for AuroraStopFindingTask {
     fn drop(&mut self) {
         let browser = self.browser_ptr as *mut CefBrowser;
         if !browser.is_null() {
@@ -2692,7 +2692,7 @@ impl Drop for KestrelStopFindingTask {
 
 unsafe extern "system" fn sft_add_ref(base: *mut CefBaseRefCounted) {
     if !base.is_null() {
-        (*(base as *const KestrelStopFindingTask))
+        (*(base as *const AuroraStopFindingTask))
             .ref_count
             .fetch_add(1, Ordering::Relaxed);
     }
@@ -2702,7 +2702,7 @@ unsafe extern "system" fn sft_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelStopFindingTask;
+    let this = base as *mut AuroraStopFindingTask;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -2715,7 +2715,7 @@ unsafe extern "system" fn sft_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelStopFindingTask))
+    if (*(base as *const AuroraStopFindingTask))
         .ref_count
         .load(Ordering::Acquire)
         == 1
@@ -2730,7 +2730,7 @@ unsafe extern "system" fn sft_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelStopFindingTask))
+    if (*(base as *const AuroraStopFindingTask))
         .ref_count
         .load(Ordering::Acquire)
         > 0
@@ -2745,7 +2745,7 @@ unsafe extern "system" fn sft_execute(self_: *mut CefTask) {
     if self_.is_null() {
         return;
     }
-    let this = &*(self_ as *const KestrelStopFindingTask);
+    let this = &*(self_ as *const AuroraStopFindingTask);
     let browser = this.browser_ptr as *mut CefBrowser;
     if browser.is_null() {
         return;
@@ -2768,14 +2768,14 @@ unsafe extern "system" fn sft_execute(self_: *mut CefTask) {
 }
 
 #[repr(C)]
-struct KestrelFocusTask {
+struct AuroraFocusTask {
     raw: CefTask,
     ref_count: AtomicUsize,
     browser_ptrs: Vec<usize>,
     focus: bool,
 }
 
-impl KestrelFocusTask {
+impl AuroraFocusTask {
     /// Each pointer in `browser_ptrs` must already be `add_ref`'d while holding `shared_state()`.
     unsafe fn new_retained_raw(browser_ptrs: Vec<usize>, focus: bool) -> *mut Self {
         Box::into_raw(Box::new(Self {
@@ -2796,7 +2796,7 @@ impl KestrelFocusTask {
     }
 }
 
-impl Drop for KestrelFocusTask {
+impl Drop for AuroraFocusTask {
     fn drop(&mut self) {
         for ptr in self.browser_ptrs.drain(..) {
             let browser = ptr as *mut CefBrowser;
@@ -2813,7 +2813,7 @@ impl Drop for KestrelFocusTask {
 
 unsafe extern "system" fn ft_add_ref(base: *mut CefBaseRefCounted) {
     if !base.is_null() {
-        (*(base as *const KestrelFocusTask))
+        (*(base as *const AuroraFocusTask))
             .ref_count
             .fetch_add(1, Ordering::Relaxed);
     }
@@ -2823,7 +2823,7 @@ unsafe extern "system" fn ft_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelFocusTask;
+    let this = base as *mut AuroraFocusTask;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -2836,7 +2836,7 @@ unsafe extern "system" fn ft_has_one_ref(base: *mut CefBaseRefCounted) -> c_int 
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelFocusTask))
+    if (*(base as *const AuroraFocusTask))
         .ref_count
         .load(Ordering::Acquire)
         == 1
@@ -2851,7 +2851,7 @@ unsafe extern "system" fn ft_has_at_least_one_ref(base: *mut CefBaseRefCounted) 
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelFocusTask))
+    if (*(base as *const AuroraFocusTask))
         .ref_count
         .load(Ordering::Acquire)
         > 0
@@ -2866,7 +2866,7 @@ unsafe extern "system" fn ft_execute(self_: *mut CefTask) {
     if self_.is_null() {
         return;
     }
-    let this = &*(self_ as *const KestrelFocusTask);
+    let this = &*(self_ as *const AuroraFocusTask);
     let flag = if this.focus { 1 } else { 0 };
     for &ptr in &this.browser_ptrs {
         let browser = ptr as *mut CefBrowser;
@@ -2919,7 +2919,7 @@ fn clear_cutout_generation(child_hwnd: isize) {
 }
 
 #[repr(C)]
-struct KestrelHwndCutoutTask {
+struct AuroraHwndCutoutTask {
     raw: CefTask,
     ref_count: AtomicUsize,
     tab_id: String,
@@ -2939,7 +2939,7 @@ struct KestrelHwndCutoutTask {
     resized: bool,
 }
 
-impl KestrelHwndCutoutTask {
+impl AuroraHwndCutoutTask {
     #[allow(clippy::too_many_arguments)]
     fn new_raw(
         tab_id: String,
@@ -2991,7 +2991,7 @@ impl KestrelHwndCutoutTask {
 
 unsafe extern "system" fn hct_add_ref(base: *mut CefBaseRefCounted) {
     if !base.is_null() {
-        (*(base as *const KestrelHwndCutoutTask))
+        (*(base as *const AuroraHwndCutoutTask))
             .ref_count
             .fetch_add(1, Ordering::Relaxed);
     }
@@ -3001,7 +3001,7 @@ unsafe extern "system" fn hct_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelHwndCutoutTask;
+    let this = base as *mut AuroraHwndCutoutTask;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -3014,7 +3014,7 @@ unsafe extern "system" fn hct_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelHwndCutoutTask))
+    if (*(base as *const AuroraHwndCutoutTask))
         .ref_count
         .load(Ordering::Acquire)
         == 1
@@ -3029,7 +3029,7 @@ unsafe extern "system" fn hct_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelHwndCutoutTask))
+    if (*(base as *const AuroraHwndCutoutTask))
         .ref_count
         .load(Ordering::Acquire)
         > 0
@@ -3044,7 +3044,7 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
     if self_.is_null() {
         return;
     }
-    let this = &*(self_ as *const KestrelHwndCutoutTask);
+    let this = &*(self_ as *const AuroraHwndCutoutTask);
     if !is_valid_win32_window(this.child_hwnd) {
         return;
     }
@@ -3187,7 +3187,7 @@ unsafe extern "system" fn hct_execute(self_: *mut CefTask) {
                     } else if this.force_surface_reset {
                         // Restore visibility and request a fresh compositor frame without bouncing
                         // through `was_hidden(1)` (which tears down the live DelegatedFrameHost
-                        // swapchain on Windows 11 and exposes windows behind Kestrel).
+                        // swapchain on Windows 11 and exposes windows behind Aurora).
                         if let Some(f) = (*host).was_hidden {
                             f(host, 0);
                         }
@@ -3343,7 +3343,7 @@ unsafe extern "system" fn lh_on_load_start(
     {
         let shim = build_chrome_api_shim(&active_url, &active_title);
         let code_s = OwnedCefString::from_str(&shim);
-        let src_s = OwnedCefString::from_str("kestrel://extension-shim");
+        let src_s = OwnedCefString::from_str("aurora://extension-shim");
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
         return;
     }
@@ -3364,7 +3364,7 @@ unsafe extern "system" fn lh_on_load_start(
     if is_http && is_main && is_webstore_page(&frame_url) {
         let bridge_js = build_webstore_bridge_js(&installed_ids);
         let code_s = OwnedCefString::from_str(&bridge_js);
-        let src_s = OwnedCefString::from_str("kestrel://webstore-bridge");
+        let src_s = OwnedCefString::from_str("aurora://webstore-bridge");
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 
@@ -3377,7 +3377,7 @@ unsafe extern "system" fn lh_on_load_start(
     {
         let media_js = build_media_observer_js();
         let code_s = OwnedCefString::from_str(&media_js);
-        let src_s = OwnedCefString::from_str("kestrel://media-observer");
+        let src_s = OwnedCefString::from_str("aurora://media-observer");
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 
@@ -3389,14 +3389,14 @@ unsafe extern "system" fn lh_on_load_start(
         injected_any = true;
         let payload = build_extension_inject_js(rule, &frame_url, &active_title, is_incog);
         let code_s = OwnedCefString::from_str(&payload);
-        let src_url = format!("kestrel://extension/{}/document_start", rule.ext_id);
+        let src_url = format!("aurora://extension/{}/document_start", rule.ext_id);
         let src_s = OwnedCefString::from_str(&src_url);
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
     if is_file_url && !injected_any {
         let shim = build_chrome_api_shim(&active_url, &active_title);
         let code_s = OwnedCefString::from_str(&shim);
-        let src_s = OwnedCefString::from_str("kestrel://extension-shim");
+        let src_s = OwnedCefString::from_str("aurora://extension-shim");
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 }
@@ -3467,7 +3467,7 @@ unsafe extern "system" fn lh_on_load_end(
     {
         let shim = build_chrome_api_shim(&active_url, &active_title);
         let code_s = OwnedCefString::from_str(&shim);
-        let src_s = OwnedCefString::from_str("kestrel://extension-shim");
+        let src_s = OwnedCefString::from_str("aurora://extension-shim");
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
         return;
     }
@@ -3480,7 +3480,7 @@ unsafe extern "system" fn lh_on_load_end(
     // (WebUI pages already inherit these tokens from /styles/theme.css).
     if tab_id != "__ext_bg__" && !crate::modules::webui_server::is_webui_http_url(&frame_url) {
         const GLOBAL_SCROLLBAR_JS: &str = r##"(function(){try{
-            var id='__kestrel_scrollbar_style__';
+            var id='__aurora_scrollbar_style__';
             if(document.getElementById(id))return;
             var root=document.head||document.documentElement;
             if(!root)return;
@@ -3503,14 +3503,14 @@ unsafe extern "system" fn lh_on_load_end(
             root.appendChild(s);
         }catch(_e){}})();"##;
         let sb_code = OwnedCefString::from_str(GLOBAL_SCROLLBAR_JS);
-        let sb_src = OwnedCefString::from_str("kestrel://global-scrollbar");
+        let sb_src = OwnedCefString::from_str("aurora://global-scrollbar");
         exec_js(frame, &sb_code.raw, &sb_src.raw, 0);
     }
 
     if is_http && is_main && is_webstore_page(&frame_url) {
         let bridge_js = build_webstore_bridge_js(&installed_ids);
         let code_s = OwnedCefString::from_str(&bridge_js);
-        let src_s = OwnedCefString::from_str("kestrel://webstore-bridge");
+        let src_s = OwnedCefString::from_str("aurora://webstore-bridge");
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 
@@ -3537,7 +3537,7 @@ unsafe extern "system" fn lh_on_load_end(
             injected_any = true;
             let payload = build_extension_inject_js(rule, &frame_url, &active_title, is_incog);
             let code_s = OwnedCefString::from_str(&payload);
-            let src_url = format!("kestrel://extension/{}", rule.ext_id);
+            let src_url = format!("aurora://extension/{}", rule.ext_id);
             let src_s = OwnedCefString::from_str(&src_url);
             exec_js(frame, &code_s.raw, &src_s.raw, 0);
         }
@@ -3545,7 +3545,7 @@ unsafe extern "system" fn lh_on_load_end(
     if is_main && is_file_url && !injected_any {
         let shim = build_chrome_api_shim(&active_url, &active_title);
         let code_s = OwnedCefString::from_str(&shim);
-        let src_s = OwnedCefString::from_str("kestrel://extension-shim");
+        let src_s = OwnedCefString::from_str("aurora://extension-shim");
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 
@@ -3579,7 +3579,7 @@ unsafe extern "system" fn lh_on_load_end(
                     should_capture,
                 );
                 let code_s = OwnedCefString::from_str(&js);
-                let src_s = OwnedCefString::from_str("kestrel://password-autofill");
+                let src_s = OwnedCefString::from_str("aurora://password-autofill");
                 exec_js(frame, &code_s.raw, &src_s.raw, 0);
             }
         }
@@ -3743,14 +3743,14 @@ fn build_chrome_api_shim(active_url: &str, active_title: &str) -> String {
     let title_json = serde_json::to_string(active_title).unwrap_or_else(|_| "\"\"".to_string());
     format!(
         r#"(function(){{
-  if (window.__kestrelPolyfillLoaded) return;
+  if (window.__auroraPolyfillLoaded) return;
   var c = window.chrome = window.chrome || {{}};
   window.browser = window.browser || c;
   if (!c.runtime) {{
     c.runtime = {{
-      id: 'kestrel-ext',
+      id: 'aurora-ext',
       lastError: null,
-      getManifest: function(){{ return {{ manifest_version: 3, name: 'Kestrel Extension', version: '1.0' }}; }},
+      getManifest: function(){{ return {{ manifest_version: 3, name: 'Aurora Extension', version: '1.0' }}; }},
       getURL: function(p){{ try{{ return new URL(String(p || '').replace(/^\/+/, ''), window.location.href).href; }}catch(e){{ return String(p || ''); }} }},
       sendMessage: function(_m, cb){{ if (typeof cb === 'function') setTimeout(function(){{ cb(undefined); }}, 0); }},
       onMessage: {{ addListener: function(){{}}, removeListener: function(){{}} }},
@@ -3806,10 +3806,10 @@ fn build_chrome_api_shim(active_url: &str, active_title: &str) -> String {
       }};
     }};
     c.storage = {{
-      local: makeArea('kestrel_ext_local_'),
-      sync: makeArea('kestrel_ext_sync_'),
-      session: makeArea('kestrel_ext_session_'),
-      managed: makeArea('kestrel_ext_managed_'),
+      local: makeArea('aurora_ext_local_'),
+      sync: makeArea('aurora_ext_sync_'),
+      session: makeArea('aurora_ext_session_'),
+      managed: makeArea('aurora_ext_managed_'),
       onChanged: {{ addListener: function(){{}}, removeListener: function(){{}}, hasListener: function(){{ return false; }}, hasListeners: function(){{ return false; }} }}
     }};
   }}
@@ -3856,7 +3856,7 @@ fn build_extension_inject_js(
         let combined_css = rule.css_contents.join("\n");
         let css_json = serde_json::to_string(&combined_css).unwrap_or_else(|_| "\"\"".to_string());
         out.push_str(&format!(
-            "(function(){{try{{var id={};document.querySelectorAll('style[data-kestrel-ext=\"'+id+'\"]').forEach(function(n){{n.remove();}});var s=document.createElement('style');s.setAttribute('data-kestrel-ext',id);s.textContent={};(document.head||document.documentElement).appendChild(s);}}catch(e){{}}}})();\n",
+            "(function(){{try{{var id={};document.querySelectorAll('style[data-aurora-ext=\"'+id+'\"]').forEach(function(n){{n.remove();}});var s=document.createElement('style');s.setAttribute('data-aurora-ext',id);s.textContent={};(document.head||document.documentElement).appendChild(s);}}catch(e){{}}}})();\n",
             ext_id_json, css_json
         ));
     }
@@ -3961,8 +3961,8 @@ fn build_extension_inject_js(
   // Rewrite chrome-extension:// fetches & XHRs transparently to local HTTP extension host
   try {{
     var origFetch = window.fetch;
-    if (typeof origFetch === 'function' && !window.__kestrelExtFetchPatched) {{
-      window.__kestrelExtFetchPatched = true;
+    if (typeof origFetch === 'function' && !window.__auroraExtFetchPatched) {{
+      window.__auroraExtFetchPatched = true;
       window.fetch = function(input, init){{
         try {{
           if (typeof input === 'string' && /^chrome-extension:\/\//i.test(input)) {{
@@ -3975,8 +3975,8 @@ fn build_extension_inject_js(
       }};
     }}
     var origXhrOpen = window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open;
-    if (typeof origXhrOpen === 'function' && !XMLHttpRequest.prototype.__kestrelExtXhrPatched) {{
-      XMLHttpRequest.prototype.__kestrelExtXhrPatched = true;
+    if (typeof origXhrOpen === 'function' && !XMLHttpRequest.prototype.__auroraExtXhrPatched) {{
+      XMLHttpRequest.prototype.__auroraExtXhrPatched = true;
       XMLHttpRequest.prototype.open = function(_method, url){{
         try {{
           if (typeof url === 'string' && /^chrome-extension:\/\//i.test(url)) {{
@@ -4394,7 +4394,7 @@ fn build_extension_inject_js(
       getManifest: function(){{ return cloneVal(MANIFEST_OBJ); }},
       getURL: resolveExtUrl,
       getPlatformInfo: function(cb){{ return makePromiseOrCb({{ os: 'win', arch: 'x86-64', nacl_arch: 'x86-64' }}, cb); }},
-      getBrowserInfo: function(cb){{ return makePromiseOrCb({{ name: 'Kestrel', vendor: 'Kestrel', version: '131.0', buildID: '' }}, cb); }},
+      getBrowserInfo: function(cb){{ return makePromiseOrCb({{ name: 'Aurora', vendor: 'Aurora', version: '131.0', buildID: '' }}, cb); }},
       openOptionsPage: function(cb){{
         if (API_BASE && MANIFEST_OBJ && (MANIFEST_OBJ.options_page || (MANIFEST_OBJ.options_ui && MANIFEST_OBJ.options_ui.page))) {{
           var optPage = MANIFEST_OBJ.options_page || MANIFEST_OBJ.options_ui.page;
@@ -4561,7 +4561,7 @@ fn build_extension_inject_js(
     try {{
 {joined_js}
     }} catch(e) {{
-      try {{ console.warn('[Kestrel Ext]', EXT_ID, e); }} catch(_e) {{}}
+      try {{ console.warn('[Aurora Ext]', EXT_ID, e); }} catch(_e) {{}}
     }}
   }})(kChrome, kChrome);
 }})();
@@ -4614,12 +4614,12 @@ fn percent_decode_str(input: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn extract_kestrel_install_request(url: &str) -> Option<String> {
+fn extract_aurora_install_request(url: &str) -> Option<String> {
     let trimmed = url.trim();
     let low = trimmed.to_ascii_lowercase();
-    if !low.starts_with("https://kestrel-install.local/")
-        && !low.starts_with("http://kestrel-install.local/")
-        && !low.starts_with("kestrel-install://")
+    if !low.starts_with("https://aurora-install.local/")
+        && !low.starts_with("http://aurora-install.local/")
+        && !low.starts_with("aurora-install://")
     {
         return None;
     }
@@ -4667,7 +4667,7 @@ fn build_webstore_bridge_js(installed_ids: &[String]) -> String {
     if (Array.isArray(ids)) {{
       ids.forEach(function(id){{ if (id) map[String(id).toLowerCase()] = true; }});
     }}
-    window.__kestrelInstalledExtIds = map;
+    window.__auroraInstalledExtIds = map;
   }}
   setIds({ids_json});
 
@@ -4679,7 +4679,7 @@ fn build_webstore_bridge_js(installed_ids: &[String]) -> String {
 
   function resolveButtonExtId(btn){{
     if (!btn) return '';
-    var explicit = btn.getAttribute('data-kestrel-ws-id');
+    var explicit = btn.getAttribute('data-aurora-ws-id');
     if (explicit && /^[a-p]{{32}}$/.test(explicit)) return explicit;
     var link = btn.closest ? btn.closest('a[href*="/detail/"]') : null;
     if (link && link.href) {{
@@ -4730,22 +4730,22 @@ fn build_webstore_bridge_js(installed_ids: &[String]) -> String {
       || txt === 'add to edge'
       || txt === 'add extension'
       || txt === 'get'
-      || txt === 'add to kestrel'
+      || txt === 'add to aurora'
       || txt === 'installing...'
-      || txt === 'installed in kestrel ✓';
+      || txt === 'installed in aurora ✓';
   }}
 
   function refreshButtons(){{
-    var map = window.__kestrelInstalledExtIds || {{}};
+    var map = window.__auroraInstalledExtIds || {{}};
     var candidates = document.querySelectorAll('button, [role="button"]');
     for (var i = 0; i < candidates.length; i++) {{
       var btn = candidates[i];
       var txt = normalizeText(btn);
-      var tracked = btn.hasAttribute('data-kestrel-ws-id');
+      var tracked = btn.hasAttribute('data-aurora-ws-id');
       if (!tracked && !isInstallActionLabel(txt)) continue;
       var extId = resolveButtonExtId(btn);
       if (!extId) continue;
-      btn.setAttribute('data-kestrel-ws-id', extId);
+      btn.setAttribute('data-aurora-ws-id', extId);
       btn.disabled = false;
       btn.removeAttribute('disabled');
       btn.setAttribute('aria-disabled', 'false');
@@ -4753,12 +4753,12 @@ fn build_webstore_bridge_js(installed_ids: &[String]) -> String {
       btn.style.opacity = '1';
       btn.style.cursor = 'pointer';
       if (map[extId]) {{
-        btn.setAttribute('data-kestrel-ws-state', 'installed');
-        if (txt !== 'installed in kestrel ✓') {{
-          setButtonLabel(btn, 'Installed in Kestrel ✓');
+        btn.setAttribute('data-aurora-ws-state', 'installed');
+        if (txt !== 'installed in aurora ✓') {{
+          setButtonLabel(btn, 'Installed in Aurora ✓');
         }}
-      }} else if (btn.getAttribute('data-kestrel-ws-state') !== 'installing') {{
-        btn.setAttribute('data-kestrel-ws-state', 'ready');
+      }} else if (btn.getAttribute('data-aurora-ws-state') !== 'installing') {{
+        btn.setAttribute('data-aurora-ws-state', 'ready');
         if (txt !== 'add to aurora') {{
           setButtonLabel(btn, 'Add to Aurora');
         }}
@@ -4766,38 +4766,38 @@ fn build_webstore_bridge_js(installed_ids: &[String]) -> String {
     }}
   }}
 
-  window.__kestrelRefreshWebstoreButtons = function(ids){{
+  window.__auroraRefreshWebstoreButtons = function(ids){{
     if (Array.isArray(ids)) setIds(ids);
-    var tracked = document.querySelectorAll('[data-kestrel-ws-id]');
+    var tracked = document.querySelectorAll('[data-aurora-ws-id]');
     for (var i = 0; i < tracked.length; i++) {{
-      if (tracked[i].getAttribute('data-kestrel-ws-state') === 'installing') {{
-        tracked[i].setAttribute('data-kestrel-ws-state', 'ready');
+      if (tracked[i].getAttribute('data-aurora-ws-state') === 'installing') {{
+        tracked[i].setAttribute('data-aurora-ws-state', 'ready');
       }}
     }}
     refreshButtons();
   }};
 
-  if (!window.__kestrelWsBridgeReady) {{
-    window.__kestrelWsBridgeReady = true;
+  if (!window.__auroraWsBridgeReady) {{
+    window.__auroraWsBridgeReady = true;
     document.addEventListener('click', function(e){{
       var target = e.target;
-      var btn = target && target.closest ? target.closest('[data-kestrel-ws-id], button, [role="button"]') : null;
+      var btn = target && target.closest ? target.closest('[data-aurora-ws-id], button, [role="button"]') : null;
       if (!btn) return;
       var txt = normalizeText(btn);
-      var tracked = btn.hasAttribute('data-kestrel-ws-id');
+      var tracked = btn.hasAttribute('data-aurora-ws-id');
       if (!tracked && !isInstallActionLabel(txt)) return;
       var extId = resolveButtonExtId(btn);
       if (!extId) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      var map = window.__kestrelInstalledExtIds || {{}};
-      if (map[extId] || btn.getAttribute('data-kestrel-ws-state') === 'installed') {{
-        window.open('https://kestrel-install.local/?manage=1&target=' + encodeURIComponent(extId), '_blank');
+      var map = window.__auroraInstalledExtIds || {{}};
+      if (map[extId] || btn.getAttribute('data-aurora-ws-state') === 'installed') {{
+        window.open('https://aurora-install.local/?manage=1&target=' + encodeURIComponent(extId), '_blank');
         return;
       }}
-      btn.setAttribute('data-kestrel-ws-id', extId);
-      btn.setAttribute('data-kestrel-ws-state', 'installing');
+      btn.setAttribute('data-aurora-ws-id', extId);
+      btn.setAttribute('data-aurora-ws-state', 'installing');
       setButtonLabel(btn, 'Installing...');
       var targetHref = window.location.href;
       if (extractExtId(targetHref) !== extId) {{
@@ -4806,7 +4806,7 @@ fn build_webstore_bridge_js(installed_ids: &[String]) -> String {
           ? ('https://microsoftedge.microsoft.com/addons/detail/' + extId)
           : ('https://chromewebstore.google.com/detail/' + extId);
       }}
-      window.open('https://kestrel-install.local/?target=' + encodeURIComponent(targetHref), '_blank');
+      window.open('https://aurora-install.local/?target=' + encodeURIComponent(targetHref), '_blank');
     }}, true);
 
     var timer = null;
@@ -4827,12 +4827,12 @@ fn build_webstore_bridge_js(installed_ids: &[String]) -> String {
 }
 
 #[repr(C)]
-struct KestrelDisplayHandler {
+struct AuroraDisplayHandler {
     raw: CefDisplayHandler,
     ref_count: AtomicUsize,
 }
 
-impl KestrelDisplayHandler {
+impl AuroraDisplayHandler {
     fn new_raw() -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefDisplayHandler {
@@ -4864,7 +4864,7 @@ unsafe extern "system" fn dh_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelDisplayHandler);
+    let this = &*(base as *const AuroraDisplayHandler);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -4872,7 +4872,7 @@ unsafe extern "system" fn dh_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelDisplayHandler;
+    let this = base as *mut AuroraDisplayHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -4885,7 +4885,7 @@ unsafe extern "system" fn dh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelDisplayHandler);
+    let this = &*(base as *const AuroraDisplayHandler);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -4893,7 +4893,7 @@ unsafe extern "system" fn dh_has_at_least_one_ref(base: *mut CefBaseRefCounted) 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelDisplayHandler);
+    let this = &*(base as *const AuroraDisplayHandler);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -4911,7 +4911,7 @@ unsafe extern "system" fn dh_on_address_change(
         return;
     }
     let new_url = cef_string_to_rust(url);
-    if new_url.starts_with("data:text/html") && new_url.contains("kestrel-error") {
+    if new_url.starts_with("data:text/html") && new_url.contains("aurora-error") {
         return;
     }
     let can_back = (*browser).can_go_back.map(|f| f(browser) != 0).unwrap_or(false);
@@ -5399,7 +5399,7 @@ fn build_autofill_script(
       el.dispatchEvent(new Event('input', {{ bubbles: true, cancelable: true }}));
       el.dispatchEvent(new Event('change', {{ bubbles: true, cancelable: true }}));
       el.dispatchEvent(new Event('blur', {{ bubbles: true, cancelable: true }}));
-      el.setAttribute('data-kestrel-filled', '1');
+      el.setAttribute('data-aurora-filled', '1');
       return true;
     }} catch (_e) {{
       return false;
@@ -5511,10 +5511,10 @@ fn build_autofill_script(
       var ac = (pw.getAttribute('autocomplete') || '').toLowerCase();
       if (!forceNow && ac === 'new-password') return false;
       var u = findUsernameForPassword(pw);
-      if (u && cred.username && (forceNow || (!u.value && !u.getAttribute('data-kestrel-filled')))) {{
+      if (u && cred.username && (forceNow || (!u.value && !u.getAttribute('data-aurora-filled')))) {{
         filledAny = setNativeValue(u, cred.username) || filledAny;
       }}
-      if (cred.password && (forceNow || (!pw.value && !pw.getAttribute('data-kestrel-filled')))) {{
+      if (cred.password && (forceNow || (!pw.value && !pw.getAttribute('data-aurora-filled')))) {{
         filledAny = setNativeValue(pw, cred.password) || filledAny;
       }}
     }} else if (forceNow) {{
@@ -5538,7 +5538,7 @@ fn build_autofill_script(
     tryFill(false);
     setTimeout(function(){{ tryFill(false); }}, 350);
     setTimeout(function(){{ tryFill(false); }}, 1100);
-    if (!window.__kestrelPmObserver && window.MutationObserver && document.documentElement) {{
+    if (!window.__auroraPmObserver && window.MutationObserver && document.documentElement) {{
       var obsTimer = null;
       var mo = new MutationObserver(function(){{
         if (obsTimer) return;
@@ -5548,13 +5548,13 @@ fn build_autofill_script(
         }}, 180);
       }});
       mo.observe(document.documentElement, {{ childList: true, subtree: true }});
-      window.__kestrelPmObserver = mo;
-      setTimeout(function(){{ try {{ mo.disconnect(); }} catch(_e){{}} window.__kestrelPmObserver = null; }}, 15000);
+      window.__auroraPmObserver = mo;
+      setTimeout(function(){{ try {{ mo.disconnect(); }} catch(_e){{}} window.__auroraPmObserver = null; }}, 15000);
     }}
   }}
 
-  if (CAPTURE && !window.__kestrelPmCaptureReady) {{
-    window.__kestrelPmCaptureReady = true;
+  if (CAPTURE && !window.__auroraPmCaptureReady) {{
+    window.__auroraPmCaptureReady = true;
     var lastUser = '';
     var lastSentKey = '';
     var lastSentAt = 0;
@@ -5639,12 +5639,12 @@ unsafe extern "system" fn dh_on_loading_progress_change(
 }
 
 #[repr(C)]
-struct KestrelContextMenuHandler {
+struct AuroraContextMenuHandler {
     raw: CefContextMenuHandler,
     ref_count: AtomicUsize,
 }
 
-impl KestrelContextMenuHandler {
+impl AuroraContextMenuHandler {
     fn new_raw() -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefContextMenuHandler {
@@ -5672,7 +5672,7 @@ unsafe extern "system" fn cmh_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelContextMenuHandler);
+    let this = &*(base as *const AuroraContextMenuHandler);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -5680,7 +5680,7 @@ unsafe extern "system" fn cmh_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelContextMenuHandler;
+    let this = base as *mut AuroraContextMenuHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -5693,7 +5693,7 @@ unsafe extern "system" fn cmh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelContextMenuHandler);
+    let this = &*(base as *const AuroraContextMenuHandler);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -5701,7 +5701,7 @@ unsafe extern "system" fn cmh_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelContextMenuHandler);
+    let this = &*(base as *const AuroraContextMenuHandler);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -5716,7 +5716,7 @@ unsafe extern "system" fn cmh_on_before_context_menu(
     // In CEF/Chromium, an empty CefMenuModel (count == 0) causes CEF to short-circuit
     // and never call `run_context_menu`, which completely breaks custom page context menus.
     // Leaving the default model populated guarantees `cmh_run_context_menu` fires, where
-    // we cancel the native Win32 menu via `callback->cancel()` and show Kestrel's `page-menu`.
+    // we cancel the native Win32 menu via `callback->cancel()` and show Aurora's `page-menu`.
     let _ = browser;
 }
 
@@ -5820,7 +5820,7 @@ unsafe extern "system" fn cmh_run_context_menu(
                     prefix = prefix_json
                 );
                 let code_s = OwnedCefString::from_str(&js);
-                let src_s = OwnedCefString::from_str("kestrel://ctx-link-probe");
+                let src_s = OwnedCefString::from_str("aurora://ctx-link-probe");
                 exec_js(frame, &code_s.raw, &src_s.raw, 0);
             }
         }
@@ -5861,12 +5861,12 @@ unsafe extern "system" fn cmh_run_context_menu(
 }
 
 #[repr(C)]
-struct KestrelFindHandler {
+struct AuroraFindHandler {
     raw: CefFindHandler,
     ref_count: AtomicUsize,
 }
 
-impl KestrelFindHandler {
+impl AuroraFindHandler {
     fn new_raw() -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefFindHandler {
@@ -5888,7 +5888,7 @@ unsafe extern "system" fn fh_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelFindHandler);
+    let this = &*(base as *const AuroraFindHandler);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -5896,7 +5896,7 @@ unsafe extern "system" fn fh_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelFindHandler;
+    let this = base as *mut AuroraFindHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -5909,7 +5909,7 @@ unsafe extern "system" fn fh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelFindHandler);
+    let this = &*(base as *const AuroraFindHandler);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -5917,7 +5917,7 @@ unsafe extern "system" fn fh_has_at_least_one_ref(base: *mut CefBaseRefCounted) 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelFindHandler);
+    let this = &*(base as *const AuroraFindHandler);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -5945,12 +5945,12 @@ unsafe extern "system" fn fh_on_find_result(
 }
 
 #[repr(C)]
-struct KestrelDownloadHandler {
+struct AuroraDownloadHandler {
     raw: CefDownloadHandler,
     ref_count: AtomicUsize,
 }
 
-impl KestrelDownloadHandler {
+impl AuroraDownloadHandler {
     fn new_raw() -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefDownloadHandler {
@@ -5974,7 +5974,7 @@ unsafe extern "system" fn dlh_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelDownloadHandler);
+    let this = &*(base as *const AuroraDownloadHandler);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -5982,7 +5982,7 @@ unsafe extern "system" fn dlh_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelDownloadHandler;
+    let this = base as *mut AuroraDownloadHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -5995,7 +5995,7 @@ unsafe extern "system" fn dlh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelDownloadHandler);
+    let this = &*(base as *const AuroraDownloadHandler);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -6003,7 +6003,7 @@ unsafe extern "system" fn dlh_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelDownloadHandler);
+    let this = &*(base as *const AuroraDownloadHandler);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -6071,7 +6071,7 @@ unsafe extern "system" fn dlh_on_before_download(
 
     if is_crx_download {
         let temp_crx = std::env::temp_dir().join(format!(
-            "kestrel_dl_crx_{}_{}.crx",
+            "aurora_dl_crx_{}_{}.crx",
             std::process::id(),
             cef_id
         ));
@@ -6321,12 +6321,12 @@ unsafe extern "system" fn dlh_on_download_updated(
 }
 
 #[repr(C)]
-struct KestrelKeyboardHandler {
+struct AuroraKeyboardHandler {
     raw: CefKeyboardHandler,
     ref_count: AtomicUsize,
 }
 
-impl KestrelKeyboardHandler {
+impl AuroraKeyboardHandler {
     fn new_raw() -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefKeyboardHandler {
@@ -6349,7 +6349,7 @@ unsafe extern "system" fn kh_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelKeyboardHandler);
+    let this = &*(base as *const AuroraKeyboardHandler);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -6357,7 +6357,7 @@ unsafe extern "system" fn kh_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelKeyboardHandler;
+    let this = base as *mut AuroraKeyboardHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -6370,7 +6370,7 @@ unsafe extern "system" fn kh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelKeyboardHandler);
+    let this = &*(base as *const AuroraKeyboardHandler);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -6378,7 +6378,7 @@ unsafe extern "system" fn kh_has_at_least_one_ref(base: *mut CefBaseRefCounted) 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelKeyboardHandler);
+    let this = &*(base as *const AuroraKeyboardHandler);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -6603,12 +6603,12 @@ unsafe extern "system" fn kh_on_key_event(
 }
 
 #[repr(C)]
-struct KestrelFocusHandler {
+struct AuroraFocusHandler {
     raw: CefFocusHandler,
     ref_count: AtomicUsize,
 }
 
-impl KestrelFocusHandler {
+impl AuroraFocusHandler {
     fn new_raw() -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefFocusHandler {
@@ -6632,7 +6632,7 @@ unsafe extern "system" fn fch_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelFocusHandler);
+    let this = &*(base as *const AuroraFocusHandler);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -6640,7 +6640,7 @@ unsafe extern "system" fn fch_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelFocusHandler;
+    let this = base as *mut AuroraFocusHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -6653,7 +6653,7 @@ unsafe extern "system" fn fch_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelFocusHandler);
+    let this = &*(base as *const AuroraFocusHandler);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -6661,7 +6661,7 @@ unsafe extern "system" fn fch_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelFocusHandler);
+    let this = &*(base as *const AuroraFocusHandler);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -6980,12 +6980,12 @@ unsafe fn should_allow_cookie_for_request(
 }
 
 #[repr(C)]
-struct KestrelCookieAccessFilter {
+struct AuroraCookieAccessFilter {
     raw: CefCookieAccessFilter,
     ref_count: AtomicUsize,
 }
 
-impl KestrelCookieAccessFilter {
+impl AuroraCookieAccessFilter {
     fn new_raw() -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefCookieAccessFilter {
@@ -7006,7 +7006,7 @@ impl KestrelCookieAccessFilter {
 
 unsafe extern "system" fn caf_add_ref(base: *mut CefBaseRefCounted) {
     if !base.is_null() {
-        (*(base as *const KestrelCookieAccessFilter))
+        (*(base as *const AuroraCookieAccessFilter))
             .ref_count
             .fetch_add(1, Ordering::Relaxed);
     }
@@ -7016,7 +7016,7 @@ unsafe extern "system" fn caf_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelCookieAccessFilter;
+    let this = base as *mut AuroraCookieAccessFilter;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -7029,7 +7029,7 @@ unsafe extern "system" fn caf_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelCookieAccessFilter))
+    if (*(base as *const AuroraCookieAccessFilter))
         .ref_count
         .load(Ordering::Acquire)
         == 1
@@ -7044,7 +7044,7 @@ unsafe extern "system" fn caf_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelCookieAccessFilter))
+    if (*(base as *const AuroraCookieAccessFilter))
         .ref_count
         .load(Ordering::Acquire)
         > 0
@@ -7077,15 +7077,15 @@ unsafe extern "system" fn caf_can_save_cookie(
 }
 
 #[repr(C)]
-struct KestrelResourceRequestHandler {
+struct AuroraResourceRequestHandler {
     raw: CefResourceRequestHandler,
     ref_count: AtomicUsize,
-    cookie_filter: *mut KestrelCookieAccessFilter,
+    cookie_filter: *mut AuroraCookieAccessFilter,
 }
 
-impl KestrelResourceRequestHandler {
+impl AuroraResourceRequestHandler {
     fn new_raw() -> *mut Self {
-        let cookie_filter = KestrelCookieAccessFilter::new_raw();
+        let cookie_filter = AuroraCookieAccessFilter::new_raw();
         Box::into_raw(Box::new(Self {
             raw: CefResourceRequestHandler {
                 base: CefBaseRefCounted {
@@ -7112,7 +7112,7 @@ impl KestrelResourceRequestHandler {
 
 unsafe extern "system" fn rrh_add_ref(base: *mut CefBaseRefCounted) {
     if !base.is_null() {
-        (*(base as *const KestrelResourceRequestHandler))
+        (*(base as *const AuroraResourceRequestHandler))
             .ref_count
             .fetch_add(1, Ordering::Relaxed);
     }
@@ -7122,7 +7122,7 @@ unsafe extern "system" fn rrh_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelResourceRequestHandler;
+    let this = base as *mut AuroraResourceRequestHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         let boxed = Box::from_raw(this);
@@ -7138,7 +7138,7 @@ unsafe extern "system" fn rrh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelResourceRequestHandler))
+    if (*(base as *const AuroraResourceRequestHandler))
         .ref_count
         .load(Ordering::Acquire)
         == 1
@@ -7153,7 +7153,7 @@ unsafe extern "system" fn rrh_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelResourceRequestHandler))
+    if (*(base as *const AuroraResourceRequestHandler))
         .ref_count
         .load(Ordering::Acquire)
         > 0
@@ -7173,7 +7173,7 @@ unsafe extern "system" fn rrh_get_cookie_access_filter(
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelResourceRequestHandler);
+    let this = &*(self_ as *const AuroraResourceRequestHandler);
     if !this.cookie_filter.is_null() {
         caf_add_ref(&mut (*this.cookie_filter).raw.base);
     }
@@ -7379,12 +7379,12 @@ unsafe extern "system" fn rrh_on_before_resource_load(
 }
 
 #[repr(C)]
-struct KestrelDeleteCookiesCallback {
+struct AuroraDeleteCookiesCallback {
     raw: CefDeleteCookiesCallback,
     ref_count: AtomicUsize,
 }
 
-impl KestrelDeleteCookiesCallback {
+impl AuroraDeleteCookiesCallback {
     fn new_raw() -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefDeleteCookiesCallback {
@@ -7404,7 +7404,7 @@ impl KestrelDeleteCookiesCallback {
 
 unsafe extern "system" fn dcc_add_ref(base: *mut CefBaseRefCounted) {
     if !base.is_null() {
-        (*(base as *const KestrelDeleteCookiesCallback))
+        (*(base as *const AuroraDeleteCookiesCallback))
             .ref_count
             .fetch_add(1, Ordering::Relaxed);
     }
@@ -7414,7 +7414,7 @@ unsafe extern "system" fn dcc_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelDeleteCookiesCallback;
+    let this = base as *mut AuroraDeleteCookiesCallback;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -7427,7 +7427,7 @@ unsafe extern "system" fn dcc_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelDeleteCookiesCallback))
+    if (*(base as *const AuroraDeleteCookiesCallback))
         .ref_count
         .load(Ordering::Acquire)
         == 1
@@ -7442,7 +7442,7 @@ unsafe extern "system" fn dcc_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelDeleteCookiesCallback))
+    if (*(base as *const AuroraDeleteCookiesCallback))
         .ref_count
         .load(Ordering::Acquire)
         > 0
@@ -7461,7 +7461,7 @@ unsafe extern "system" fn dcc_on_complete(
 }
 
 #[repr(C)]
-struct KestrelClearDataTask {
+struct AuroraClearDataTask {
     raw: CefTask,
     ref_count: AtomicUsize,
     browser_ptrs: Vec<usize>,
@@ -7475,7 +7475,7 @@ struct KestrelClearDataTask {
     reload_after_clear_cache: bool,
 }
 
-impl KestrelClearDataTask {
+impl AuroraClearDataTask {
     /// `browser_ptrs` must already be `add_ref`'d by the caller while holding `shared_state()`.
     unsafe fn new_raw(
         browser_ptrs: Vec<usize>,
@@ -7507,7 +7507,7 @@ impl KestrelClearDataTask {
     }
 }
 
-impl Drop for KestrelClearDataTask {
+impl Drop for AuroraClearDataTask {
     fn drop(&mut self) {
         for ptr in self.browser_ptrs.drain(..) {
             let b = ptr as *mut CefBrowser;
@@ -7524,7 +7524,7 @@ impl Drop for KestrelClearDataTask {
 
 unsafe extern "system" fn cdt_add_ref(base: *mut CefBaseRefCounted) {
     if !base.is_null() {
-        (*(base as *const KestrelClearDataTask))
+        (*(base as *const AuroraClearDataTask))
             .ref_count
             .fetch_add(1, Ordering::Relaxed);
     }
@@ -7534,7 +7534,7 @@ unsafe extern "system" fn cdt_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelClearDataTask;
+    let this = base as *mut AuroraClearDataTask;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -7547,7 +7547,7 @@ unsafe extern "system" fn cdt_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelClearDataTask))
+    if (*(base as *const AuroraClearDataTask))
         .ref_count
         .load(Ordering::Acquire)
         == 1
@@ -7562,7 +7562,7 @@ unsafe extern "system" fn cdt_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    if (*(base as *const KestrelClearDataTask))
+    if (*(base as *const AuroraClearDataTask))
         .ref_count
         .load(Ordering::Acquire)
         > 0
@@ -7577,7 +7577,7 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
     if self_.is_null() {
         return;
     }
-    let this = &*(self_ as *const KestrelClearDataTask);
+    let this = &*(self_ as *const AuroraClearDataTask);
     if this.clear_cookies {
         let cm = get_global_cookie_manager();
         if !cm.is_null() {
@@ -7590,7 +7590,7 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
                             continue;
                         }
                         // Each `delete_cookies` call adopts the callback's initial reference via CefCToCpp::Wrap.
-                        let cb = KestrelDeleteCookiesCallback::new_raw();
+                        let cb = AuroraDeleteCookiesCallback::new_raw();
                         let owned_url = OwnedCefString::from_str(origin);
                         del_fn(
                             cm,
@@ -7600,7 +7600,7 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
                         );
                     }
                 } else {
-                    let cb = KestrelDeleteCookiesCallback::new_raw();
+                    let cb = AuroraDeleteCookiesCallback::new_raw();
                     del_fn(
                         cm,
                         std::ptr::null(),
@@ -7701,15 +7701,15 @@ unsafe extern "system" fn cdt_execute(self_: *mut CefTask) {
 }
 
 #[repr(C)]
-struct KestrelRequestHandler {
+struct AuroraRequestHandler {
     raw: CefRequestHandler,
     ref_count: AtomicUsize,
-    resource_handler: *mut KestrelResourceRequestHandler,
+    resource_handler: *mut AuroraResourceRequestHandler,
 }
 
-impl KestrelRequestHandler {
+impl AuroraRequestHandler {
     fn new_raw() -> *mut Self {
-        let resource_handler = KestrelResourceRequestHandler::new_raw();
+        let resource_handler = AuroraResourceRequestHandler::new_raw();
         Box::into_raw(Box::new(Self {
             raw: CefRequestHandler {
                 base: CefBaseRefCounted {
@@ -7750,7 +7750,7 @@ unsafe extern "system" fn rh_get_resource_request_handler(
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelRequestHandler);
+    let this = &*(self_ as *const AuroraRequestHandler);
     if !this.resource_handler.is_null() {
         rrh_add_ref(&mut (*this.resource_handler).raw.base);
     }
@@ -7761,7 +7761,7 @@ unsafe extern "system" fn rh_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelRequestHandler);
+    let this = &*(base as *const AuroraRequestHandler);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -7769,7 +7769,7 @@ unsafe extern "system" fn rh_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelRequestHandler;
+    let this = base as *mut AuroraRequestHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         let boxed = Box::from_raw(this);
@@ -7785,7 +7785,7 @@ unsafe extern "system" fn rh_has_one_ref(base: *mut CefBaseRefCounted) -> c_int 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelRequestHandler);
+    let this = &*(base as *const AuroraRequestHandler);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -7793,7 +7793,7 @@ unsafe extern "system" fn rh_has_at_least_one_ref(base: *mut CefBaseRefCounted) 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelRequestHandler);
+    let this = &*(base as *const AuroraRequestHandler);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -7864,7 +7864,7 @@ pub fn classify_external_protocol_url(raw_url: &str) -> ExternalUrlAction {
             | "chrome-untrusted"
             | "isolated-app"
             | "view-source"
-            | "kestrel"
+            | "aurora"
             | "edge"
             | "file"
             | "javascript"
@@ -8186,12 +8186,12 @@ unsafe extern "system" fn rh_on_certificate_error(
 }
 
 #[repr(C)]
-struct KestrelJSDialogHandler {
+struct AuroraJSDialogHandler {
     raw: CefJSDialogHandler,
     ref_count: AtomicUsize,
 }
 
-impl KestrelJSDialogHandler {
+impl AuroraJSDialogHandler {
     fn new_raw() -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefJSDialogHandler {
@@ -8216,7 +8216,7 @@ unsafe extern "system" fn jsd_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelJSDialogHandler);
+    let this = &*(base as *const AuroraJSDialogHandler);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -8224,7 +8224,7 @@ unsafe extern "system" fn jsd_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelJSDialogHandler;
+    let this = base as *mut AuroraJSDialogHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -8237,7 +8237,7 @@ unsafe extern "system" fn jsd_has_one_ref(base: *mut CefBaseRefCounted) -> c_int
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelJSDialogHandler);
+    let this = &*(base as *const AuroraJSDialogHandler);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -8245,7 +8245,7 @@ unsafe extern "system" fn jsd_has_at_least_one_ref(base: *mut CefBaseRefCounted)
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelJSDialogHandler);
+    let this = &*(base as *const AuroraJSDialogHandler);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -8698,12 +8698,12 @@ fn lookup_stored_permission(
 }
 
 #[repr(C)]
-struct KestrelPermissionHandler {
+struct AuroraPermissionHandler {
     raw: CefPermissionHandler,
     ref_count: AtomicUsize,
 }
 
-impl KestrelPermissionHandler {
+impl AuroraPermissionHandler {
     fn new_raw() -> *mut Self {
         Box::into_raw(Box::new(Self {
             raw: CefPermissionHandler {
@@ -8727,7 +8727,7 @@ unsafe extern "system" fn ph_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelPermissionHandler);
+    let this = &*(base as *const AuroraPermissionHandler);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -8735,7 +8735,7 @@ unsafe extern "system" fn ph_release(base: *mut CefBaseRefCounted) -> c_int {
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelPermissionHandler;
+    let this = base as *mut AuroraPermissionHandler;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this));
@@ -8748,7 +8748,7 @@ unsafe extern "system" fn ph_has_one_ref(base: *mut CefBaseRefCounted) -> c_int 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelPermissionHandler);
+    let this = &*(base as *const AuroraPermissionHandler);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -8756,7 +8756,7 @@ unsafe extern "system" fn ph_has_at_least_one_ref(base: *mut CefBaseRefCounted) 
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelPermissionHandler);
+    let this = &*(base as *const AuroraPermissionHandler);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -8978,23 +8978,23 @@ unsafe extern "system" fn ph_on_dismiss_permission_prompt(
 }
 
 #[repr(C)]
-struct KestrelClient {
+struct AuroraClient {
     raw: CefClient,
     ref_count: AtomicUsize,
-    life_span: *mut KestrelLifeSpanHandler,
-    display: *mut KestrelDisplayHandler,
-    load: *mut KestrelLoadHandler,
-    context_menu: *mut KestrelContextMenuHandler,
-    download_handler: *mut KestrelDownloadHandler,
-    find_handler: *mut KestrelFindHandler,
-    focus_handler: *mut KestrelFocusHandler,
-    permission_handler: *mut KestrelPermissionHandler,
-    jsdialog_handler: *mut KestrelJSDialogHandler,
-    keyboard_handler: *mut KestrelKeyboardHandler,
-    request_handler: *mut KestrelRequestHandler,
+    life_span: *mut AuroraLifeSpanHandler,
+    display: *mut AuroraDisplayHandler,
+    load: *mut AuroraLoadHandler,
+    context_menu: *mut AuroraContextMenuHandler,
+    download_handler: *mut AuroraDownloadHandler,
+    find_handler: *mut AuroraFindHandler,
+    focus_handler: *mut AuroraFocusHandler,
+    permission_handler: *mut AuroraPermissionHandler,
+    jsdialog_handler: *mut AuroraJSDialogHandler,
+    keyboard_handler: *mut AuroraKeyboardHandler,
+    request_handler: *mut AuroraRequestHandler,
 }
 
-impl KestrelClient {
+impl AuroraClient {
     fn new_raw(tab_id: String) -> *mut CefClient {
         Self::new_raw_with_options(tab_id, false, true)
     }
@@ -9004,17 +9004,17 @@ impl KestrelClient {
         is_incognito: bool,
         initially_visible: bool,
     ) -> *mut CefClient {
-        let life_span = KestrelLifeSpanHandler::new_raw(tab_id, is_incognito, initially_visible);
-        let display = KestrelDisplayHandler::new_raw();
-        let load = KestrelLoadHandler::new_raw();
-        let context_menu = KestrelContextMenuHandler::new_raw();
-        let download_handler = KestrelDownloadHandler::new_raw();
-        let find_handler = KestrelFindHandler::new_raw();
-        let focus_handler = KestrelFocusHandler::new_raw();
-        let permission_handler = KestrelPermissionHandler::new_raw();
-        let jsdialog_handler = KestrelJSDialogHandler::new_raw();
-        let keyboard_handler = KestrelKeyboardHandler::new_raw();
-        let request_handler = KestrelRequestHandler::new_raw();
+        let life_span = AuroraLifeSpanHandler::new_raw(tab_id, is_incognito, initially_visible);
+        let display = AuroraDisplayHandler::new_raw();
+        let load = AuroraLoadHandler::new_raw();
+        let context_menu = AuroraContextMenuHandler::new_raw();
+        let download_handler = AuroraDownloadHandler::new_raw();
+        let find_handler = AuroraFindHandler::new_raw();
+        let focus_handler = AuroraFocusHandler::new_raw();
+        let permission_handler = AuroraPermissionHandler::new_raw();
+        let jsdialog_handler = AuroraJSDialogHandler::new_raw();
+        let keyboard_handler = AuroraKeyboardHandler::new_raw();
+        let request_handler = AuroraRequestHandler::new_raw();
         let boxed = Box::new(Self {
             raw: CefClient {
                 base: CefBaseRefCounted {
@@ -9065,7 +9065,7 @@ unsafe extern "system" fn client_add_ref(base: *mut CefBaseRefCounted) {
     if base.is_null() {
         return;
     }
-    let this = &*(base as *const KestrelClient);
+    let this = &*(base as *const AuroraClient);
     this.ref_count.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -9073,7 +9073,7 @@ unsafe extern "system" fn client_release(base: *mut CefBaseRefCounted) -> c_int 
     if base.is_null() {
         return 0;
     }
-    let this = base as *mut KestrelClient;
+    let this = base as *mut AuroraClient;
     if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         let boxed = Box::from_raw(this);
@@ -9119,7 +9119,7 @@ unsafe extern "system" fn client_has_one_ref(base: *mut CefBaseRefCounted) -> c_
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelClient);
+    let this = &*(base as *const AuroraClient);
     if this.ref_count.load(Ordering::Acquire) == 1 { 1 } else { 0 }
 }
 
@@ -9127,7 +9127,7 @@ unsafe extern "system" fn client_has_at_least_one_ref(base: *mut CefBaseRefCount
     if base.is_null() {
         return 0;
     }
-    let this = &*(base as *const KestrelClient);
+    let this = &*(base as *const AuroraClient);
     if this.ref_count.load(Ordering::Acquire) > 0 { 1 } else { 0 }
 }
 
@@ -9137,7 +9137,7 @@ unsafe extern "system" fn client_get_permission_handler(
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelClient);
+    let this = &*(self_ as *const AuroraClient);
     if !this.permission_handler.is_null() {
         ph_add_ref(&mut (*this.permission_handler).raw.base);
     }
@@ -9150,7 +9150,7 @@ unsafe extern "system" fn client_get_jsdialog_handler(
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelClient);
+    let this = &*(self_ as *const AuroraClient);
     if !this.jsdialog_handler.is_null() {
         jsd_add_ref(&mut (*this.jsdialog_handler).raw.base);
     }
@@ -9161,7 +9161,7 @@ unsafe extern "system" fn client_get_focus_handler(self_: *mut CefClient) -> *mu
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelClient);
+    let this = &*(self_ as *const AuroraClient);
     if !this.focus_handler.is_null() {
         fch_add_ref(&mut (*this.focus_handler).raw.base);
     }
@@ -9174,7 +9174,7 @@ unsafe extern "system" fn client_get_keyboard_handler(
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelClient);
+    let this = &*(self_ as *const AuroraClient);
     if !this.keyboard_handler.is_null() {
         kh_add_ref(&mut (*this.keyboard_handler).raw.base);
     }
@@ -9187,7 +9187,7 @@ unsafe extern "system" fn client_get_download_handler(
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelClient);
+    let this = &*(self_ as *const AuroraClient);
     if !this.download_handler.is_null() {
         dlh_add_ref(&mut (*this.download_handler).raw.base);
     }
@@ -9200,7 +9200,7 @@ unsafe extern "system" fn client_get_context_menu_handler(
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelClient);
+    let this = &*(self_ as *const AuroraClient);
     if !this.context_menu.is_null() {
         cmh_add_ref(&mut (*this.context_menu).raw.base);
     }
@@ -9211,7 +9211,7 @@ unsafe extern "system" fn client_get_find_handler(self_: *mut CefClient) -> *mut
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelClient);
+    let this = &*(self_ as *const AuroraClient);
     if !this.find_handler.is_null() {
         fh_add_ref(&mut (*this.find_handler).raw.base);
     }
@@ -9224,7 +9224,7 @@ unsafe extern "system" fn client_get_life_span_handler(
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelClient);
+    let this = &*(self_ as *const AuroraClient);
     if !this.life_span.is_null() {
         lsh_add_ref(&mut (*this.life_span).raw.base);
     }
@@ -9237,7 +9237,7 @@ unsafe extern "system" fn client_get_display_handler(
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelClient);
+    let this = &*(self_ as *const AuroraClient);
     if !this.display.is_null() {
         dh_add_ref(&mut (*this.display).raw.base);
     }
@@ -9250,7 +9250,7 @@ unsafe extern "system" fn client_get_load_handler(
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelClient);
+    let this = &*(self_ as *const AuroraClient);
     if !this.load.is_null() {
         lh_add_ref(&mut (*this.load).raw.base);
     }
@@ -9263,7 +9263,7 @@ unsafe extern "system" fn client_get_request_handler(
     if self_.is_null() {
         return std::ptr::null_mut();
     }
-    let this = &*(self_ as *const KestrelClient);
+    let this = &*(self_ as *const AuroraClient);
     if !this.request_handler.is_null() {
         rh_add_ref(&mut (*this.request_handler).raw.base);
     }
@@ -9609,7 +9609,7 @@ fn post_hwnd_cutouts_async(
     }
     let gen = next_cutout_generation(child_hwnd);
     unsafe {
-        let task = KestrelHwndCutoutTask::new_raw(
+        let task = AuroraHwndCutoutTask::new_raw(
             tab_id.to_string(),
             child_hwnd,
             visible,
@@ -9775,7 +9775,7 @@ pub struct ViewportLayout {
 // ============================================================================
 
 /// Hosts Chromium Embedded Framework (`libcef.dll`) cleanly using
-/// `multi_threaded_message_loop = 1` + ref-counted `KestrelClient` / `KestrelApp`.
+/// `multi_threaded_message_loop = 1` + ref-counted `AuroraClient` / `AuroraApp`.
 pub struct BrowserEngineModule {
     config: ChromiumConfig,
     status: RwLock<EngineStatus>,
@@ -9893,7 +9893,7 @@ impl BrowserEngineModule {
             Err(_) => return,
         };
         let js = format!(
-            "if (window.__kestrelRefreshWebstoreButtons) window.__kestrelRefreshWebstoreButtons({});",
+            "if (window.__auroraRefreshWebstoreButtons) window.__auroraRefreshWebstoreButtons({});",
             ids_json
         );
         for retained in browsers {
@@ -9913,7 +9913,7 @@ impl BrowserEngineModule {
                         if is_webstore_page(&url) {
                             if let Some(exec_js) = (*frame).execute_java_script {
                                 let code_s = OwnedCefString::from_str(&js);
-                                let src_s = OwnedCefString::from_str("kestrel://webstore-bridge");
+                                let src_s = OwnedCefString::from_str("aurora://webstore-bridge");
                                 exec_js(frame, &code_s.raw, &src_s.raw, 0);
                             }
                         }
@@ -10003,7 +10003,7 @@ impl BrowserEngineModule {
                 if let Some(exec_js) = (*frame).execute_java_script {
                     let js = build_autofill_script(creds, pm_bridge_prefix(), true, true, false);
                     let code_s = OwnedCefString::from_str(&js);
-                    let src_s = OwnedCefString::from_str("kestrel://password-autofill");
+                    let src_s = OwnedCefString::from_str("aurora://password-autofill");
                     exec_js(frame, &code_s.raw, &src_s.raw, 0);
                     ok = true;
                 }
@@ -10076,7 +10076,7 @@ impl BrowserEngineModule {
                             let code =
                                 build_extension_inject_js(rule, current_url, "", is_incog);
                             let code_s = OwnedCefString::from_str(&code);
-                            let src = OwnedCefString::from_str(&format!("kestrel://extension/{}", ext_id));
+                            let src = OwnedCefString::from_str(&format!("aurora://extension/{}", ext_id));
                             exec_js(frame, &code_s.raw, &src.raw, 0);
                         }
                     }
@@ -10122,7 +10122,7 @@ impl BrowserEngineModule {
                     if let Some(exec_js) = (*frame).execute_java_script {
                         let code_s = OwnedCefString::from_str(code);
                         let src =
-                            OwnedCefString::from_str(&format!("kestrel://scripting/{}", ext_id));
+                            OwnedCefString::from_str(&format!("aurora://scripting/{}", ext_id));
                         exec_js(frame, &code_s.raw, &src.raw, 0);
                     }
                     if let Some(rel) = (*frame).base.release {
@@ -10140,7 +10140,7 @@ impl BrowserEngineModule {
         let ext_json = serde_json::to_string(ext_id).unwrap_or_else(|_| "\"ext\"".to_string());
         let css_json = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".to_string());
         let code = format!(
-            "(function(){{try{{var s=document.createElement('style');s.setAttribute('data-kestrel-ext-css',{});s.textContent={};(document.head||document.documentElement).appendChild(s);}}catch(_e){{}}}})();",
+            "(function(){{try{{var s=document.createElement('style');s.setAttribute('data-aurora-ext-css',{});s.textContent={};(document.head||document.documentElement).appendChild(s);}}catch(_e){{}}}})();",
             ext_json, css_json
         );
         self.execute_extension_js_on_tab(tab_id, ext_id, &code);
@@ -10150,7 +10150,7 @@ impl BrowserEngineModule {
         let ext_json = serde_json::to_string(ext_id).unwrap_or_else(|_| "\"ext\"".to_string());
         let css_json = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".to_string());
         let code = format!(
-            "(function(){{try{{var id={};var target={};document.querySelectorAll('style[data-kestrel-ext-css=\"'+id+'\"]').forEach(function(n){{if(!target||n.textContent===target)n.remove();}});}}catch(_e){{}}}})();",
+            "(function(){{try{{var id={};var target={};document.querySelectorAll('style[data-aurora-ext-css=\"'+id+'\"]').forEach(function(n){{if(!target||n.textContent===target)n.remove();}});}}catch(_e){{}}}})();",
             ext_json, css_json
         );
         self.execute_extension_js_on_tab(tab_id, ext_id, &code);
@@ -10180,7 +10180,7 @@ impl BrowserEngineModule {
         };
         let ext_id_json = serde_json::to_string(ext_id).unwrap_or_else(|_| "\"\"".to_string());
         let cleanup_js = format!(
-            "(function(){{try{{document.querySelectorAll('style[data-kestrel-ext=\"'+{}+'\"]').forEach(function(n){{n.remove();}});}}catch(e){{}}}})();",
+            "(function(){{try{{document.querySelectorAll('style[data-aurora-ext=\"'+{}+'\"]').forEach(function(n){{n.remove();}});}}catch(e){{}}}})();",
             ext_id_json
         );
         for retained in browsers {
@@ -10195,7 +10195,7 @@ impl BrowserEngineModule {
                     if !frame.is_null() {
                         if let Some(exec_js) = (*frame).execute_java_script {
                             let code_s = OwnedCefString::from_str(&cleanup_js);
-                            let src_s = OwnedCefString::from_str("kestrel://extension-cleanup");
+                            let src_s = OwnedCefString::from_str("aurora://extension-cleanup");
                             exec_js(frame, &code_s.raw, &src_s.raw, 0);
                         }
                         if let Some(rel) = (*frame).base.release {
@@ -10258,7 +10258,7 @@ impl BrowserEngineModule {
             Self::ensure_cef_loaded(&mut guard);
             let Some(api) = guard.as_ref() else {
                 trace_log("cef_load_missing_libcef");
-                let msg = "libcef.dll not found next to kestrel-browser.exe".to_string();
+                let msg = "libcef.dll not found next to aurora-browser.exe".to_string();
                 if let Ok(mut err) = self.cef_error.write() {
                     *err = Some(msg.clone());
                 }
@@ -10317,7 +10317,7 @@ impl BrowserEngineModule {
                     settings.locales_dir_path = s.raw;
                 }
 
-                let app_raw = KestrelApp::new_raw();
+                let app_raw = AuroraApp::new_raw();
                 if let Ok(mut ap) = self.app_ptr.lock() {
                     *ap = app_raw as usize;
                 }
@@ -10501,6 +10501,93 @@ impl BrowserEngineModule {
     pub fn set_dark_mode(&self, dark: bool) {
         if let Ok(mut shared) = shared_state().lock() {
             shared.dark_mode = dark;
+        }
+    }
+
+    /// Push live appearance settings (dark mode, accent, surface, density, corners,
+    /// font scale, motion/contrast flags) to all open local WebUI pages without reloading.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_webui_appearance_live(
+        &self,
+        dark_mode: bool,
+        accent: &str,
+        surface: &str,
+        density: &str,
+        corners: &str,
+        font_size: u16,
+        reduce_motion: bool,
+        high_contrast: bool,
+    ) {
+        if !self.is_cef_ready() {
+            return;
+        }
+        let accent = match accent {
+            "indigo" | "purple" | "pink" | "rose" | "orange" | "amber" | "green" | "teal" => accent,
+            _ => "blue",
+        };
+        let surface = match surface {
+            "graphite" | "slate" | "nord" | "warm" => surface,
+            _ => "default",
+        };
+        let density = match density {
+            "compact" | "spacious" => density,
+            _ => "comfortable",
+        };
+        let corners = match corners {
+            "sharp" | "pill" => corners,
+            _ => "rounded",
+        };
+        let fs_scale = (font_size.clamp(12, 16) as f32) / 13.0;
+        let js = format!(
+            "(function(){{var r=document.documentElement;if(!r)return;r.classList.toggle('dark',{});r.classList.toggle('reduce-motion',{});r.classList.toggle('high-contrast',{});r.setAttribute('data-accent','{}');r.setAttribute('data-surface','{}');r.setAttribute('data-density','{}');r.setAttribute('data-corners','{}');r.style.setProperty('--fs-scale','{:.3}');}})();",
+            dark_mode, reduce_motion, high_contrast, accent, surface, density, corners, fs_scale
+        );
+        let retained_ptrs: Vec<usize> = if let Ok(shared) = shared_state().lock() {
+            shared
+                .tabs
+                .values()
+                .filter_map(|entry| {
+                    if entry.browser_ptr == 0 {
+                        return None;
+                    }
+                    let u = entry.url.as_deref().unwrap_or("");
+                    let is_local_webui = u.starts_with("http://127.0.0.1:")
+                        || u.starts_with("aurora://");
+                    if !is_local_webui {
+                        return None;
+                    }
+                    let b = entry.browser_ptr as *mut CefBrowser;
+                    unsafe {
+                        if let Some(add_ref) = (*b).base.add_ref {
+                            add_ref(&mut (*b).base);
+                        }
+                    }
+                    Some(entry.browser_ptr)
+                })
+                .collect()
+        } else {
+            return;
+        };
+        for ptr in retained_ptrs {
+            let b = ptr as *mut CefBrowser;
+            unsafe {
+                if let Some(get_frame) = (*b).get_main_frame {
+                    let frame = get_frame(b);
+                    if !frame.is_null() {
+                        if let Some(exec_js) = (*frame).execute_java_script {
+                            let code = OwnedCefString::from_str(&js);
+                            let src = OwnedCefString::from_str("aurora://theme-sync");
+                            exec_js(frame, &code.raw, &src.raw, 0);
+                        }
+                        if let Some(rel) = (*frame).base.release {
+                            rel(&mut (*frame).base);
+                        }
+                    }
+                }
+                if let Some(rel) = (*b).base.release {
+                    rel(&mut (*b).base);
+                }
+            }
         }
     }
 
@@ -10902,7 +10989,7 @@ impl BrowserEngineModule {
             return;
         };
         unsafe {
-            let task = KestrelClearDataTask::new_raw(
+            let task = AuroraClearDataTask::new_raw(
                 browser_ptrs,
                 clear_cookies,
                 clear_cache_and_storage,
@@ -10950,7 +11037,7 @@ impl BrowserEngineModule {
             return;
         };
         unsafe {
-            let task = KestrelClearDataTask::new_raw(
+            let task = AuroraClearDataTask::new_raw(
                 browser_ptrs,
                 true,
                 true,
@@ -11019,12 +11106,104 @@ impl BrowserEngineModule {
             return 0;
         };
         unsafe {
-            let task = KestrelClearDataTask::new_raw(
+            let task = AuroraClearDataTask::new_raw(
                 browser_ptrs,
                 clear_cookies,
                 clear_storage,
                 expanded_origins,
                 false,
+                false,
+            );
+            let raw_task = task as *mut CefTask;
+            let _posted = post_cef_ui_task(raw_task);
+        }
+        hosts_to_clear.len()
+    }
+
+    /// Clears only HTTP disk cache & Cache Storage globally (preserves cookies, logins & localStorage).
+    pub fn clear_cache_only(&self) {
+        let cef_ready = self.is_cef_ready();
+        if !cef_ready {
+            return;
+        }
+        let browser_ptrs: Vec<usize> = if let Ok(shared) = shared_state().lock() {
+            let mut retained = Vec::new();
+            for (tab_id, entry) in shared.tabs.iter() {
+                if !shared.incognito_tabs.contains(tab_id) && entry.browser_ptr != 0 {
+                    let b = entry.browser_ptr as *mut CefBrowser;
+                    unsafe {
+                        if let Some(add_ref) = (*b).base.add_ref {
+                            add_ref(&mut (*b).base);
+                        }
+                    }
+                    retained.push(entry.browser_ptr);
+                    break;
+                }
+            }
+            retained
+        } else {
+            return;
+        };
+        unsafe {
+            let task = AuroraClearDataTask::new_raw(
+                browser_ptrs,
+                false,
+                true,
+                Vec::new(),
+                true,
+                false,
+            );
+            let raw_task = task as *mut CefTask;
+            let _posted = post_cef_ui_task(raw_task);
+        }
+    }
+
+    /// Clears only Cache Storage / Service Workers / Shader Cache for specific hosts (preserves cookies & logins).
+    pub fn clear_site_cache_only(&self, origins_or_hosts: &[String]) -> usize {
+        let mut seen = HashSet::new();
+        let mut expanded_origins = Vec::new();
+        let mut hosts_to_clear = HashSet::new();
+        for item in origins_or_hosts {
+            if let Some(h) = normalize_site_host(item) {
+                hosts_to_clear.insert(h);
+            }
+            for origin in expand_host_origins(item) {
+                if seen.insert(origin.clone()) {
+                    expanded_origins.push(origin);
+                }
+            }
+        }
+        if expanded_origins.is_empty() {
+            return 0;
+        }
+        if !self.is_cef_ready() {
+            return hosts_to_clear.len();
+        }
+        let browser_ptrs: Vec<usize> = if let Ok(shared) = shared_state().lock() {
+            let mut retained = Vec::new();
+            for (tab_id, entry) in shared.tabs.iter() {
+                if !shared.incognito_tabs.contains(tab_id) && entry.browser_ptr != 0 {
+                    let b = entry.browser_ptr as *mut CefBrowser;
+                    unsafe {
+                        if let Some(add_ref) = (*b).base.add_ref {
+                            add_ref(&mut (*b).base);
+                        }
+                    }
+                    retained.push(entry.browser_ptr);
+                    break;
+                }
+            }
+            retained
+        } else {
+            return 0;
+        };
+        unsafe {
+            let task = AuroraClearDataTask::new_raw(
+                browser_ptrs,
+                false,
+                true,
+                expanded_origins,
+                true,
                 false,
             );
             let raw_task = task as *mut CefTask;
@@ -11240,7 +11419,7 @@ impl BrowserEngineModule {
         // callers outside event dispatch may follow up with `focus_parent_hwnd_no_attach`.
         if !ptrs.is_empty() {
             unsafe {
-                let task = KestrelFocusTask::new_retained_raw(ptrs, false);
+                let task = AuroraFocusTask::new_retained_raw(ptrs, false);
                 let raw_task = &mut (*task).raw as *mut CefTask;
                 // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
                 let _posted = post_cef_ui_task(raw_task);
@@ -11290,7 +11469,7 @@ impl BrowserEngineModule {
         }
         if let Some(retained) = self.retain_tab_browser(tab_id) {
             unsafe {
-                let task = KestrelFocusTask::new_retained_raw(vec![retained.into_raw_usize()], true);
+                let task = AuroraFocusTask::new_retained_raw(vec![retained.into_raw_usize()], true);
                 let raw_task = &mut (*task).raw as *mut CefTask;
                 // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
                 let _posted = post_cef_ui_task(raw_task);
@@ -11566,7 +11745,7 @@ impl BrowserEngineModule {
 
     pub fn toggle_reader_mode(&self, tab_id: &str) -> bool {
         let js = r##"(function(){try{
-            var id='__kestrel_reader_overlay__';
+            var id='__aurora_reader_overlay__';
             var existing=document.getElementById(id);
             if(existing){
                 if(existing.__krKey){window.removeEventListener('keydown',existing.__krKey);}
@@ -11596,8 +11775,8 @@ impl BrowserEngineModule {
             var rawText=(clone.innerText||'').replace(/\s+/g,' ').trim();
             var words=rawText?rawText.split(' ').length:0;
             var mins=Math.max(1,Math.round(words/220));
-            var theme=localStorage.getItem('__kestrel_reader_theme__')||'sepia';
-            var size=parseInt(localStorage.getItem('__kestrel_reader_size__')||'19',10);
+            var theme=localStorage.getItem('__aurora_reader_theme__')||'sepia';
+            var size=parseInt(localStorage.getItem('__aurora_reader_size__')||'19',10);
             if(isNaN(size)||size<14||size>30)size=19;
             var palettes={
                 light:{bg:'#fafaf9',fg:'#1c1917',muted:'#57534e',bar:'#f5f5f4',border:'#e7e5e4',btn:'#ffffff',accent:'#2563eb'},
@@ -11660,8 +11839,8 @@ impl BrowserEngineModule {
                     b.style.color=p.fg;
                     b.style.border='1px solid '+p.border;
                 }
-                localStorage.setItem('__kestrel_reader_theme__',theme);
-                localStorage.setItem('__kestrel_reader_size__',String(size));
+                localStorage.setItem('__aurora_reader_theme__',theme);
+                localStorage.setItem('__aurora_reader_size__',String(size));
             }
             var bMinus=mkBtn('A−',function(){size=Math.max(14,size-1);applyStyle();});
             var bPlus=mkBtn('A+',function(){size=Math.min(30,size+1);applyStyle();});
@@ -11776,8 +11955,8 @@ impl BrowserEngineModule {
                 }}
                 if(matched&&setVal(el,matched))count++;
             }}
-            var t=document.getElementById('__kestrel_af_toast__');
-            if(!t){{t=document.createElement('div');t.id='__kestrel_af_toast__';document.body.appendChild(t);}}
+            var t=document.getElementById('__aurora_af_toast__');
+            if(!t){{t=document.createElement('div');t.id='__aurora_af_toast__';document.body.appendChild(t);}}
             t.textContent=count>0?('Aurora filled '+count+' address field'+(count===1?'':'s')):'No matching address fields found';
             t.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#1c1c1e;color:#f5f5f7;padding:10px 14px;border-radius:10px;font:500 13px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;';
             clearTimeout(t.__tm);t.__tm=setTimeout(function(){{try{{t.remove();}}catch(_){{}}}},2600);
@@ -11863,8 +12042,8 @@ impl BrowserEngineModule {
                 }}
                 if(matched&&setVal(el,matched))count++;
             }}
-            var t=document.getElementById('__kestrel_af_toast__');
-            if(!t){{t=document.createElement('div');t.id='__kestrel_af_toast__';document.body.appendChild(t);}}
+            var t=document.getElementById('__aurora_af_toast__');
+            if(!t){{t=document.createElement('div');t.id='__aurora_af_toast__';document.body.appendChild(t);}}
             t.textContent=count>0?('Aurora filled '+count+' payment field'+(count===1?'':'s')):'No matching payment fields found';
             t.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#1c1c1e;color:#f5f5f7;padding:10px 14px;border-radius:10px;font:500 13px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none;';
             clearTimeout(t.__tm);t.__tm=setTimeout(function(){{try{{t.remove();}}catch(_){{}}}},2600);
@@ -11923,7 +12102,7 @@ impl BrowserEngineModule {
         })
         .to_string();
         unsafe {
-            let task = KestrelCdpCaptureTask::new_retained_raw(
+            let task = AuroraCdpCaptureTask::new_retained_raw(
                 retained.into_raw_usize(),
                 message_id,
                 payload,
@@ -11955,7 +12134,7 @@ impl BrowserEngineModule {
             return;
         };
         unsafe {
-            let task = KestrelStopFindingTask::new_retained_raw(
+            let task = AuroraStopFindingTask::new_retained_raw(
                 retained.into_raw_usize(),
                 clear_selection,
             );
@@ -11981,7 +12160,7 @@ impl BrowserEngineModule {
             return;
         };
         unsafe {
-            let task = KestrelZoomSyncTask::new_retained_raw(retained.into_raw_usize());
+            let task = AuroraZoomSyncTask::new_retained_raw(retained.into_raw_usize());
             let raw_task = &mut (*task).raw as *mut CefTask;
             // Ownership of `task`'s initial ref transfers to `post_cef_ui_task`.
             let _posted = post_cef_ui_task(raw_task);
@@ -12117,11 +12296,13 @@ impl BrowserEngineModule {
             width: 980,
             height: 680,
         };
-        let browser_settings = CefBrowserSettings::default();
+        let mut browser_settings = CefBrowserSettings::default();
+        let dark = shared_state().lock().map(|s| s.dark_mode).unwrap_or(false);
+        browser_settings.background_color = if dark { 0xFF16_1618 } else { 0xFFFF_FFFF };
         let dt_client = if already_open {
             std::ptr::null_mut()
         } else {
-            KestrelClient::new_raw("__devtools__".to_string())
+            AuroraClient::new_raw("__devtools__".to_string())
         };
         show_dt(host, &win_info, dt_client, &browser_settings, &inspect_at);
         true
@@ -12338,7 +12519,7 @@ impl BrowserEngineModule {
                     "print" => {
                         if let Some(f) = (*frame).execute_java_script {
                             let js = OwnedCefString::from_str("window.print();");
-                            let src = OwnedCefString::from_str("kestrel://page-action");
+                            let src = OwnedCefString::from_str("aurora://page-action");
                             f(frame, &js.raw, &src.raw, 0);
                             true
                         } else {
@@ -12491,7 +12672,7 @@ impl BrowserEngineModule {
             return self.hard_reload_tab(tab_id);
         }
         unsafe {
-            let task = KestrelClearDataTask::new_raw(
+            let task = AuroraClearDataTask::new_raw(
                 browser_ptrs,
                 false,
                 true,
@@ -12790,9 +12971,11 @@ impl BrowserEngineModule {
                 height: height_px.max(160),
             };
 
-            let browser_settings = CefBrowserSettings::default();
+            let mut browser_settings = CefBrowserSettings::default();
+            let dark = shared_state().lock().map(|s| s.dark_mode).unwrap_or(false);
+            browser_settings.background_color = if dark { 0xFF16_1618 } else { 0xFFFF_FFFF };
             let client_ptr =
-                KestrelClient::new_raw_with_options(tab_id.to_string(), use_incognito, initially_visible);
+                AuroraClient::new_raw_with_options(tab_id.to_string(), use_incognito, initially_visible);
             let created = unsafe {
                 create_fn(
                     &win_info,
@@ -13567,7 +13750,7 @@ impl BrowserModule for BrowserEngineModule {
             }
         }
         if let Ok(mut ap) = self.app_ptr.lock() {
-            let ptr = *ap as *mut KestrelApp;
+            let ptr = *ap as *mut AuroraApp;
             *ap = 0;
             if !ptr.is_null() {
                 unsafe {

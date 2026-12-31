@@ -47,7 +47,7 @@
     .af-tab.active {
       background: var(--surface);
       color: var(--text);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+      box-shadow: 0 1px 1px rgba(0, 0, 0, 0.05);
     }
     .af-tab-count {
       font-size: 11px;
@@ -631,7 +631,7 @@
 
     async function api(path, opts) {
       const o = opts || {};
-      const headers = Object.assign({ "X-Kestrel-AF-Token": CSRF }, o.headers || {});
+      const headers = Object.assign({ "X-Aurora-AF-Token": CSRF }, o.headers || {});
       if (o.body && typeof o.body === "object") {
         headers["Content-Type"] = "application/json";
         o.body = JSON.stringify(o.body);

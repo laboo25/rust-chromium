@@ -1,4 +1,4 @@
-// Multi-connection IDM-style chunked download engine for Kestrel Browser.
+// Multi-connection IDM-style chunked download engine for Aurora Browser.
 // Uses only existing free/open-source crates (`ureq` + `std::thread` + `std::fs`).
 // Automatically probes HTTP Range support and seamlessly falls back to single-stream
 // downloading when a server does not support partial content (206) or Content-Length.
@@ -23,7 +23,7 @@ const SMALL_FILE_FAST_TRACK_BYTES: i64 = 4 * 1024 * 1024; // Small files (< 4 MB
 const MAX_FAST_TRACK_SLOTS: usize = 6;
 pub const IO_BUFFER_BYTES: usize = 64 * 1024; // 64 KB buffer per worker thread
 pub const MAX_CHUNK_RETRIES: u32 = 4;
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) KestrelBrowser/0.1";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AuroraBrowser/0.1";
 
 pub const CHUNK_STATE_PENDING: &str = "pending";
 pub const CHUNK_STATE_ACTIVE: &str = "active";
@@ -481,7 +481,7 @@ pub fn build_chunks(total_bytes: i64, connections: u8) -> Vec<DownloadChunk> {
 }
 
 pub fn part_dir_for_download(save_dir: &Path, dl_id: &str) -> PathBuf {
-    save_dir.join(".kestrel-parts").join(dl_id)
+    save_dir.join(".aurora-parts").join(dl_id)
 }
 
 fn chunk_file_path(part_dir: &Path, index: u8) -> PathBuf {
@@ -501,9 +501,9 @@ pub fn cleanup_part_dir(part_dir_str: &str) {
     if p.exists() {
         let _ = fs::remove_dir_all(p);
     }
-    // Remove parent `.kestrel-parts` folder silently when empty.
+    // Remove parent `.aurora-parts` folder silently when empty.
     if let Some(parent) = p.parent() {
-        if parent.file_name().and_then(|n| n.to_str()) == Some(".kestrel-parts") {
+        if parent.file_name().and_then(|n| n.to_str()) == Some(".aurora-parts") {
             let _ = fs::remove_dir(parent);
         }
     }

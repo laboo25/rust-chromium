@@ -141,10 +141,7 @@ export component BrowserTabItem inherits HorizontalLayout {
                 background: chip-touch.has-hover
                     ? (Theme.dark-mode ? root.island-color.brighter(0.10) : root.island-color.darker(0.08))
                     : root.island-color;
-                drop-shadow-blur: chip-touch.has-hover ? 4px : 2px;
-                drop-shadow-offset-y: 1px;
-                drop-shadow-color: root.island-color.with-alpha(Theme.dark-mode ? 0.34 : 0.22);
-                animate background, drop-shadow-blur { duration: Theme.anim-fast; }
+                animate background { duration: Theme.anim-fast; }
 
                 HorizontalLayout {
                     padding-left: 8px;
@@ -360,9 +357,6 @@ export component BrowserTabItem inherits HorizontalLayout {
                         ? root.island-color.with-alpha(Theme.dark-mode ? 0.62 : 0.42)
                         : Theme.tab-active-border)
                     : transparent);
-            drop-shadow-blur: tab.active && !root.is-this-dragging ? (root.expanded-in-group ? 4px : 6px) : 0px;
-            drop-shadow-offset-y: tab.active && !root.is-this-dragging ? 1px : 0px;
-            drop-shadow-color: tab.active && !root.is-this-dragging ? Theme.shadow-tab : transparent;
 
             animate x {
                 duration: root.is-any-dragging ? Theme.anim-tab-slide : 0ms;
@@ -372,9 +366,9 @@ export component BrowserTabItem inherits HorizontalLayout {
 
             // Bottom accent bar when a collapsed island shows its lone active tab beside the chip
             if root.in-group && tab.group_collapsed : Rectangle {
-                x: 10px;
+                x: 14px;
                 y: parent.height - 2px;
-                width: max(0px, parent.width - 20px);
+                width: max(0px, parent.width - 28px);
                 height: 2px;
                 border-radius: 1px;
                 background: root.island-color;
@@ -605,15 +599,15 @@ export component FloatingTabGhost inherits Rectangle {
     background: tab.incognito ? Theme.incognito-subtle : Theme.tab-active-bg;
     border-width: Theme.border-focus;
     border-color: root.ghost-accent;
-    drop-shadow-blur: 12px;
-    drop-shadow-offset-y: 4px;
+    drop-shadow-blur: 4px;
+    drop-shadow-offset-y: 2px;
     drop-shadow-color: Theme.shadow-tab;
     opacity: 0.96;
 
     if root.in-group : Rectangle {
-        x: 10px;
+        x: 14px;
         y: parent.height - 2px;
-        width: max(0px, parent.width - 20px);
+        width: max(0px, parent.width - 28px);
         height: 2px;
         border-radius: 1px;
         background: root.ghost-accent;
@@ -850,11 +844,12 @@ export component ExtensionRow inherits Rectangle {
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
                             image-fit: contain;
+                            opacity: ext.enabled ? 1.0 : 0.35;
                         }
 
                         if !ext.has_icon : Text {
                             text: ext.monogram;
-                            color: ext.enabled ? Theme.accent-primary : Theme.text-muted;
+                            color: ext.enabled ? Theme.accent-primary : Theme.icon-disabled;
                             font-size: Theme.font-sm;
                             font-weight: Theme.weight-bold;
                             horizontal-alignment: center;
@@ -870,7 +865,7 @@ export component ExtensionRow inherits Rectangle {
 
                     Text {
                         text: ext.name;
-                        color: Theme.text-primary;
+                        color: ext.enabled ? Theme.text-primary : Theme.text-disabled;
                         font-size: Theme.font-body;
                         font-weight: Theme.weight-semibold;
                         overflow: elide;
@@ -880,7 +875,7 @@ export component ExtensionRow inherits Rectangle {
                         text: ext.enabled
                             ? (ext.has_popup ? "Click to open · v" + ext.version : "Active · v" + ext.version)
                             : ("Disabled · v" + ext.version);
-                        color: ext.enabled ? Theme.text-secondary : Theme.text-muted;
+                        color: ext.enabled ? Theme.text-secondary : Theme.text-disabled;
                         font-size: Theme.font-xs;
                         overflow: elide;
                     }

@@ -86,6 +86,77 @@
     }
     .sd-cat-title { font-size: var(--fs-xs); font-weight: 700; }
     .sd-cat-sub { font-size: var(--fs-2xs); color: var(--muted); margin-top: 1px; }
+    .sd-cat-size { font-size: var(--fs-2xs); color: var(--accent); font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .sd-size-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: var(--fs-2xs);
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .sd-storage-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .sd-storage-total {
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.15;
+    }
+    .sd-storage-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .sd-bar {
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      display: flex;
+    }
+    .sd-bar-seg { height: 100%; transition: width 180ms ease; }
+    .sd-legend {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px;
+    }
+    .sd-stat {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .sd-stat-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: var(--fs-2xs);
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .sd-dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; }
+    .sd-stat-val { font-size: var(--fs-sm); font-weight: 700; font-variant-numeric: tabular-nums; }
+    .sd-stat-sub { font-size: var(--fs-2xs); color: var(--muted); }
+    .sd-seg-cache { background: #3b82f6; }
+    .sd-seg-storage { background: #8b5cf6; }
+    .sd-seg-cookies { background: #f59e0b; }
+    .sd-seg-history { background: #10b981; }
+    .sd-seg-saved { background: #64748b; }
+    .sd-bulk-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   </style>
 </head>
 <body>
@@ -124,6 +195,56 @@
           <button id="banner-dismiss" class="btn btn-sm">Dismiss</button>
         </div>
 
+        <section class="card stack-md" id="storage-overview">
+          <div class="sd-storage-head">
+            <div>
+              <div class="muted-note">Browser Storage Space</div>
+              <div id="storage-total" class="sd-storage-total">0 B</div>
+              <div id="storage-sub" class="muted-note" style="margin-top:2px;">Measuring cache, cookies, and per-site storage...</div>
+            </div>
+            <div class="sd-storage-actions">
+              <button id="clear-cache-all-btn" class="btn btn-sm">Clear Cache Only</button>
+              <button id="clear-cookies-all-btn" class="btn btn-sm">Clear Cookies Only</button>
+            </div>
+          </div>
+
+          <div class="sd-bar" aria-label="Storage breakdown bar">
+            <div id="bar-cache" class="sd-bar-seg sd-seg-cache" style="width:0%"></div>
+            <div id="bar-storage" class="sd-bar-seg sd-seg-storage" style="width:0%"></div>
+            <div id="bar-cookies" class="sd-bar-seg sd-seg-cookies" style="width:0%"></div>
+            <div id="bar-history" class="sd-bar-seg sd-seg-history" style="width:0%"></div>
+            <div id="bar-saved" class="sd-bar-seg sd-seg-saved" style="width:0%"></div>
+          </div>
+
+          <div class="sd-legend">
+            <div class="sd-stat">
+              <div class="sd-stat-label"><span class="sd-dot sd-seg-cache"></span> Cache</div>
+              <div id="stat-cache" class="sd-stat-val">0 B</div>
+              <div class="sd-stat-sub">Safe to clear anytime</div>
+            </div>
+            <div class="sd-stat">
+              <div class="sd-stat-label"><span class="sd-dot sd-seg-storage"></span> Site Storage</div>
+              <div id="stat-storage" class="sd-stat-val">0 B</div>
+              <div id="stat-storage-sub" class="sd-stat-sub">Local, IndexedDB, SW</div>
+            </div>
+            <div class="sd-stat">
+              <div class="sd-stat-label"><span class="sd-dot sd-seg-cookies"></span> Cookies</div>
+              <div id="stat-cookies" class="sd-stat-val">0 B</div>
+              <div class="sd-stat-sub">Active sign-in sessions</div>
+            </div>
+            <div class="sd-stat">
+              <div class="sd-stat-label"><span class="sd-dot sd-seg-history"></span> History</div>
+              <div id="stat-history" class="sd-stat-val">0 B</div>
+              <div id="stat-downloads-sub" class="sd-stat-sub">Downloads: 0 B</div>
+            </div>
+            <div class="sd-stat">
+              <div class="sd-stat-label"><span class="sd-dot sd-seg-saved"></span> Saved Data</div>
+              <div id="stat-saved" class="sd-stat-val">0 B</div>
+              <div class="sd-stat-sub">Logins, bookmarks, rules</div>
+            </div>
+          </div>
+        </section>
+
         <section class="card stack-md">
           <div class="toolbar-row">
             <div class="pills" id="filter-pills">
@@ -137,6 +258,7 @@
             <div style="display:flex;align-items:center;gap:8px;">
               <label for="sort-select" class="muted-note">Sort:</label>
               <select id="sort-select" class="select" style="height:30px;font-size:12px;">
+                <option value="size">Largest First (Space)</option>
                 <option value="recent">Most Recent</option>
                 <option value="visits">Most Visits</option>
                 <option value="name">Name (A–Z)</option>
@@ -164,6 +286,7 @@
             <span class="muted-note">Quick clear by exact domain (e.g. cookies or storage not listed below)</span>
             <div class="sd-domain-bar">
               <input id="custom-domain-input" class="input input-mono" type="text" placeholder="example.com" />
+              <button id="custom-domain-cache-btn" class="btn">Clear Cache</button>
               <button id="custom-domain-btn" class="btn btn-danger">Clear Domain Data</button>
             </div>
           </div>
@@ -175,7 +298,12 @@
             <button id="select-all-btn" class="btn btn-sm">Select All Filtered</button>
             <button id="clear-sel-btn" class="btn btn-sm">Clear Selection</button>
           </div>
-          <button id="delete-selected-btn" class="btn btn-danger btn-sm">Delete Selected Sites</button>
+          <div class="sd-bulk-actions">
+            <button id="bulk-cache-btn" class="btn btn-sm">Clear Cache</button>
+            <button id="bulk-cookies-btn" class="btn btn-sm">Clear Cookies</button>
+            <button id="bulk-storage-btn" class="btn btn-sm">Clear Storage</button>
+            <button id="delete-selected-btn" class="btn btn-danger btn-sm">Delete Selected Sites</button>
+          </div>
         </div>
 
         <section id="site-list" class="list"></section>
@@ -189,17 +317,31 @@
 
     const state = {
       items: [],
+      storageSummary: null,
       vaultUnlocked: false,
       filter: "all",
-      sort: "recent",
+      sort: "size",
       query: "",
       selected: new Set(),
       expanded: new Set(),
       busy: false,
     };
 
+    function formatBytes(bytes) {
+      const n = Number(bytes) || 0;
+      if (n <= 0) return "0 B";
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      let idx = 0;
+      let val = n;
+      while (val >= 1024 && idx < units.length - 1) {
+        val /= 1024;
+        idx += 1;
+      }
+      return (idx === 0 ? Math.round(val) : val.toFixed(val >= 100 ? 0 : val >= 10 ? 1 : 2)) + " " + units[idx];
+    }
+
     function apiFetch(url, opts = {}) {
-      const headers = Object.assign({ "X-Kestrel-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
+      const headers = Object.assign({ "X-Aurora-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
       if (opts.body && !headers["Content-Type"]) {
         headers["Content-Type"] = "application/json";
       }
@@ -254,6 +396,11 @@
         }
       });
       list.sort((a, b) => {
+        if (state.sort === "size") {
+          return ((Number(b.totalBytes) || 0) - (Number(a.totalBytes) || 0))
+            || (b.lastActiveUnix - a.lastActiveUnix)
+            || a.host.localeCompare(b.host);
+        }
         if (state.sort === "visits") {
           return (b.visitCount - a.visitCount) || (b.lastActiveUnix - a.lastActiveUnix) || a.host.localeCompare(b.host);
         }
@@ -278,7 +425,47 @@
       return parts.length ? parts.join(" · ") : "Stored site data";
     }
 
-    function makeCatBox(host, title, sub, payload, disabled = false) {
+    function renderStorageSummary() {
+      const s = state.storageSummary || {};
+      const cacheBytes = Number(s.cacheBytes) || 0;
+      const cookiesBytes = Number(s.cookiesBytes) || 0;
+      const localBytes = Number(s.localStorageBytes) || 0;
+      const idbBytes = Number(s.indexedDbBytes) || 0;
+      const swBytes = Number(s.serviceWorkerBytes) || 0;
+      const storageBytes = Number(s.siteStorageBytes) || (localBytes + idbBytes + swBytes);
+      const historyBytes = Number(s.historyBytes) || 0;
+      const downloadBytes = Number(s.downloadBytes) || 0;
+      const savedBytes = Number(s.savedDataBytes) || 0;
+      const totalBytes = Number(s.totalBytes) || (cacheBytes + cookiesBytes + storageBytes + historyBytes + savedBytes);
+
+      document.getElementById("storage-total").textContent = formatBytes(totalBytes);
+      document.getElementById("storage-sub").textContent =
+        cacheBytes > 0
+          ? formatBytes(cacheBytes) + " cache can be freed without signing you out"
+          : "All tracked profile storage categories";
+
+      document.getElementById("stat-cache").textContent = formatBytes(cacheBytes);
+      document.getElementById("stat-storage").textContent = formatBytes(storageBytes);
+      document.getElementById("stat-storage-sub").textContent =
+        "Local " + formatBytes(localBytes) + " · IDB " + formatBytes(idbBytes) + " · SW " + formatBytes(swBytes);
+      document.getElementById("stat-cookies").textContent = formatBytes(cookiesBytes);
+      document.getElementById("stat-history").textContent = formatBytes(historyBytes);
+      document.getElementById("stat-downloads-sub").textContent = "Downloads: " + formatBytes(downloadBytes);
+      document.getElementById("stat-saved").textContent = formatBytes(savedBytes);
+
+      const denom = totalBytes > 0 ? totalBytes : 1;
+      const pct = (v) => (v > 0 ? Math.max(1.5, (v / denom) * 100) : 0).toFixed(2) + "%";
+      document.getElementById("bar-cache").style.width = pct(cacheBytes);
+      document.getElementById("bar-storage").style.width = pct(storageBytes);
+      document.getElementById("bar-cookies").style.width = pct(cookiesBytes);
+      document.getElementById("bar-history").style.width = pct(historyBytes);
+      document.getElementById("bar-saved").style.width = pct(savedBytes);
+
+      document.getElementById("clear-cache-all-btn").disabled = state.busy;
+      document.getElementById("clear-cookies-all-btn").disabled = state.busy;
+    }
+
+    function makeCatBox(host, title, sub, sizeBytes, buttonLabel, onClick, disabled = false, danger = true) {
       const box = document.createElement("div");
       box.className = "sd-cat-box";
       const meta = document.createElement("div");
@@ -289,20 +476,28 @@
       s.className = "sd-cat-sub";
       s.textContent = sub;
       meta.append(t, s);
+      if (typeof sizeBytes === "number") {
+        const sz = document.createElement("div");
+        sz.className = "sd-cat-size";
+        sz.textContent = sizeBytes > 0 ? formatBytes(sizeBytes) : "0 B";
+        meta.appendChild(sz);
+      }
 
       const btn = document.createElement("button");
-      btn.className = "btn btn-sm btn-danger";
-      btn.textContent = "Remove";
+      btn.className = danger ? "btn btn-sm btn-danger" : "btn btn-sm";
+      btn.textContent = buttonLabel;
       btn.disabled = disabled || state.busy;
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        runClear([host], payload);
+        onClick();
       });
       box.append(meta, btn);
       return box;
     }
 
     function render() {
+      renderStorageSummary();
+
       const filtered = getFilteredItems();
       const validHosts = new Set(state.items.map((x) => x.host));
       for (const h of Array.from(state.selected)) {
@@ -322,7 +517,12 @@
       bulkBar.classList.toggle("is-hidden", state.selected.size === 0);
       document.getElementById("bulk-count").textContent =
         state.selected.size + (state.selected.size === 1 ? " site selected" : " sites selected");
+      document.getElementById("bulk-cache-btn").disabled = state.busy;
+      document.getElementById("bulk-cookies-btn").disabled = state.busy;
+      document.getElementById("bulk-storage-btn").disabled = state.busy;
       document.getElementById("delete-selected-btn").disabled = state.busy;
+      document.getElementById("custom-domain-cache-btn").disabled = state.busy;
+      document.getElementById("custom-domain-btn").disabled = state.busy;
 
       const listEl = document.getElementById("site-list");
       listEl.textContent = "";
@@ -381,6 +581,11 @@
           render();
         });
 
+        const sizeBadge = document.createElement("span");
+        sizeBadge.className = "sd-size-badge";
+        sizeBadge.title = "Estimated space used by this site";
+        sizeBadge.textContent = formatBytes(it.totalBytes);
+
         const actions = document.createElement("div");
         actions.className = "row-actions";
         const expBtn = document.createElement("button");
@@ -401,21 +606,22 @@
         });
         actions.append(expBtn, delBtn);
 
-        head.append(cb, av, main, actions);
+        head.append(cb, av, main, sizeBadge, actions);
         card.appendChild(head);
 
         if (state.expanded.has(it.host)) {
           const exp = document.createElement("div");
           exp.className = "sd-expand";
           exp.append(
-            makeCatBox(it.host, "Cookies & Sessions", "Sign out & remove cookies", { clearCookies: true }),
-            makeCatBox(it.host, "Site Storage & Cache", "localStorage, IndexedDB, Cache", { clearStorage: true }),
-            makeCatBox(it.host, "History", it.historyCount + (it.historyCount === 1 ? " entry" : " entries"), { clearHistory: true }, it.historyCount === 0),
-            makeCatBox(it.host, "Site Permissions", it.permissionCount + (it.permissionCount === 1 ? " rule" : " rules"), { clearPermissions: true }, it.permissionCount === 0),
-            makeCatBox(it.host, "External App Rules", it.protocolCount + (it.protocolCount === 1 ? " rule" : " rules"), { clearProtocols: true }, it.protocolCount === 0),
-            makeCatBox(it.host, "Download Records", it.downloadCount + (it.downloadCount === 1 ? " record" : " records"), { clearDownloads: true }, it.downloadCount === 0),
-            makeCatBox(it.host, "Saved Logins", state.vaultUnlocked ? (it.passwordCount + " saved") : "Unlock vault first", { clearPasswords: true }, !state.vaultUnlocked || it.passwordCount === 0),
-            makeCatBox(it.host, "Bookmarks", it.bookmarkCount + (it.bookmarkCount === 1 ? " bookmark" : " bookmarks"), { clearBookmarks: true }, it.bookmarkCount === 0)
+            makeCatBox(it.host, "Cache Only", "Cached files & scripts (keeps login)", null, "Clear Cache", () => runCacheClear([it.host]), false, false),
+            makeCatBox(it.host, "Cookies & Sessions", "Sign out & remove cookies", null, "Remove", () => runClear([it.host], { clearCookies: true })),
+            makeCatBox(it.host, "Site Storage & Cache", "localStorage, IndexedDB, Cache", Number(it.storageBytes) || 0, "Remove", () => runClear([it.host], { clearStorage: true })),
+            makeCatBox(it.host, "History", it.historyCount + (it.historyCount === 1 ? " entry" : " entries"), Number(it.historyBytes) || 0, "Remove", () => runClear([it.host], { clearHistory: true }), it.historyCount === 0),
+            makeCatBox(it.host, "Site Permissions", it.permissionCount + (it.permissionCount === 1 ? " rule" : " rules"), Number(it.permissionBytes) || 0, "Remove", () => runClear([it.host], { clearPermissions: true }), it.permissionCount === 0),
+            makeCatBox(it.host, "External App Rules", it.protocolCount + (it.protocolCount === 1 ? " rule" : " rules"), Number(it.protocolBytes) || 0, "Remove", () => runClear([it.host], { clearProtocols: true }), it.protocolCount === 0),
+            makeCatBox(it.host, "Download Records", it.downloadCount + (it.downloadCount === 1 ? " record" : " records"), Number(it.downloadBytes) || 0, "Remove", () => runClear([it.host], { clearDownloads: true }), it.downloadCount === 0),
+            makeCatBox(it.host, "Saved Logins", state.vaultUnlocked ? (it.passwordCount + " saved") : "Unlock vault first", Number(it.passwordBytes) || 0, "Remove", () => runClear([it.host], { clearPasswords: true }), !state.vaultUnlocked || it.passwordCount === 0),
+            makeCatBox(it.host, "Bookmarks", it.bookmarkCount + (it.bookmarkCount === 1 ? " bookmark" : " bookmarks"), Number(it.bookmarkBytes) || 0, "Remove", () => runClear([it.host], { clearBookmarks: true }), it.bookmarkCount === 0)
           );
           card.appendChild(exp);
         }
@@ -434,6 +640,7 @@
         }
         document.documentElement.classList.toggle("dark", !!data.darkMode);
         state.vaultUnlocked = !!data.vaultUnlocked;
+        state.storageSummary = data.storageSummary || null;
         state.items = Array.isArray(data.items) ? data.items : [];
         render();
       } catch (err) {
@@ -466,6 +673,51 @@
       }
     }
 
+    async function runCacheClear(hosts) {
+      if (state.busy) return;
+      state.busy = true;
+      render();
+      try {
+        const res = await apiFetch("/api/site-data/clear-cache", {
+          method: "POST",
+          body: JSON.stringify({ hosts: Array.isArray(hosts) ? hosts : [] }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner(data.error || "Could not clear cache.", true);
+        } else {
+          showBanner(data.message || "Cache cleared.");
+          await loadSiteData();
+        }
+      } catch (err) {
+        showBanner("Failed to clear cache.", true);
+      } finally {
+        state.busy = false;
+        render();
+      }
+    }
+
+    async function runCookiesClear() {
+      if (state.busy) return;
+      state.busy = true;
+      render();
+      try {
+        const res = await apiFetch("/api/site-data/clear-cookies", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner(data.error || "Could not clear cookies.", true);
+        } else {
+          showBanner(data.message || "Cookies cleared.");
+          await loadSiteData();
+        }
+      } catch (err) {
+        showBanner("Failed to clear cookies.", true);
+      } finally {
+        state.busy = false;
+        render();
+      }
+    }
+
     document.querySelectorAll("[data-nav]").forEach((btn) => {
       btn.addEventListener("click", () => navPage(btn.getAttribute("data-nav")));
     });
@@ -474,6 +726,8 @@
     document.getElementById("open-clear-all-btn").addEventListener("click", () => {
       apiFetch("/api/settings/open-clear-data", { method: "POST" });
     });
+    document.getElementById("clear-cache-all-btn").addEventListener("click", () => runCacheClear([]));
+    document.getElementById("clear-cookies-all-btn").addEventListener("click", runCookiesClear);
     document.getElementById("search-input").addEventListener("input", (e) => {
       state.query = e.target.value;
       render();
@@ -499,8 +753,26 @@
       state.selected.clear();
       render();
     });
+    document.getElementById("bulk-cache-btn").addEventListener("click", () => {
+      runCacheClear(Array.from(state.selected));
+    });
+    document.getElementById("bulk-cookies-btn").addEventListener("click", () => {
+      runClear(Array.from(state.selected), { clearCookies: true });
+    });
+    document.getElementById("bulk-storage-btn").addEventListener("click", () => {
+      runClear(Array.from(state.selected), { clearStorage: true });
+    });
     document.getElementById("delete-selected-btn").addEventListener("click", () => {
       runClear(Array.from(state.selected), selectedCategories());
+    });
+    document.getElementById("custom-domain-cache-btn").addEventListener("click", () => {
+      const input = document.getElementById("custom-domain-input");
+      const raw = input.value.trim();
+      if (!raw) {
+        showBanner("Enter a domain name such as example.com.", true);
+        return;
+      }
+      runCacheClear([raw]).then(() => { input.value = ""; });
     });
     document.getElementById("custom-domain-btn").addEventListener("click", () => {
       const input = document.getElementById("custom-domain-input");

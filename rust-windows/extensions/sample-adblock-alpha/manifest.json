@@ -21,7 +21,7 @@
   "declarative_net_request": {
     "rule_resources": [
       {
-        "id": "kestrel_default_rules",
+        "id": "aurora_default_rules",
         "enabled": true,
         "path": "rules.json"
       }

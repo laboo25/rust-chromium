@@ -262,8 +262,6 @@ export component StartPage inherits Rectangle {
 
                                 for s in root.search-suggestions : MenuRowButton {
                                     title: s.title;
-                                    subtitle: s.url;
-                                    shortcut: s.badge;
                                     active: s.kind == "history" || s.kind == "bookmark";
                                     clicked => {
                                         root.open-url-requested(s.url);
@@ -283,13 +281,13 @@ export component StartPage inherits Rectangle {
 
                                     CompactActionButton {
                                         height: Theme.btn-height-xs;
-                                        label: "History (Ctrl+H)";
+                                        label: "History";
                                         clicked => { root.open-history-requested(); }
                                     }
 
                                     CompactActionButton {
                                         height: Theme.btn-height-xs;
-                                        label: "Clear History...";
+                                        label: "Clear History";
                                         danger: true;
                                         clicked => { root.clear-history-requested(); }
                                     }
@@ -438,13 +436,13 @@ export component StartPage inherits Rectangle {
         }
     }
 
-    // Floating Bottom-Right Customize Button (explicit content width prevents full-width stretch)
+    // Floating Bottom-Right Minimal Icon-Only Customize Button
     if root.show-customize-button : Rectangle {
-        width: cust-content.preferred-width;
-        height: Theme.btn-height-lg;
+        width: 36px;
+        height: 36px;
         x: max(12px, parent.width - self.width - 20px);
         y: max(12px, parent.height - self.height - 18px);
-        border-radius: Theme.radius-search;
+        border-radius: 18px;
         background: cust-touch.has-hover
             ? Theme.bg-surface-hover
             : (Theme.start-bg-is-dark(root.background-preset, root.has-background-image)
@@ -452,9 +450,6 @@ export component StartPage inherits Rectangle {
                 : Theme.bg-card);
         border-width: Theme.border-thin;
         border-color: (root.customize-active || cust-touch.has-hover) ? Theme.accent-primary : Theme.border-hairline;
-        drop-shadow-blur: Theme.shadow-tooltip-blur;
-        drop-shadow-offset-y: Theme.shadow-tooltip-offset-y;
-        drop-shadow-color: Theme.shadow-tooltip-color;
         animate background, border-color { duration: Theme.anim-fast; }
 
         cust-touch := TouchArea {
@@ -464,29 +459,14 @@ export component StartPage inherits Rectangle {
             clicked => { root.customize-requested(); }
         }
 
-        cust-content := HorizontalLayout {
-            padding-left: 14px;
-            padding-right: 16px;
-            spacing: Theme.space-sm;
-
-            VerticalLayout {
-                alignment: center;
-                VectorIcon {
-                    width: 16px;
-                    height: 16px;
-                    icon-commands: RemixIcons.palette-line;
-                    icon-color: root.customize-active ? Theme.accent-primary : Theme.text-primary;
-                    icon-size: Theme.icon-sm;
-                }
-            }
-
-            Text {
-                text: "Customize";
-                color: root.customize-active ? Theme.accent-primary : Theme.text-primary;
-                font-size: Theme.font-ui;
-                font-weight: Theme.weight-semibold;
-                vertical-alignment: center;
-            }
+        VectorIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            icon-commands: RemixIcons.palette-line;
+            icon-color: (root.customize-active || cust-touch.has-hover) ? Theme.accent-primary : Theme.text-primary;
+            icon-size: Theme.icon-md;
         }
     }
 }

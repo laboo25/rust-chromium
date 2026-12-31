@@ -72,7 +72,7 @@
     .nt-root.is-rich-bg .nt-greeting,
     .nt-root.is-rich-bg .nt-tile-label {
       color: #ffffff;
-      text-shadow: 0 2px 14px rgba(0, 0, 0, 0.36);
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
     }
     .nt-root.is-paper-bg .nt-clock,
     .nt-root.is-paper-bg .nt-tile-label {
@@ -94,18 +94,17 @@
       height: 50px;
       padding: 0 7px 0 9px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.94);
+      background: rgba(255, 255, 255, 0.96);
       border: 1px solid rgba(0, 0, 0, 0.08);
-      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.14);
-      backdrop-filter: blur(18px);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
       overflow: visible;
     }
     html.dark .nt-search-form {
-      background: rgba(34, 34, 38, 0.92);
+      background: rgba(34, 34, 38, 0.96);
       border-color: rgba(255, 255, 255, 0.12);
     }
     .nt-search-form:focus-within {
-      box-shadow: 0 0 0 3px var(--accent-soft), 0 16px 40px rgba(0, 0, 0, 0.2);
+      box-shadow: 0 0 0 2px var(--accent-soft);
       border-color: var(--accent);
     }
     .nt-engine-wrap {
@@ -271,13 +270,13 @@
       align-items: center;
       justify-content: center;
       overflow: hidden;
-      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
-      transition: background 160ms ease, box-shadow 160ms ease;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+      transition: background 160ms ease;
     }
     .nt-tile-icon.has-icon {
       background: rgba(255, 255, 255, 0.96) !important;
       border: 1px solid rgba(0, 0, 0, 0.06);
-      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.07);
     }
     html.dark .nt-tile-icon.has-icon {
       background: rgba(245, 245, 247, 0.94) !important;
@@ -313,7 +312,7 @@
       background: var(--surface);
       color: var(--text);
       border: 1px solid var(--border);
-      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.08);
+      box-shadow: none;
     }
     .nt-tile-label {
       max-width: 84px;
@@ -345,31 +344,29 @@
     }
     .nt-tile:hover .nt-tile-rm { opacity: 1; }
 
-    /* Floating Customize trigger — fixed intrinsic width, never full-width */
+    /* Floating Customize trigger — minimal circular icon-only button */
     .nt-customize-btn {
       position: fixed;
       right: 20px;
       bottom: 20px;
       z-index: 15;
-      width: auto;
-      flex: 0 0 auto;
+      width: 36px;
       height: 36px;
-      padding: 0 15px;
+      flex: 0 0 auto;
+      padding: 0;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.92);
+      background: rgba(255, 255, 255, 0.96);
       color: var(--text);
-      font-size: 12.5px;
-      font-weight: 600;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
-      backdrop-filter: blur(14px);
+      justify-content: center;
+      box-shadow: var(--shadow-tooltip);
+      transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
     }
     html.dark .nt-customize-btn {
-      background: rgba(34, 34, 38, 0.92);
+      background: rgba(34, 34, 38, 0.96);
       border-color: rgba(255, 255, 255, 0.14);
     }
     .nt-customize-btn:hover { border-color: var(--accent); color: var(--accent); }
@@ -386,14 +383,13 @@
       height: 36px;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.90);
+      background: rgba(255, 255, 255, 0.96);
       color: var(--text);
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       box-shadow: var(--shadow-tooltip);
-      backdrop-filter: blur(12px);
       transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
     }
     html.dark .nt-quick-trigger {
@@ -629,9 +625,8 @@
       </button>
     </div>
 
-    <button id="customize-btn" class="nt-customize-btn" type="button">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
-      <span>Customize</span>
+    <button id="customize-btn" class="nt-customize-btn" type="button" title="Customize New Tab" aria-label="Customize New Tab">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"></path></svg>
     </button>
 
     <!-- Customize Popup: Corner-safe shell keeps top-right & bottom-right rounded corners intact while inner body scrolls -->
@@ -878,7 +873,7 @@
     };
 
     function apiFetch(url, opts = {}) {
-      const headers = Object.assign({ "X-Kestrel-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
+      const headers = Object.assign({ "X-Aurora-WebUI-Token": CSRF_TOKEN }, opts.headers || {});
       if (opts.body && typeof opts.body === "string" && !headers["Content-Type"]) {
         headers["Content-Type"] = "application/json";
       }
@@ -1234,7 +1229,7 @@
         const res = await fetch("/api/newtab/upload", {
           method: "POST",
           headers: {
-            "X-Kestrel-WebUI-Token": CSRF_TOKEN,
+            "X-Aurora-WebUI-Token": CSRF_TOKEN,
             "Content-Type": file.type || "application/octet-stream",
           },
           body: buf,

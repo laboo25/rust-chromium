@@ -44,7 +44,7 @@ interface SiteDataViewModuleProps {
   onRemoveBookmarksByHosts: (hosts: string[]) => number;
 }
 
-const STORAGE_KEY = 'kestrel.sim.site_data_meta.v1';
+const STORAGE_KEY = 'aurora.sim.site_data_meta.v1';
 
 function normalizeSiteHost(raw: string): string | null {
   const trimmed = raw.trim();
@@ -55,7 +55,7 @@ function normalizeSiteHost(raw: string): string | null {
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
     if (!/^https?:\/\//i.test(candidate)) return null;
   } else {
-    if (/^(about|data|blob|file|javascript|mailto|tel|chrome|edge|kestrel):/i.test(candidate)) {
+    if (/^(about|data|blob|file|javascript|mailto|tel|chrome|edge|aurora):/i.test(candidate)) {
       return null;
     }
     candidate = `https://${candidate}`;

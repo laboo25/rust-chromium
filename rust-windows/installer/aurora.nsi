@@ -1,5 +1,5 @@
 ; Aurora Browser — Free & Open-Source NSIS Windows Setup Installer
-; Installs kestrel-browser.exe together with every required Chromium/CEF runtime
+; Installs aurora-browser.exe together with every required Chromium/CEF runtime
 ; DLL, resource pack, locale, extension, Start Menu shortcut, optional Desktop
 ; shortcut, and clean Add/Remove Programs uninstaller. Per-user install requires
 ; no Administrator/UAC elevation.
@@ -7,16 +7,16 @@
 Unicode True
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.9.1"
+  !define APP_VERSION "0.11.0"
 !endif
 !ifndef APP_VI_VERSION
-  !define APP_VI_VERSION "0.9.1.0"
+  !define APP_VI_VERSION "0.11.0.0"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "..\dist\portable"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "..\kestrel-browser-setup-windows-x64-v${APP_VERSION}.exe"
+  !define OUT_FILE "..\aurora-browser-setup-windows-x64-v${APP_VERSION}.exe"
 !endif
 !ifndef ICON_FILE
   !define ICON_FILE "..\assets\aurora.ico"
@@ -24,12 +24,12 @@ Unicode True
 
 !define APP_NAME "Aurora Browser"
 !define APP_PUBLISHER "Aurora Browser Contributors"
-!define APP_EXE "kestrel-browser.exe"
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\KestrelBrowser"
+!define APP_EXE "aurora-browser.exe"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AuroraBrowser"
 
 Name "${APP_NAME} v${APP_VERSION}"
 OutFile "${OUT_FILE}"
-InstallDir "$LOCALAPPDATA\Programs\KestrelBrowser"
+InstallDir "$LOCALAPPDATA\Programs\AuroraBrowser"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma

@@ -1,4 +1,4 @@
-/* Global UI Styling & Reusable Design Tokens for Kestrel Browser Simulator */
+/* Global UI Styling & Reusable Design Tokens for Aurora Browser Simulator */
 
 :root {
   --bg-canvas: #f5f5f7;
@@ -11,6 +11,10 @@
   --text-primary: #1d1d1f;
   --text-secondary: #6e6e73;
   --text-muted: #8e8e93;
+  --text-disabled: rgba(29, 29, 31, 0.3);
+  --icon-primary: #2c2c30;
+  --icon-secondary: #5f6368;
+  --icon-disabled: rgba(29, 29, 31, 0.2);
   --text-on-accent: #ffffff;
 
   --accent-primary: #007aff;
@@ -71,7 +75,11 @@
 
   --text-primary: #f5f5f7;
   --text-secondary: #a1a1a6;
-  --text-muted: #8e8e93;
+  --text-muted: #7c7c82;
+  --text-disabled: rgba(245, 245, 247, 0.3);
+  --icon-primary: #e5e5ea;
+  --icon-secondary: #98989f;
+  --icon-disabled: rgba(245, 245, 247, 0.2);
   --text-on-accent: #ffffff;
 
   --accent-primary: #0a84ff;

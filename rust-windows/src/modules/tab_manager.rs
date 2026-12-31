@@ -199,7 +199,7 @@ impl TabManagerModule {
         let initial_tab = BrowserTab {
             id: initial_id.clone(),
             title: "New Tab".to_string(),
-            url: "kestrel://start".to_string(),
+            url: "aurora://start".to_string(),
             favicon_url: None,
             is_loading: false,
             loading_progress: 0.0,
@@ -207,7 +207,7 @@ impl TabManagerModule {
             can_go_back: false,
             can_go_forward: false,
             blocked_requests: 0,
-            history: vec!["kestrel://start".to_string()],
+            history: vec!["aurora://start".to_string()],
             history_index: 0,
             group_id: None,
             is_incognito: false,
@@ -333,7 +333,7 @@ impl TabManagerModule {
             tab.cef_history_len = 0;
             tab.is_sleeping = false;
             tab.last_active_unix = unix_now_secs();
-            tab.is_loading = !tab.url.starts_with("kestrel://");
+            tab.is_loading = !tab.url.starts_with("aurora://");
             tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         }
         normalize_island_layout(&mut snap.tabs, &mut snap.groups);
@@ -376,7 +376,7 @@ impl TabManagerModule {
         if let Ok(mut list) = self.tabs.write() {
             for tab in list.iter_mut() {
                 tab.is_incognito = true;
-                if tab.url == "kestrel://start" {
+                if tab.url == "aurora://start" {
                     tab.title = "Incognito Tab".to_string();
                 }
             }
@@ -399,13 +399,13 @@ impl TabManagerModule {
         let derived_title = title
             .map(|t| t.to_string())
             .unwrap_or_else(|| {
-                if eff_incognito && normalized == "kestrel://start" {
+                if eff_incognito && normalized == "aurora://start" {
                     "Incognito Tab".to_string()
                 } else {
                     derive_tab_title(&normalized)
                 }
             });
-        let is_web = !normalized.starts_with("kestrel://");
+        let is_web = !normalized.starts_with("aurora://");
         let tab = BrowserTab {
             id: id.clone(),
             title: derived_title,
@@ -490,7 +490,7 @@ impl TabManagerModule {
         let anchor_incognito = anchor_meta.as_ref().map(|t| t.is_incognito).unwrap_or(false)
             || force_incognito
             || self.is_incognito_window.read().map(|v| *v).unwrap_or(false);
-        let is_web = !normalized.starts_with("kestrel://");
+        let is_web = !normalized.starts_with("aurora://");
         let tab = BrowserTab {
             id: id.clone(),
             title: derived_title,
@@ -648,7 +648,7 @@ impl TabManagerModule {
     }
 
     fn record_closed_tab(&self, tab: &BrowserTab, groups: &[TabGroup]) {
-        if tab.is_incognito || tab.url.is_empty() || tab.url == "kestrel://start" {
+        if tab.is_incognito || tab.url.is_empty() || tab.url == "aurora://start" {
             return;
         }
         let group_meta = tab
@@ -788,14 +788,14 @@ impl TabManagerModule {
                         let fresh_id = Uuid::new_v4().to_string();
                         only.id = fresh_id.clone();
                         only.title = if is_incog_win { "Incognito Tab" } else { "New Tab" }.to_string();
-                        only.url = "kestrel://start".to_string();
+                        only.url = "aurora://start".to_string();
                         only.favicon_url = None;
                         only.is_loading = false;
                         only.loading_progress = 0.0;
                         only.is_pinned = false;
                         only.can_go_back = false;
                         only.can_go_forward = false;
-                        only.history = vec!["kestrel://start".to_string()];
+                        only.history = vec!["aurora://start".to_string()];
                         only.history_index = 0;
                         only.cef_history_anchor = None;
                         only.cef_history_len = 0;
@@ -1207,7 +1207,7 @@ impl TabManagerModule {
                 remaining.push(BrowserTab {
                     id: fresh_id.clone(),
                     title: if is_incog_win { "Incognito Tab" } else { "New Tab" }.to_string(),
-                    url: "kestrel://start".to_string(),
+                    url: "aurora://start".to_string(),
                     favicon_url: None,
                     is_loading: false,
                     loading_progress: 0.0,
@@ -1215,7 +1215,7 @@ impl TabManagerModule {
                     can_go_back: false,
                     can_go_forward: false,
                     blocked_requests: 0,
-                    history: vec!["kestrel://start".to_string()],
+                    history: vec!["aurora://start".to_string()],
                     history_index: 0,
                     group_id: None,
                     is_incognito: is_incog_win,
@@ -1608,7 +1608,7 @@ impl TabManagerModule {
                 t.last_active_unix = unix_now_secs();
                 if t.is_sleeping {
                     t.is_sleeping = false;
-                    t.is_loading = !t.url.starts_with("kestrel://");
+                    t.is_loading = !t.url.starts_with("aurora://");
                     t.loading_progress = if t.is_loading { 0.08 } else { 0.0 };
                 }
             }
@@ -1634,10 +1634,10 @@ impl TabManagerModule {
             tab.history.push(target.clone());
             tab.history_index = tab.history.len() - 1;
         }
-        if target.starts_with("kestrel://") {
+        if target.starts_with("aurora://") {
             tab.cef_history_anchor = None;
             tab.cef_history_len = 0;
-        } else if prev_url.starts_with("kestrel://") || tab.cef_history_anchor.is_none() {
+        } else if prev_url.starts_with("aurora://") || tab.cef_history_anchor.is_none() {
             tab.cef_history_anchor = Some(tab.history_index);
             tab.cef_history_len = 1;
         } else {
@@ -1645,14 +1645,14 @@ impl TabManagerModule {
             tab.cef_history_anchor = Some(anchor);
             tab.cef_history_len = tab.history_index.saturating_sub(anchor) + 1;
         }
-        if target == "kestrel://start" || prev_host != next_host {
+        if target == "aurora://start" || prev_host != next_host {
             tab.favicon_url = None;
         }
         tab.url = target.clone();
         tab.title = derive_tab_title(&target);
         tab.is_sleeping = false;
         tab.last_active_unix = unix_now_secs();
-        tab.is_loading = !target.starts_with("kestrel://");
+        tab.is_loading = !target.starts_with("aurora://");
         tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         tab.can_go_back = tab.history_index > 0;
         tab.can_go_forward = tab.history_index + 1 < tab.history.len();
@@ -1691,7 +1691,7 @@ impl TabManagerModule {
                 t.last_active_unix = unix_now_secs();
                 if t.is_sleeping {
                     t.is_sleeping = false;
-                    t.is_loading = !t.url.starts_with("kestrel://");
+                    t.is_loading = !t.url.starts_with("aurora://");
                     t.loading_progress = if t.is_loading { 0.08 } else { 0.0 };
                     self.bump_epoch();
                 }
@@ -1715,12 +1715,12 @@ impl TabManagerModule {
         let old_url = tab.url.clone();
         tab.history_index = (tab.history_index - 1).min(tab.history.len() - 1);
         let url = tab.history[tab.history_index].clone();
-        if url == "kestrel://start" || derive_tab_title(&old_url) != derive_tab_title(&url) {
+        if url == "aurora://start" || derive_tab_title(&old_url) != derive_tab_title(&url) {
             tab.favicon_url = None;
         }
         tab.url = url.clone();
         tab.title = derive_tab_title(&url);
-        tab.is_loading = !url.starts_with("kestrel://");
+        tab.is_loading = !url.starts_with("aurora://");
         tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         tab.can_go_back = tab.history_index > 0;
         tab.can_go_forward = tab.history_index + 1 < tab.history.len();
@@ -1738,12 +1738,12 @@ impl TabManagerModule {
         let old_url = tab.url.clone();
         tab.history_index += 1;
         let url = tab.history[tab.history_index].clone();
-        if url == "kestrel://start" || derive_tab_title(&old_url) != derive_tab_title(&url) {
+        if url == "aurora://start" || derive_tab_title(&old_url) != derive_tab_title(&url) {
             tab.favicon_url = None;
         }
         tab.url = url.clone();
         tab.title = derive_tab_title(&url);
-        tab.is_loading = !url.starts_with("kestrel://");
+        tab.is_loading = !url.starts_with("aurora://");
         tab.loading_progress = if tab.is_loading { 0.08 } else { 0.0 };
         tab.can_go_back = tab.history_index > 0;
         tab.can_go_forward = tab.history_index + 1 < tab.history.len();
@@ -1789,7 +1789,7 @@ impl TabManagerModule {
     pub fn reset_cef_anchor(&self, tab_id: &str) {
         if let Ok(mut list) = self.tabs.write() {
             if let Some(tab) = list.iter_mut().find(|t| t.id == tab_id) {
-                if tab.url.starts_with("kestrel://") {
+                if tab.url.starts_with("aurora://") {
                     tab.cef_history_anchor = None;
                     tab.cef_history_len = 0;
                 } else {
@@ -1818,7 +1818,7 @@ impl TabManagerModule {
         let Some(tab) = list.iter_mut().find(|t| t.id == tab_id) else {
             return false;
         };
-        if tab.url.starts_with("kestrel://") {
+        if tab.url.starts_with("aurora://") {
             return false;
         }
         let mut changed = false;
@@ -1951,7 +1951,7 @@ impl TabManagerModule {
                         title: clean_history_title(&bm.title, &bm.url),
                         url: bm.url.clone(),
                         kind: "bookmark",
-                        badge: "Bookmark".to_string(),
+                        badge: String::new(),
                     });
                 }
             }
@@ -1975,7 +1975,7 @@ impl TabManagerModule {
                             title: clean_history_title(&tab.title, &tab.url),
                             url: tab.url.clone(),
                             kind: "tab",
-                            badge: "Open Tab".to_string(),
+                            badge: String::new(),
                         });
                         tab_hits += 1;
                     }
@@ -2018,16 +2018,11 @@ impl TabManagerModule {
         for h in history_matches {
             let key = canonical_history_url(&h.url);
             if !key.is_empty() && seen_urls.insert(key) {
-                let badge = if h.visit_count > 1 {
-                    format!("History · {}x", h.visit_count)
-                } else {
-                    "History".to_string()
-                };
                 out.push(OmniboxSuggestion {
                     title: clean_history_title(&h.title, &h.url),
                     url: h.url.clone(),
                     kind: "history",
-                    badge,
+                    badge: String::new(),
                 });
                 hist_hits += 1;
             }
@@ -2042,11 +2037,6 @@ impl TabManagerModule {
         let dedup_key = canonical_history_url(&normalized);
         let already_seen = !dedup_key.is_empty() && seen_urls.contains(&dedup_key);
         if normalized != internal_url("start") && !already_seen {
-            let engine_label = match engine.as_str() {
-                "google" => "Google",
-                "github" => "GitHub",
-                _ => "DuckDuckGo",
-            };
             let lower_raw = trimmed_raw.to_ascii_lowercase();
             let is_direct_url = lower_raw.starts_with("http://")
                 || lower_raw.starts_with("https://")
@@ -2055,16 +2045,11 @@ impl TabManagerModule {
                 || lower_raw.starts_with("127.0.0.1")
                 || lower_raw.starts_with("[::1]")
                 || (trimmed_raw.contains('.') && !trimmed_raw.contains(' ') && !trimmed_raw.ends_with('.'));
-            let (label, badge) = if is_direct_url {
-                (format!("Open {}", normalized), "Visit".to_string())
-            } else {
-                (format!("Search {} for \"{}\"", engine_label, trimmed_raw), engine_label.to_string())
-            };
             out.push(OmniboxSuggestion {
-                title: label,
+                title: trimmed_raw.to_string(),
                 url: normalized,
                 kind: if is_direct_url { "page" } else { "search" },
-                badge,
+                badge: String::new(),
             });
         }
         out.truncate(8);
@@ -2074,16 +2059,11 @@ impl TabManagerModule {
     pub fn recent_history_suggestions(&self, history: &[HistoryEntry], limit: usize) -> Vec<OmniboxSuggestion> {
         let mut out = Vec::new();
         for h in history.iter().take(limit) {
-            let badge = if h.visit_count > 1 {
-                format!("History · {}x", h.visit_count)
-            } else {
-                "History".to_string()
-            };
             out.push(OmniboxSuggestion {
                 title: h.title.clone(),
                 url: h.url.clone(),
                 kind: "history",
-                badge,
+                badge: String::new(),
             });
         }
         out
