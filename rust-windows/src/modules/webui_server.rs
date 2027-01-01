@@ -49,6 +49,7 @@ const SITE_DATA_HTML_TEMPLATE: &str = include_str!("../../assets/webui/site-data
 const SETTINGS_HTML_TEMPLATE: &str = include_str!("../../assets/webui/settings.html");
 const START_HTML_TEMPLATE: &str = include_str!("../../assets/webui/start.html");
 const DOWNLOADS_HTML_TEMPLATE: &str = include_str!("../../assets/webui/downloads.html");
+const TASKS_HTML_TEMPLATE: &str = include_str!("../../assets/webui/tasks.html");
 const GLOBAL_WEBUI_CSS: &str = include_str!("../../assets/webui/theme.css");
 
 pub type WebUiReply<T> = Arc<(Mutex<Option<T>>, Condvar)>;
@@ -117,6 +118,8 @@ pub enum WebUiAction {
     ResetExternalProtocols,
     OpenClearBrowsingData,
     ClearBrowsingDataAll,
+    FocusTabById { tab_id: String },
+    CloseTabById { tab_id: String },
     PickDownloadDir {
         reply: WebUiReply<Option<String>>,
     },
@@ -1025,6 +1028,7 @@ pub fn is_cef_webui_url(url: &str) -> bool {
         || url == internal_url("start")
         || url == internal_url("customize")
         || url == internal_url("downloads")
+        || url == internal_url("tasks")
 }
 
 pub fn resolve_cef_url_for_internal(url: &str) -> Option<String> {
@@ -1054,6 +1058,8 @@ pub fn resolve_cef_url_for_internal(url: &str) -> Option<String> {
         Some(format!("{}/start?customize=1", base))
     } else if url == internal_url("downloads") {
         Some(format!("{}/downloads", base))
+    } else if url == internal_url("tasks") {
+        Some(format!("{}/tasks", base))
     } else {
         None
     }
@@ -2387,6 +2393,85 @@ fn handle_connection(
         ("GET", "/downloads") => {
             let rendered = render_webui_template_for_settings(DOWNLOADS_HTML_TEMPLATE, csrf_token, &ss.get());
             write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
+        }
+        ("GET", "/tasks") => {
+            let rendered = render_webui_template_for_settings(TASKS_HTML_TEMPLATE, csrf_token, &ss.get());
+            write_private_response(&mut stream, "200 OK", "text/html; charset=utf-8", rendered.as_bytes());
+        }
+        ("GET", "/api/qr") => {
+            let url = query_param(query_str, "url").unwrap_or_default();
+            if url.trim().is_empty() {
+                write_json_err(&mut stream, "400 Bad Request", "Missing url parameter");
+                return;
+            }
+            let svg = crate::modules::qr_code::encode_url_to_svg(&url);
+            if svg.is_empty() {
+                write_json_err(&mut stream, "400 Bad Request", "URL is too long for offline QR code");
+                return;
+            }
+            write_private_response(&mut stream, "200 OK", "image/svg+xml; charset=utf-8", svg.as_bytes());
+        }
+        ("GET", "/api/tasks") => {
+            let snap = crate::modules::task_manager::collect_snapshot();
+            let active_id = tm.active_tab().map(|t| t.id).unwrap_or_default();
+            let tabs_json: Vec<serde_json::Value> = tm
+                .list_tabs()
+                .into_iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "id": t.id,
+                        "title": t.title,
+                        "url": t.url,
+                        "active": t.id == active_id,
+                        "incognito": t.is_incognito,
+                        "sleeping": t.is_sleeping,
+                    })
+                })
+                .collect();
+            let exts_json: Vec<serde_json::Value> = eh
+                .list_extensions()
+                .into_iter()
+                .map(|e| {
+                    serde_json::json!({
+                        "id": e.id,
+                        "name": e.manifest.name,
+                        "version": e.manifest.version,
+                        "enabled": e.enabled,
+                    })
+                })
+                .collect();
+            let payload = serde_json::json!({
+                "totalMemoryBytes": snap.total_memory_bytes,
+                "totalCpuPercent": snap.total_cpu_percent,
+                "processCount": snap.process_count,
+                "processes": snap.processes,
+                "tabs": tabs_json,
+                "extensions": exts_json,
+            });
+            let json = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec());
+            write_private_response(&mut stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/tasks/action") => {
+            if header_value(&header_str, "x-aurora-csrf") != Some(csrf_token) {
+                write_json_err(&mut stream, "403 Forbidden", "Invalid CSRF token");
+                return;
+            }
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(&mut stream, "400 Bad Request", "Invalid payload");
+                return;
+            };
+            let op = v.get("op").and_then(|x| x.as_str()).unwrap_or("");
+            let tab_id = v.get("tabId").and_then(|x| x.as_str()).unwrap_or("").trim();
+            if !tab_id.is_empty() {
+                if let Ok(mut q) = actions.lock() {
+                    if op == "focus" {
+                        q.push(WebUiAction::FocusTabById { tab_id: tab_id.to_string() });
+                    } else if op == "close" {
+                        q.push(WebUiAction::CloseTabById { tab_id: tab_id.to_string() });
+                    }
+                }
+            }
+            write_private_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
         }
         ("GET", "/wallpapers/custom") => {
             let path = app_data_dir.join("newtab-wallpaper.jpg");
@@ -3807,9 +3892,24 @@ fn handle_settings_api(
             "developerMode": s.developer_mode,
             "defaultSearchEngine": s.default_search_engine,
             "showHomeButton": s.show_home_button,
+            "showBookmarksBar": s.show_bookmarks_bar,
+            "verticalTabs": s.vertical_tabs,
+            "translateTargetLang": s.translate_target_lang,
+            "forceDarkMode": s.force_dark_mode,
+            "runInBackground": s.run_in_background,
+            "passwordGeneratorEnabled": s.password_generator_enabled,
             "trackingPrevention": s.tracking_prevention,
             "doNotTrack": s.do_not_track,
             "blockThirdPartyCookies": s.block_third_party_cookies,
+            "httpsOnlyMode": s.https_only_mode,
+            "dohMode": s.doh_mode,
+            "dohTemplate": s.doh_template,
+            "proxyMode": s.proxy_mode,
+            "proxyServer": s.proxy_server,
+            "proxyBypass": s.proxy_bypass,
+            "blockCookieBanners": s.block_cookie_banners,
+            "webrtcProtection": s.webrtc_protection,
+            "fingerprintProtection": s.fingerprint_protection,
             "hardwareAcceleration": s.hardware_acceleration,
             "memorySaverEnabled": s.memory_saver_enabled,
             "memorySaverTimeoutMinutes": s.memory_saver_timeout_minutes,
@@ -3919,6 +4019,32 @@ fn handle_settings_api(
                 if let Some(b) = v.get("showHomeButton").and_then(|x| x.as_bool()) {
                     s.show_home_button = b;
                 }
+                if let Some(b) = v.get("showBookmarksBar").and_then(|x| x.as_bool()) {
+                    s.show_bookmarks_bar = b;
+                }
+                if let Some(b) = v.get("verticalTabs").and_then(|x| x.as_bool()) {
+                    s.vertical_tabs = b;
+                }
+                if let Some(lang) = v.get("translateTargetLang").and_then(|x| x.as_str()) {
+                    if matches!(lang, "en" | "bn" | "hi" | "ar" | "es" | "fr" | "de" | "ja" | "zh-CN" | "ru" | "pt" | "ko") {
+                        s.translate_target_lang = lang.to_string();
+                    }
+                }
+                if let Some(b) = v.get("forceDarkMode").and_then(|x| x.as_bool()) {
+                    if s.force_dark_mode != b {
+                        s.force_dark_mode = b;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(b) = v.get("runInBackground").and_then(|x| x.as_bool()) {
+                    s.run_in_background = b;
+                }
+                if let Some(b) = v.get("passwordGeneratorEnabled").and_then(|x| x.as_bool()) {
+                    if s.password_generator_enabled != b {
+                        s.password_generator_enabled = b;
+                        privacy_changed = true;
+                    }
+                }
                 if let Some(b) = v.get("newtabBgOverlay").and_then(|x| x.as_bool()) {
                     if s.newtab_bg_overlay != b {
                         s.newtab_bg_overlay = b;
@@ -3948,6 +4074,65 @@ fn handle_settings_api(
                 if let Some(b) = v.get("blockThirdPartyCookies").and_then(|x| x.as_bool()) {
                     if s.block_third_party_cookies != b {
                         s.block_third_party_cookies = b;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(b) = v.get("httpsOnlyMode").and_then(|x| x.as_bool()) {
+                    if s.https_only_mode != b {
+                        s.https_only_mode = b;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(dm) = v.get("dohMode").and_then(|x| x.as_str()) {
+                    let norm = dm.trim().to_ascii_lowercase();
+                    if matches!(norm.as_str(), "off" | "automatic" | "secure") && s.doh_mode != norm {
+                        s.doh_mode = norm;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(dt) = v.get("dohTemplate").and_then(|x| x.as_str()) {
+                    let clean = crate::modules::settings_store::sanitize_doh_template(dt);
+                    if s.doh_template != clean {
+                        s.doh_template = clean;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(pm) = v.get("proxyMode").and_then(|x| x.as_str()) {
+                    let norm = pm.trim().to_ascii_lowercase();
+                    if matches!(norm.as_str(), "system" | "direct" | "custom") && s.proxy_mode != norm {
+                        s.proxy_mode = norm;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(ps) = v.get("proxyServer").and_then(|x| x.as_str()) {
+                    let clean = crate::modules::settings_store::sanitize_proxy_value(ps);
+                    if s.proxy_server != clean {
+                        s.proxy_server = clean;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(pb) = v.get("proxyBypass").and_then(|x| x.as_str()) {
+                    let clean = crate::modules::settings_store::sanitize_proxy_value(pb);
+                    if s.proxy_bypass != clean {
+                        s.proxy_bypass = clean;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(b) = v.get("blockCookieBanners").and_then(|x| x.as_bool()) {
+                    if s.block_cookie_banners != b {
+                        s.block_cookie_banners = b;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(b) = v.get("webrtcProtection").and_then(|x| x.as_bool()) {
+                    if s.webrtc_protection != b {
+                        s.webrtc_protection = b;
+                        privacy_changed = true;
+                    }
+                }
+                if let Some(b) = v.get("fingerprintProtection").and_then(|x| x.as_bool()) {
+                    if s.fingerprint_protection != b {
+                        s.fingerprint_protection = b;
                         privacy_changed = true;
                     }
                 }
@@ -4041,6 +4226,32 @@ fn handle_settings_api(
             }))
             .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
             write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("GET", "/api/settings/default-browser") => {
+            let is_default = crate::modules::default_browser::is_default_browser();
+            let json = serde_json::to_vec(&serde_json::json!({
+                "ok": true,
+                "isDefault": is_default,
+                "supported": cfg!(target_os = "windows"),
+            }))
+            .unwrap_or_else(|_| br#"{"ok":true,"isDefault":false}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/settings/default-browser") => {
+            match crate::modules::default_browser::register_default_browser() {
+                Ok(()) => {
+                    let _ = crate::modules::default_browser::open_windows_default_apps_settings();
+                    write_private_response(
+                        stream,
+                        "200 OK",
+                        "application/json",
+                        br#"{"ok":true,"message":"Aurora Browser registered. Choose Aurora Browser in Windows Default Apps."}"#,
+                    );
+                }
+                Err(e) => {
+                    write_json_err(stream, "400 Bad Request", &e);
+                }
+            }
         }
         ("POST", "/api/settings/reset-permissions") => {
             if let Ok(mut q) = actions.lock() {
@@ -4542,11 +4753,44 @@ fn handle_newtab_api(
                 || lower.starts_with("javascript:")
                 || lower.starts_with("vbscript:")
                 || lower.starts_with("data:")
+                || lower.starts_with("file:")
             {
                 write_json_err(stream, "400 Bad Request", "Enter a valid website URL.");
                 return;
             }
             let updated = ss.add_shortcut(title, url);
+            if let Ok(mut q) = actions.lock() {
+                q.push(WebUiAction::UiDirty {
+                    persist_session: false,
+                });
+            }
+            let json = serde_json::to_vec(&serde_json::json!({ "ok": true, "state": build_state(&updated) }))
+                .unwrap_or_else(|_| br#"{"ok":true}"#.to_vec());
+            write_private_response(stream, "200 OK", "application/json", &json);
+        }
+        ("POST", "/api/newtab/shortcuts/update") => {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+                write_json_err(stream, "400 Bad Request", "Invalid shortcut payload");
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("");
+            let url = v.get("url").and_then(|x| x.as_str()).unwrap_or("");
+            let lower = url.trim().to_ascii_lowercase();
+            if id.is_empty() {
+                write_json_err(stream, "400 Bad Request", "Missing shortcut id.");
+                return;
+            }
+            if lower.is_empty()
+                || lower.starts_with("javascript:")
+                || lower.starts_with("vbscript:")
+                || lower.starts_with("data:")
+                || lower.starts_with("file:")
+            {
+                write_json_err(stream, "400 Bad Request", "Enter a valid website URL.");
+                return;
+            }
+            let updated = ss.update_shortcut(id, title, url);
             if let Ok(mut q) = actions.lock() {
                 q.push(WebUiAction::UiDirty {
                     persist_session: false,

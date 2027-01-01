@@ -147,9 +147,39 @@ pub struct BrowserSettings {
     pub developer_mode: bool,
     pub default_search_engine: String,
     pub show_home_button: bool,
+    #[serde(default = "default_true")]
+    pub show_bookmarks_bar: bool,
     pub tracking_prevention: String,
     pub do_not_track: bool,
     pub block_third_party_cookies: bool,
+    #[serde(default)]
+    pub https_only_mode: bool,
+    #[serde(default = "default_doh_mode")]
+    pub doh_mode: String, // "off" | "automatic" | "secure"
+    #[serde(default)]
+    pub doh_template: String,
+    #[serde(default = "default_proxy_mode")]
+    pub proxy_mode: String, // "system" | "direct" | "custom"
+    #[serde(default)]
+    pub proxy_server: String,
+    #[serde(default)]
+    pub proxy_bypass: String,
+    #[serde(default = "default_true")]
+    pub block_cookie_banners: bool,
+    #[serde(default = "default_true")]
+    pub webrtc_protection: bool,
+    #[serde(default)]
+    pub fingerprint_protection: bool,
+    #[serde(default)]
+    pub vertical_tabs: bool,
+    #[serde(default = "default_translate_lang")]
+    pub translate_target_lang: String,
+    #[serde(default)]
+    pub force_dark_mode: bool,
+    #[serde(default)]
+    pub run_in_background: bool,
+    #[serde(default = "default_true")]
+    pub password_generator_enabled: bool,
     pub hardware_acceleration: bool,
     pub startup_url: String,
     #[serde(default = "default_true")]
@@ -205,6 +235,46 @@ fn default_spellcheck_language() -> String {
 
 fn default_memory_saver_timeout() -> u16 {
     15
+}
+
+fn default_doh_mode() -> String {
+    "off".to_string()
+}
+
+fn default_proxy_mode() -> String {
+    "system".to_string()
+}
+
+fn default_translate_lang() -> String {
+    "en".to_string()
+}
+
+/// Validates and strips unsafe characters from a DoH template URL.
+pub fn sanitize_doh_template(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace() && *c != '"' && *c != '\'')
+        .collect::<String>();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with("https://") && trimmed.len() <= 512 {
+        trimmed
+    } else {
+        String::new()
+    }
+}
+
+/// Strips control characters and quotes from Chromium proxy/bypass switch values.
+pub fn sanitize_proxy_value(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\'')
+        .take(512)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,8 +362,15 @@ pub fn default_browser_shortcuts() -> Vec<(&'static str, &'static str, &'static 
         ("reload", "Reload Page", "Ctrl+R"),
         ("find", "Find in Page", "Ctrl+F"),
         ("bookmarks", "Bookmarks Manager", "Ctrl+Shift+O"),
+        ("toggle-bookmarks-bar", "Toggle Bookmarks Bar", "Ctrl+Shift+B"),
+        ("toggle-vertical-tabs", "Toggle Vertical Tabs", "Ctrl+Shift+V"),
+        ("command-palette", "Command Palette", "Ctrl+K"),
+        ("task-manager", "Browser Task Manager", "Shift+Esc"),
+        ("translate-page", "Translate Page", "Alt+T"),
+        ("share-qr", "Share Page QR Code", "Alt+Shift+Q"),
         ("history", "Browsing History", "Ctrl+H"),
         ("downloads", "Downloads Manager", "Ctrl+J"),
+        ("print", "Print Page", "Ctrl+P"),
         ("settings", "Settings", "Ctrl+,"),
         ("devtools", "Developer Tools", "Ctrl+Shift+I"),
         ("split-view", "Toggle Split Screen", "Ctrl+Shift+S"),
@@ -327,9 +404,24 @@ impl Default for BrowserSettings {
             developer_mode: false,
             default_search_engine: "duckduckgo".to_string(),
             show_home_button: true,
+            show_bookmarks_bar: true,
             tracking_prevention: "balanced".to_string(),
             do_not_track: true,
             block_third_party_cookies: true,
+            https_only_mode: false,
+            doh_mode: default_doh_mode(),
+            doh_template: String::new(),
+            proxy_mode: default_proxy_mode(),
+            proxy_server: String::new(),
+            proxy_bypass: String::new(),
+            block_cookie_banners: true,
+            webrtc_protection: true,
+            fingerprint_protection: false,
+            vertical_tabs: false,
+            translate_target_lang: default_translate_lang(),
+            force_dark_mode: false,
+            run_in_background: false,
+            password_generator_enabled: true,
             hardware_acceleration: true,
             startup_url: "aurora://start".to_string(),
             restore_tabs_on_startup: true,
@@ -517,20 +609,35 @@ impl SettingsStoreModule {
         (removed_perms, removed_protos)
     }
 
-    pub fn add_shortcut(&self, raw_title: &str, raw_url: &str) -> BrowserSettings {
+    fn normalize_shortcut_url(raw_url: &str) -> Option<String> {
         let trimmed_url = raw_url.trim();
         if trimmed_url.is_empty() {
-            return self.get();
+            return None;
         }
-        let normalized_url = if trimmed_url.starts_with("http://")
-            || trimmed_url.starts_with("https://")
-            || trimmed_url.starts_with("aurora://")
+        let lower = trimmed_url.to_ascii_lowercase();
+        if lower.starts_with("javascript:")
+            || lower.starts_with("vbscript:")
+            || lower.starts_with("data:")
+            || lower.starts_with("file:")
+        {
+            return None;
+        }
+        let normalized = if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("aurora://")
         {
             trimmed_url.to_string()
-        } else if trimmed_url.starts_with("localhost") {
+        } else if lower.starts_with("localhost") || lower.starts_with("127.0.0.1") {
             format!("http://{}", trimmed_url)
         } else {
             format!("https://{}", trimmed_url)
+        };
+        Some(normalized)
+    }
+
+    pub fn add_shortcut(&self, raw_title: &str, raw_url: &str) -> BrowserSettings {
+        let Some(normalized_url) = Self::normalize_shortcut_url(raw_url) else {
+            return self.get();
         };
         let title = if raw_title.trim().is_empty() {
             derive_shortcut_title(&normalized_url)
@@ -547,6 +654,29 @@ impl SettingsStoreModule {
         self.update(|s| {
             if s.newtab_shortcuts.len() < MAX_NEWTAB_SHORTCUTS {
                 s.newtab_shortcuts.push(entry);
+            }
+        })
+    }
+
+    pub fn update_shortcut(&self, id: &str, raw_title: &str, raw_url: &str) -> BrowserSettings {
+        let trimmed_id = id.trim();
+        if trimmed_id.is_empty() {
+            return self.get();
+        }
+        let Some(normalized_url) = Self::normalize_shortcut_url(raw_url) else {
+            return self.get();
+        };
+        let title = if raw_title.trim().is_empty() {
+            derive_shortcut_title(&normalized_url)
+        } else {
+            raw_title.trim().to_string()
+        };
+        let accent_rgb = pick_shortcut_accent(&normalized_url);
+        self.update(|s| {
+            if let Some(sc) = s.newtab_shortcuts.iter_mut().find(|item| item.id == trimmed_id) {
+                sc.title = title;
+                sc.url = normalized_url;
+                sc.accent_rgb = accent_rgb;
             }
         })
     }

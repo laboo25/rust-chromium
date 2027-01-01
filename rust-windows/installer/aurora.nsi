@@ -7,10 +7,10 @@
 Unicode True
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.11.0"
+  !define APP_VERSION "0.16.2"
 !endif
 !ifndef APP_VI_VERSION
-  !define APP_VI_VERSION "0.11.0.0"
+  !define APP_VI_VERSION "0.16.2.0"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "..\dist\portable"
@@ -116,4 +116,8 @@ Section "Uninstall"
   RMDir /r "$INSTDIR"
 
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  DeleteRegValue HKCU "Software\RegisteredApplications" "AuroraBrowser"
+  DeleteRegKey HKCU "Software\Clients\StartMenuInternet\AuroraBrowser"
+  DeleteRegKey HKCU "Software\Classes\AuroraHTML"
+  DeleteRegKey HKCU "Software\Classes\AuroraPDF"
 SectionEnd

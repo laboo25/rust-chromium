@@ -1,26 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <defs>
-    <linearGradient id="aurora-bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#111936"/>
-      <stop offset="55%" stop-color="#0B1020"/>
-      <stop offset="100%" stop-color="#070A16"/>
-    </linearGradient>
-    <linearGradient id="aurora-arc" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#22D3EE"/>
-      <stop offset="45%" stop-color="#14B8A6"/>
-      <stop offset="75%" stop-color="#6366F1"/>
-      <stop offset="100%" stop-color="#A855F7"/>
-    </linearGradient>
-    <linearGradient id="aurora-ribbon" x1="0%" y1="100%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#22D3EE"/>
-      <stop offset="40%" stop-color="#2DD4BF"/>
-      <stop offset="75%" stop-color="#818CF8"/>
-      <stop offset="100%" stop-color="#C084FC"/>
-    </linearGradient>
-  </defs>
-  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#aurora-bg)"/>
-  <rect x="14" y="14" width="228" height="228" rx="50" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="2"/>
-  <circle cx="128" cy="128" r="68" fill="none" stroke="url(#aurora-arc)" stroke-width="11" opacity="0.9"/>
-  <path d="M74 188 L128 60 L182 188" fill="none" stroke="url(#aurora-arc)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M68 178 C98 118, 152 132, 178 82" fill="none" stroke="url(#aurora-ribbon)" stroke-width="16" stroke-linecap="round"/>
+  <rect x="6" y="6" width="244" height="244" rx="55" fill="#145BF7"/>
+  <path d="M114 58 H142 L205 194 H174 L156 154 C139 152 121 154 102 162 L90 194 H51 Z M128 91 L107 137 C121 131 136 129 149 130 Z" fill="#FFFFFF" fill-rule="evenodd"/>
+  <path d="M77 194 C94 148, 152 120, 219 143 C166 130, 114 149, 89 194 Z" fill="#FFFFFF"/>
+  <path d="M98 156 C132 140, 174 139, 219 145 L217 151 C174 146, 134 147, 101 163 Z" fill="#145BF7"/>
 </svg>

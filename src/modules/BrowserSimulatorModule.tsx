@@ -8,6 +8,7 @@ import {
   Code2,
   Globe,
   Image as ImageIcon,
+  Minus,
   Moon,
   MoreVertical,
   Palette,
@@ -194,7 +195,7 @@ const BG_PRESET_CLASSES: Record<
   aurora: {
     light: 'bg-gradient-to-br from-slate-900 via-blue-900 to-sky-600 text-white',
     dark: 'bg-gradient-to-br from-slate-950 via-blue-950 to-sky-700 text-white',
-    swatch: 'linear-gradient(135deg, #161618 0%, #1C2E4A 52%, #0A84FF 100%)',
+    swatch: 'linear-gradient(135deg, #181823 0%, #1C2E4A 52%, #0A84FF 100%)',
     label: 'Aurora',
   },
   sunset: {
@@ -224,7 +225,7 @@ const BG_PRESET_CLASSES: Record<
   midnight: {
     light: 'bg-gradient-to-br from-slate-950 via-slate-800 to-indigo-900 text-white',
     dark: 'bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 text-white',
-    swatch: 'linear-gradient(135deg, #0E0E10 0%, #1E1E24 58%, #2C2C46 100%)',
+    swatch: 'linear-gradient(135deg, #181823 0%, #232330 58%, #2E2E38 100%)',
     label: 'Midnight',
   },
   paper: {
@@ -293,8 +294,10 @@ export function BrowserSimulatorModule({
   const [customBgUrl, setCustomBgUrl] = useState<string>('');
   const bgFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [shortcuts, setShortcuts] = useState<SimulatorShortcut[]>(DEFAULT_SIM_SHORTCUTS);
+  const [editingShortcutIndex, setEditingShortcutIndex] = useState<number | null>(null);
   const [newShortcutTitle, setNewShortcutTitle] = useState('');
   const [newShortcutUrl, setNewShortcutUrl] = useState('');
+  const [shortcutError, setShortcutError] = useState('');
 
   const handleUploadBg = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -487,21 +490,76 @@ export function BrowserSimulatorModule({
     onNavigate(normalizeUrl(addressDraft));
   };
 
-  const handleAddShortcut = (e: React.FormEvent) => {
+  const normalizeShortcutInput = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    const lower = trimmed.toLowerCase();
+    if (
+      lower.startsWith('javascript:') ||
+      lower.startsWith('vbscript:') ||
+      lower.startsWith('data:') ||
+      lower.startsWith('file:')
+    ) {
+      return '';
+    }
+    if (lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('aurora://')) {
+      return trimmed;
+    }
+    if (lower.startsWith('localhost') || lower.startsWith('127.0.0.1')) {
+      return `http://${trimmed}`;
+    }
+    return `https://${trimmed}`;
+  };
+
+  const openShortcutModal = (index: number | null) => {
+    setCustomizeOpen(false);
+    setShortcutError('');
+    if (index !== null && shortcuts[index]) {
+      setEditingShortcutIndex(index);
+      setNewShortcutTitle(shortcuts[index].title);
+      setNewShortcutUrl(shortcuts[index].url);
+    } else {
+      setEditingShortcutIndex(null);
+      setNewShortcutTitle('');
+      setNewShortcutUrl('');
+    }
+    setAddShortcutOpen(true);
+  };
+
+  const closeShortcutModal = () => {
+    setEditingShortcutIndex(null);
+    setShortcutError('');
+    setAddShortcutOpen(false);
+  };
+
+  const handleSaveShortcut = (e: React.FormEvent) => {
     e.preventDefault();
-    const rawUrl = newShortcutUrl.trim();
-    if (!rawUrl || shortcuts.length >= 12) return;
-    const normalized = rawUrl.startsWith('http') || rawUrl.startsWith('aurora://')
-      ? rawUrl
-      : `https://${rawUrl}`;
+    if (editingShortcutIndex === null && shortcuts.length >= 12) return;
+    const normalized = normalizeShortcutInput(newShortcutUrl);
+    if (!normalized) {
+      setShortcutError('Enter a valid website URL.');
+      return;
+    }
+    const key = normalized.toLowerCase().replace(/\/+$/, '');
+    const duplicate = shortcuts.some(
+      (sc, idx) => idx !== editingShortcutIndex && sc.url.toLowerCase().replace(/\/+$/, '') === key
+    );
+    if (duplicate) {
+      setShortcutError('A shortcut for this URL already exists.');
+      return;
+    }
     const title = newShortcutTitle.trim() || normalized.replace(/^https?:\/\//, '').split('/')[0];
-    setShortcuts((prev) => [
-      ...prev,
-      { title, url: normalized, subtitle: normalized.replace(/^https?:\/\//, '') },
-    ]);
+    const subtitle = normalized.replace(/^https?:\/\//, '');
+    if (editingShortcutIndex !== null) {
+      setShortcuts((prev) =>
+        prev.map((sc, idx) => (idx === editingShortcutIndex ? { title, url: normalized, subtitle } : sc))
+      );
+    } else {
+      setShortcuts((prev) => [...prev, { title, url: normalized, subtitle }]);
+    }
     setNewShortcutTitle('');
     setNewShortcutUrl('');
-    setAddShortcutOpen(false);
+    closeShortcutModal();
   };
 
   const handleRemoveShortcut = (index: number) => {
@@ -661,6 +719,11 @@ export function BrowserSimulatorModule({
               {shortcuts.map((dest, idx) => (
                 <div
                   key={`${dest.url}-${dest.title}-${idx}`}
+                  title="Right-click to edit"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    openShortcutModal(idx);
+                  }}
                   className={`group relative rounded-xl border p-3.5 text-left transition-colors duration-150 ${
                     pageDarkSurface || isVivid
                       ? 'border-slate-700/80 bg-slate-900/75 text-slate-100 hover:border-blue-400/70'
@@ -683,10 +746,11 @@ export function BrowserSimulatorModule({
                   <button
                     type="button"
                     aria-label={`Remove ${dest.title}`}
+                    title="Remove shortcut"
                     onClick={() => handleRemoveShortcut(idx)}
                     className="absolute right-1.5 top-1.5 rounded p-0.5 opacity-60 hover:opacity-100 hover:bg-black/10"
                   >
-                    <X className="h-3 w-3" />
+                    <Minus className="h-3 w-3" />
                   </button>
                 </div>
               ))}
@@ -696,10 +760,7 @@ export function BrowserSimulatorModule({
               <div className="flex justify-center pt-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    setCustomizeOpen(false);
-                    setAddShortcutOpen(true);
-                  }}
+                  onClick={() => openShortcutModal(null)}
                   className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-semibold transition-colors ${
                     pageDarkSurface || isVivid
                       ? 'border-slate-700/80 bg-slate-900/80 text-slate-100 hover:border-blue-400/70'
@@ -955,18 +1016,20 @@ export function BrowserSimulatorModule({
             {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             <span>{darkMode ? 'Light Theme' : 'Dark Theme'}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setDevToolsOpen((prev) => !prev)}
-            className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              devToolsOpen
-                ? 'border-[var(--accent-primary)] btn-token-primary'
-                : 'border-hairline bg-surface text-ink hover:bg-subtle'
-            }`}
-          >
-            <Code2 className="h-3.5 w-3.5" />
-            <span>{devToolsOpen ? 'Hide Inspector' : 'CEF Inspector'}</span>
-          </button>
+          {(activeTab?.url ?? internalUrl('start')) !== internalUrl('start') && (
+            <button
+              type="button"
+              onClick={() => setDevToolsOpen((prev) => !prev)}
+              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                devToolsOpen
+                  ? 'border-[var(--accent-primary)] btn-token-primary'
+                  : 'border-hairline bg-surface text-ink hover:bg-subtle'
+              }`}
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              <span>{devToolsOpen ? 'Hide Inspector' : 'CEF Inspector'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -981,18 +1044,18 @@ export function BrowserSimulatorModule({
         }`}
       >
         {/* Simulated Window Tab Strip (mirrors rust-windows/ui/app.slint) */}
-        <div className="flex items-center justify-between gap-2 border-b border-hairline bg-chrome px-3 pt-2 pb-1.5">
+        <div className="flex items-center justify-between gap-2 bg-chrome px-3 pt-2 pb-1.5">
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
             {tabs.map((tab) => {
               const active = tab.id === activeTab?.id;
               return (
                 <div
                   key={tab.id}
-                  className={`group flex h-8 items-center gap-2 rounded-lg px-2.5 text-xs transition-colors shrink-0 ${
+                  className={`group flex h-8 items-center gap-2 rounded-full px-3 text-xs transition-colors shrink-0 ${
                     tab.pinned ? 'w-11 justify-center' : 'max-w-[200px] min-w-[132px]'
                   } ${
                     active
-                      ? 'border border-hairline bg-surface text-ink font-semibold'
+                      ? 'bg-surface text-ink font-semibold'
                       : 'text-ink-secondary hover:bg-surface/60 hover:text-ink'
                   }`}
                 >
@@ -1081,7 +1144,7 @@ export function BrowserSimulatorModule({
           </div>
 
           <form onSubmit={handleAddressSubmit} className="relative min-w-[200px] flex-1">
-            <div className="flex h-8 items-center gap-2 rounded-lg border border-hairline bg-canvas px-3 focus-within:border-blue-600">
+            <div className="url-bar-token flex h-8 items-center gap-2 rounded-full px-3">
               <input
                 type="text"
                 aria-label="Omnibox URL input"
@@ -1536,25 +1599,27 @@ export function BrowserSimulatorModule({
               </div>
             )}
 
-            {/* Dedicated Add Shortcut Modal (separate from Customize) */}
+            {/* Dedicated Add / Edit Shortcut Modal (separate from Customize) */}
             {addShortcutOpen && (
               <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/25 p-4">
                 <div className="w-full max-w-sm rounded-xl border border-hairline bg-surface p-4 shadow-md space-y-3">
                   <div className="flex items-center justify-between border-b border-hairline pb-2">
                     <h3 className="text-xs font-semibold text-ink">
-                      Add Shortcut ({shortcuts.length}/12)
+                      {editingShortcutIndex !== null
+                        ? 'Edit Shortcut'
+                        : `Add Shortcut (${shortcuts.length}/12)`}
                     </h3>
                     <button
                       type="button"
-                      aria-label="Close Add Shortcut"
-                      onClick={() => setAddShortcutOpen(false)}
+                      aria-label="Close Shortcut Modal"
+                      onClick={closeShortcutModal}
                       className="rounded p-0.5 text-ink-muted hover:bg-subtle hover:text-ink"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
 
-                  <form onSubmit={handleAddShortcut} className="space-y-2.5">
+                  <form onSubmit={handleSaveShortcut} className="space-y-2.5">
                     <div className="space-y-1">
                       <label className="text-token-xs font-semibold text-ink-secondary">Name</label>
                       <input
@@ -1570,27 +1635,47 @@ export function BrowserSimulatorModule({
                       <input
                         type="text"
                         value={newShortcutUrl}
-                        onChange={(e) => setNewShortcutUrl(e.target.value)}
+                        onChange={(e) => {
+                          setNewShortcutUrl(e.target.value);
+                          if (shortcutError) setShortcutError('');
+                        }}
                         placeholder="e.g. youtube.com"
                         className="w-full rounded-md border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink outline-none focus:border-blue-600"
                       />
                     </div>
+                    {shortcutError && (
+                      <p className="text-token-xs font-medium text-red-500">{shortcutError}</p>
+                    )}
                     <div className="flex items-center justify-between gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShortcuts(DEFAULT_SIM_SHORTCUTS);
-                          setAddShortcutOpen(false);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md border border-hairline bg-chrome px-2.5 py-1 text-xs font-medium text-ink hover:bg-subtle"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        <span>Restore Defaults</span>
-                      </button>
+                      {editingShortcutIndex !== null ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleRemoveShortcut(editingShortcutIndex);
+                            closeShortcutModal();
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-hairline bg-chrome px-2.5 py-1 text-xs font-medium text-red-500 hover:bg-subtle"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>Remove</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShortcuts(DEFAULT_SIM_SHORTCUTS);
+                            closeShortcutModal();
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-hairline bg-chrome px-2.5 py-1 text-xs font-medium text-ink hover:bg-subtle"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Restore Defaults</span>
+                        </button>
+                      )}
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setAddShortcutOpen(false)}
+                          onClick={closeShortcutModal}
                           className="rounded-md border border-hairline bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:bg-subtle"
                         >
                           Cancel
@@ -1599,7 +1684,7 @@ export function BrowserSimulatorModule({
                           type="submit"
                           className="rounded-md bg-blue-600 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-700"
                         >
-                          Add
+                          {editingShortcutIndex !== null ? 'Save' : 'Add'}
                         </button>
                       </div>
                     </div>
@@ -1609,7 +1694,7 @@ export function BrowserSimulatorModule({
             )}
           </div>
 
-          {devToolsOpen && (
+          {devToolsOpen && (activeTab?.url ?? internalUrl('start')) !== internalUrl('start') && (
             <aside className="border-t lg:border-t-0 lg:border-l border-hairline bg-chrome p-4 lg:col-span-4 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold text-ink">

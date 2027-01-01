@@ -13,10 +13,10 @@ XPStyle on
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.11.0"
+  !define APP_VERSION "0.16.2"
 !endif
 !ifndef APP_VI_VERSION
-  !define APP_VI_VERSION "0.11.0.0"
+  !define APP_VI_VERSION "0.16.2.0"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "..\dist\portable"

@@ -343,6 +343,14 @@
       justify-content: center;
     }
     .nt-tile:hover .nt-tile-rm { opacity: 1; }
+    .nt-tile-rm svg {
+      width: 11px;
+      height: 11px;
+      display: block;
+      stroke: currentColor;
+      stroke-width: 2.5;
+      stroke-linecap: round;
+    }
 
     /* Floating Customize trigger — minimal circular icon-only button */
     .nt-customize-btn {
@@ -688,11 +696,11 @@
     </aside>
   </div>
 
-  <!-- Add Shortcut Modal -->
+  <!-- Add / Edit Shortcut Modal -->
   <div id="shortcut-modal" class="modal-backdrop">
     <div class="modal">
       <div class="row-between">
-        <h2>Add Shortcut</h2>
+        <h2 id="sc-modal-title">Add Shortcut</h2>
         <button id="sc-cancel" class="btn btn-sm" type="button">Close</button>
       </div>
       <div class="stack-sm">
@@ -704,7 +712,8 @@
         <input id="sc-url" class="input input-mono" type="text" placeholder="https://example.com" />
       </div>
       <div id="sc-err" class="muted-note is-hidden" style="color:var(--danger);"></div>
-      <div class="modal-foot">
+      <div class="modal-foot" style="justify-content:space-between;gap:8px;">
+        <button id="sc-remove" class="btn is-hidden" type="button" style="color:var(--danger);">Remove</button>
         <button id="sc-save" class="btn btn-primary" type="button">Add Shortcut</button>
       </div>
     </div>
@@ -724,12 +733,12 @@
 
     const GRADIENTS = [
       { id: "default", label: "Default", css: "", light: true },
-      { id: "aurora", label: "Aurora", css: "linear-gradient(135deg, #161618 0%, #1C2E4A 52%, #0A84FF 100%)", light: false },
+      { id: "aurora", label: "Aurora", css: "linear-gradient(135deg, #181823 0%, #1C2E4A 52%, #0A84FF 100%)", light: false },
       { id: "sunset", label: "Sunset", css: "linear-gradient(135deg, #2D1B3E 0%, #B8336A 54%, #FF9F0A 100%)", light: false },
       { id: "forest", label: "Forest", css: "linear-gradient(135deg, #10261A 0%, #1B4D36 52%, #30D158 100%)", light: false },
       { id: "ocean", label: "Ocean", css: "linear-gradient(135deg, #0C1B2A 0%, #0E5A7A 52%, #38BDF8 100%)", light: false },
       { id: "ember", label: "Ember", css: "linear-gradient(135deg, #2A1215 0%, #9A3412 52%, #F59E0B 100%)", light: false },
-      { id: "midnight", label: "Midnight", css: "linear-gradient(135deg, #0E0E10 0%, #1E1E24 58%, #2C2C46 100%)", light: false },
+      { id: "midnight", label: "Midnight", css: "linear-gradient(135deg, #181823 0%, #232330 58%, #2E2E38 100%)", light: false },
       { id: "paper", label: "Soft Paper", css: "linear-gradient(135deg, #FAFAFC 0%, #E8F0FF 55%, #F6ECF8 100%)", light: true },
     ];
 
@@ -1060,15 +1069,32 @@
         const rm = document.createElement("button");
         rm.type = "button";
         rm.className = "nt-tile-rm";
-        rm.textContent = "×";
+        const rmSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        rmSvg.setAttribute("viewBox", "0 0 24 24");
+        rmSvg.setAttribute("fill", "none");
+        rmSvg.setAttribute("aria-hidden", "true");
+        const rmLine = document.createElementNS("http://www.w3.org/2000/svg", "line");
+        rmLine.setAttribute("x1", "5");
+        rmLine.setAttribute("y1", "12");
+        rmLine.setAttribute("x2", "19");
+        rmLine.setAttribute("y2", "12");
+        rmSvg.appendChild(rmLine);
+        rm.appendChild(rmSvg);
         rm.title = "Remove shortcut";
+        rm.setAttribute("aria-label", "Remove shortcut");
         rm.addEventListener("click", (e) => {
           e.stopPropagation();
           removeShortcut(sc.id);
         });
 
+        tile.title = "Right-click to edit";
         tile.append(icon, label, rm);
         tile.addEventListener("click", () => navPage(sc.url));
+        tile.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openShortcutModal(sc);
+        });
         tile.addEventListener("keydown", (e) => {
           if (e.key === "Enter" || e.key === " ") navPage(sc.url);
         });
@@ -1087,13 +1113,7 @@
         label.className = "nt-tile-label";
         label.textContent = "Add Site";
         add.append(icon, label);
-        add.addEventListener("click", () => {
-          document.getElementById("sc-err").classList.add("is-hidden");
-          document.getElementById("sc-title").value = "";
-          document.getElementById("sc-url").value = "";
-          document.getElementById("shortcut-modal").classList.add("open");
-          document.getElementById("sc-url").focus();
-        });
+        add.addEventListener("click", () => openShortcutModal(null));
         grid.appendChild(add);
       }
     }
@@ -1294,19 +1314,97 @@
       }
     });
 
-    document.getElementById("sc-cancel").addEventListener("click", () => {
-      document.getElementById("shortcut-modal").classList.remove("open");
-    });
-    document.getElementById("shortcut-modal").addEventListener("click", (e) => {
-      if (e.target.id === "shortcut-modal") e.target.classList.remove("open");
-    });
-    document.getElementById("sc-save").addEventListener("click", async () => {
-      const title = document.getElementById("sc-title").value.trim();
-      const url = document.getElementById("sc-url").value.trim();
+    let editingShortcutId = null;
+
+    function normalizeShortcutUrl(raw) {
+      const trimmed = (raw || "").trim();
+      if (!trimmed) return "";
+      const lower = trimmed.toLowerCase();
+      if (
+        lower.startsWith("javascript:") ||
+        lower.startsWith("vbscript:") ||
+        lower.startsWith("data:") ||
+        lower.startsWith("file:")
+      ) {
+        return "";
+      }
+      if (
+        lower.startsWith("http://") ||
+        lower.startsWith("https://") ||
+        lower.startsWith("aurora://")
+      ) {
+        return trimmed;
+      }
+      if (lower.startsWith("localhost") || lower.startsWith("127.0.0.1")) {
+        return "http://" + trimmed;
+      }
+      return "https://" + trimmed;
+    }
+
+    function openShortcutModal(sc) {
+      editingShortcutId = sc ? sc.id : null;
+      const modal = document.getElementById("shortcut-modal");
+      const titleEl = document.getElementById("sc-modal-title");
+      const nameInput = document.getElementById("sc-title");
+      const urlInput = document.getElementById("sc-url");
+      const saveBtn = document.getElementById("sc-save");
+      const removeBtn = document.getElementById("sc-remove");
       const errEl = document.getElementById("sc-err");
-      const res = await apiFetch("/api/newtab/shortcuts/add", {
+      errEl.classList.add("is-hidden");
+      if (sc) {
+        titleEl.textContent = "Edit Shortcut";
+        saveBtn.textContent = "Save Changes";
+        removeBtn.classList.remove("is-hidden");
+        nameInput.value = sc.title || "";
+        urlInput.value = sc.url || "";
+        modal.classList.add("open");
+        nameInput.focus();
+        nameInput.select();
+      } else {
+        titleEl.textContent = "Add Shortcut";
+        saveBtn.textContent = "Add Shortcut";
+        removeBtn.classList.add("is-hidden");
+        nameInput.value = "";
+        urlInput.value = "";
+        modal.classList.add("open");
+        urlInput.focus();
+      }
+    }
+
+    function closeShortcutModal() {
+      editingShortcutId = null;
+      document.getElementById("shortcut-modal").classList.remove("open");
+    }
+
+    async function saveShortcut() {
+      const title = document.getElementById("sc-title").value.trim();
+      const rawUrl = document.getElementById("sc-url").value.trim();
+      const errEl = document.getElementById("sc-err");
+      const normalized = normalizeShortcutUrl(rawUrl);
+      if (!normalized) {
+        errEl.textContent = "Enter a valid website URL.";
+        errEl.classList.remove("is-hidden");
+        return;
+      }
+      const key = normalized.toLowerCase().replace(/\/+$/, "");
+      const dup = (ntState.shortcuts || []).find(
+        (item) =>
+          item.id !== editingShortcutId &&
+          (item.url || "").toLowerCase().replace(/\/+$/, "") === key
+      );
+      if (dup) {
+        errEl.textContent = "A shortcut for this URL already exists.";
+        errEl.classList.remove("is-hidden");
+        return;
+      }
+      const isEdit = !!editingShortcutId;
+      const endpoint = isEdit ? "/api/newtab/shortcuts/update" : "/api/newtab/shortcuts/add";
+      const payload = isEdit
+        ? { id: editingShortcutId, title, url: normalized }
+        : { title, url: normalized };
+      const res = await apiFetch(endpoint, {
         method: "POST",
-        body: JSON.stringify({ title, url }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -1315,7 +1413,44 @@
         return;
       }
       if (data.state) applyState(data.state);
-      document.getElementById("shortcut-modal").classList.remove("open");
+      closeShortcutModal();
+    }
+
+    document.addEventListener("contextmenu", (e) => {
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) {
+        return;
+      }
+      e.preventDefault();
+    });
+
+    document.getElementById("sc-cancel").addEventListener("click", closeShortcutModal);
+    document.getElementById("shortcut-modal").addEventListener("click", (e) => {
+      if (e.target.id === "shortcut-modal") closeShortcutModal();
+    });
+    document.getElementById("sc-save").addEventListener("click", saveShortcut);
+    document.getElementById("sc-remove").addEventListener("click", async () => {
+      if (!editingShortcutId) return;
+      const idToRemove = editingShortcutId;
+      closeShortcutModal();
+      await removeShortcut(idToRemove);
+    });
+    for (const inputId of ["sc-title", "sc-url"]) {
+      document.getElementById(inputId).addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          saveShortcut();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          closeShortcutModal();
+        }
+      });
+    }
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && document.getElementById("shortcut-modal").classList.contains("open")) {
+        e.preventDefault();
+        closeShortcutModal();
+      }
     });
 
     updateClock();

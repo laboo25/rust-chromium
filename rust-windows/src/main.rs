@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
-use slint::{Model, ModelRc, SharedString, VecModel};
+use slint::{Image, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
 
 use modules::autofill_store::AutofillStoreModule;
 use modules::bookmark_store::BookmarkStoreModule;
@@ -27,7 +27,8 @@ use modules::download_engine::{
     DownloadControlMap,
 };
 use modules::download_store::{
-    filename_from_url, format_bytes, format_eta, format_speed, now_unix, DownloadStoreModule,
+    filename_from_url, format_bytes, format_eta, format_speed, now_unix, sanitize_filename,
+    DownloadStoreModule,
 };
 use modules::extension_host::ExtensionHostModule;
 use modules::favicon_cache::FaviconCacheModule;
@@ -37,6 +38,7 @@ use modules::password_store::{
     GeneratorOptions, PasswordStoreModule, PendingLoginCapture, UpsertPasswordInput,
 };
 use modules::popup_shadow::{PopupShadowWindow, ShadowPreset};
+use modules::qr_code;
 use modules::reading_list_store::{reading_list_domain, ReadingListStoreModule};
 use modules::settings_store::{
     builtin_wallpaper_bytes, decode_and_resize_wallpaper_bytes, default_browser_shortcuts,
@@ -51,7 +53,8 @@ use modules::site_inspector::{
     is_displayable_media_url, short_display_source, spawn_site_media_worker, DecodedRgba,
     SiteDetailsRaw, SiteMediaUpdate,
 };
-use modules::tab_manager::{derive_tab_title, TabManagerModule};
+use modules::system_tray::{self, TrayCommand};
+use modules::tab_manager::{derive_tab_title, encode_query_component, TabManagerModule};
 use modules::updater::{UpdatePhase, UpdateSnapshot, UpdaterModule};
 use modules::webui_server::{
     is_cef_webui_url, resolve_cef_url_for_extension, resolve_cef_url_for_internal,
@@ -129,6 +132,8 @@ struct AppCtx {
     root_data_dir: PathBuf,
     ephemeral_session: bool,
     is_incognito_window: bool,
+    is_secondary_window: bool,
+    window_session_file: PathBuf,
     tm: Arc<TabManagerModule>,
     eh: Arc<ExtensionHostModule>,
     bs: Arc<BookmarkStoreModule>,
@@ -705,8 +710,7 @@ impl AppCtx {
         if self.ephemeral_session {
             return;
         }
-        let session_path = self.app_data_dir.join("session.json");
-        let _ = self.tm.save_session_to_file(&session_path);
+        let _ = self.tm.save_session_to_file(&self.window_session_file);
     }
 
     fn record_visit_if_allowed(&self, tab_id: &str, url: &str, title: &str) {
@@ -1463,6 +1467,24 @@ fn monitor_work_area_for_hwnd(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     None
 }
 
+fn chrome_top_inset_logical(ui: &AppWindow) -> f32 {
+    if ui.get_is_fullscreen() {
+        0.0
+    } else {
+        76.0
+            + if ui.get_show_bookmarks_bar() { 30.0 } else { 0.0 }
+            + if ui.get_find_bar_open() { 38.0 } else { 0.0 }
+    }
+}
+
+fn chrome_left_inset_logical(ui: &AppWindow) -> f32 {
+    if !ui.get_is_fullscreen() && ui.get_vertical_tabs() {
+        224.0
+    } else {
+        0.0
+    }
+}
+
 fn compute_side_panel_rect_for_size(
     ui: &AppWindow,
     win_w: i32,
@@ -1472,11 +1494,7 @@ fn compute_side_panel_rect_for_size(
         return (false, (0, 0, 280, 160));
     }
     let scale = ui.window().scale_factor().max(1.0);
-    let header_logical = if ui.get_is_fullscreen() {
-        0.0
-    } else {
-        76.0 + if ui.get_find_bar_open() { 38.0 } else { 0.0 }
-    };
+    let header_logical = chrome_top_inset_logical(ui);
     let top_offset = (header_logical * scale).round() as i32;
     let border_logical = if ui.get_is_maximized() || ui.get_is_fullscreen() {
         0.0
@@ -1499,12 +1517,9 @@ fn compute_viewport_layout_rects_for_size(
     win_h: i32,
 ) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
     let scale = ui.window().scale_factor().max(1.0);
-    let header_logical = if ui.get_is_fullscreen() {
-        0.0
-    } else {
-        76.0 + if ui.get_find_bar_open() { 38.0 } else { 0.0 }
-    };
+    let header_logical = chrome_top_inset_logical(ui);
     let top_offset = (header_logical * scale).round() as i32;
+    let left_offset = (chrome_left_inset_logical(ui) * scale).round() as i32;
     let border_logical = if ui.get_is_maximized() || ui.get_is_fullscreen() {
         0.0
     } else {
@@ -1518,7 +1533,8 @@ fn compute_viewport_layout_rects_for_size(
     } else {
         0
     };
-    let inner_w = (win_w - border_px * 2 - side_panel_deduct).max(200);
+    let inner_w = (win_w - border_px * 2 - left_offset - side_panel_deduct).max(200);
+    let primary_x = border_px + left_offset;
     let content_h = (win_h - top_offset - border_px).max(160);
 
     if ui.get_split_tabs_enabled() {
@@ -1529,21 +1545,225 @@ fn compute_viewport_layout_rects_for_size(
         } else {
             (available / 2).max(1)
         };
-        let split_x = border_px + primary_w + divider_px;
+        let split_x = primary_x + primary_w + divider_px;
         let split_w = (available - primary_w).max(1);
         let split_bar_h = (38.0 * scale).round() as i32;
         let split_y = top_offset + split_bar_h;
         let split_h = (win_h - split_y - border_px).max(160);
         (
-            (border_px, top_offset, primary_w, content_h),
+            (primary_x, top_offset, primary_w, content_h),
             (split_x, split_y, split_w, split_h),
         )
     } else {
         (
-            (border_px, top_offset, inner_w, content_h),
-            (border_px, top_offset, 200, 160),
+            (primary_x, top_offset, inner_w, content_h),
+            (primary_x, top_offset, 200, 160),
         )
     }
+}
+
+fn percent_decode_url_param(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hi, lo) {
+                    out.push(((h << 4) | l) as u8);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn build_command_palette_items(
+    query: &str,
+    tm: &TabManagerModule,
+    bs: &BookmarkStoreModule,
+) -> Vec<CommandPaletteItemData> {
+    let q = query.trim().to_ascii_lowercase();
+    let mut items: Vec<CommandPaletteItemData> = Vec::new();
+    let matches_q = |text: &str, sub: &str| -> bool {
+        if q.is_empty() {
+            return true;
+        }
+        text.to_ascii_lowercase().contains(&q) || sub.to_ascii_lowercase().contains(&q)
+    };
+
+    // 1. Open tabs
+    for tab in tm.list_tabs() {
+        if matches_q(&tab.title, &tab.url) {
+            items.push(CommandPaletteItemData {
+                id: SharedString::from(format!("tab:{}", tab.id)),
+                kind: SharedString::from("tab"),
+                title: SharedString::from(tab.title.as_str()),
+                subtitle: SharedString::from(tab.url.as_str()),
+                shortcut: SharedString::from("Tab"),
+            });
+            if items.len() >= 10 {
+                break;
+            }
+        }
+    }
+
+    // 2. Built-in browser commands
+    let commands: &[(&str, &str, &str, &str)] = &[
+        ("new-tab", "New Tab", "Open a fresh browser tab", "Ctrl+T"),
+        ("toggle-vertical-tabs", "Toggle Vertical Tabs", "Switch between horizontal and sidebar tabs", "Ctrl+Shift+V"),
+        ("toggle-bookmarks-bar", "Toggle Bookmarks Bar", "Show or hide the bookmarks bar", "Ctrl+Shift+B"),
+        ("task-manager", "Open Browser Task Manager", "Inspect tab RAM, CPU & extensions", "Shift+Esc"),
+        ("translate-page", "Translate Current Page", "Translate page via free Google Translate", "Alt+T"),
+        ("share-qr", "Share Page QR Code", "Generate offline QR code for this page", "Alt+Shift+Q"),
+        ("reader-mode", "Toggle Reading Mode", "Clean article view with Read Aloud TTS", "Ctrl+Alt+R"),
+        ("toggle-force-dark", "Toggle Force Dark Mode", "Auto-dark websites without a dark theme", "Theme"),
+        ("print", "Print Page", "Open print dialog or save as PDF", "Ctrl+P"),
+        ("split-view", "Toggle Split View", "View two tabs side by side", "Split"),
+        ("sleep-tabs", "Sleep Inactive Tabs", "Free memory from background tabs", "Memory"),
+        ("settings", "Open Settings", "Configure privacy, appearance & system", "Ctrl+,"),
+        ("downloads", "Open Downloads", "View recent & active downloads", "Ctrl+J"),
+        ("history", "Open History", "Browse visited pages", "Ctrl+H"),
+        ("bookmarks", "Open Bookmarks", "Manage saved bookmarks", "Ctrl+Shift+O"),
+        ("extensions", "Open Extensions", "Manage installed extensions", "Add-ons"),
+        ("incognito-window", "New Incognito Window", "Browse privately without saving history", "Ctrl+Shift+N"),
+    ];
+    for (cid, title, sub, sc) in commands {
+        if matches_q(title, sub) {
+            items.push(CommandPaletteItemData {
+                id: SharedString::from(format!("cmd:{cid}")),
+                kind: SharedString::from("command"),
+                title: SharedString::from(*title),
+                subtitle: SharedString::from(*sub),
+                shortcut: SharedString::from(*sc),
+            });
+        }
+    }
+
+    // 3. Saved bookmarks
+    for bm in bs.list() {
+        if matches_q(&bm.title, &bm.url) {
+            items.push(CommandPaletteItemData {
+                id: SharedString::from(format!("bm:{}", bm.url)),
+                kind: SharedString::from("bookmark"),
+                title: SharedString::from(if bm.title.is_empty() { bm.url.as_str() } else { bm.title.as_str() }),
+                subtitle: SharedString::from(bm.url.as_str()),
+                shortcut: SharedString::from("Bookmark"),
+            });
+            if items.len() >= 28 {
+                break;
+            }
+        }
+    }
+
+    // 4. Direct URL or web search fallback when user types a query
+    let raw = query.trim();
+    if !raw.is_empty() {
+        let looks_like_url = raw.starts_with("http://")
+            || raw.starts_with("https://")
+            || raw.starts_with("aurora://")
+            || (raw.contains('.') && !raw.contains(' '));
+        let target_url = if raw.starts_with("http://")
+            || raw.starts_with("https://")
+            || raw.starts_with("aurora://")
+        {
+            raw.to_string()
+        } else if looks_like_url {
+            format!("https://{raw}")
+        } else {
+            format!("https://duckduckgo.com/?q={}", encode_query_component(raw))
+        };
+        items.push(CommandPaletteItemData {
+            id: SharedString::from(format!("nav:{target_url}")),
+            kind: SharedString::from(if looks_like_url { "url" } else { "search" }),
+            title: SharedString::from(if looks_like_url {
+                format!("Open {target_url}")
+            } else {
+                format!("Search web for \"{raw}\"")
+            }),
+            subtitle: SharedString::from(target_url),
+            shortcut: SharedString::from("Enter"),
+        });
+    }
+
+    items.truncate(32);
+    items
+}
+
+fn translate_active_page(ui: &AppWindow, c: &AppCtx) {
+    let Some(tab) = c.tm.active_tab() else {
+        return;
+    };
+    let cur = tab.url.trim();
+    if cur.is_empty() || is_internal_url(cur) {
+        return;
+    }
+    if cur.starts_with("https://translate.google.com/translate") {
+        if let Some(q_idx) = cur.find('?') {
+            for pair in cur[q_idx + 1..].split('&') {
+                if let Some(val) = pair.strip_prefix("u=") {
+                    let orig = percent_decode_url_param(val);
+                    if orig.starts_with("http://") || orig.starts_with("https://") {
+                        ui.invoke_navigate_requested(SharedString::from(orig));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    let lang_raw = c.ss.get().translate_target_lang;
+    let lang = if lang_raw.trim().is_empty() {
+        "en".to_string()
+    } else {
+        lang_raw.trim().to_string()
+    };
+    let target = format!(
+        "https://translate.google.com/translate?sl=auto&tl={}&u={}",
+        encode_query_component(&lang),
+        encode_query_component(cur)
+    );
+    ui.invoke_navigate_requested(SharedString::from(target));
+}
+
+fn open_qr_share_panel(ui: &AppWindow, c: &AppCtx) {
+    let Some(tab) = c.tm.active_tab() else {
+        return;
+    };
+    let url = tab.url.trim().to_string();
+    let title = tab.title.trim().to_string();
+    ui.set_qr_share_url(SharedString::from(url.as_str()));
+    ui.set_qr_share_title(SharedString::from(title.as_str()));
+    ui.set_qr_share_status(SharedString::from(""));
+    if url.is_empty() || is_internal_url(&url) {
+        ui.set_qr_share_has_image(false);
+        ui.set_qr_share_status(SharedString::from("Open a web page to generate a QR code."));
+    } else if let Some((w, h, rgba)) = qr_code::encode_url_to_rgba(&url, 220) {
+        let buf = SharedPixelBuffer::clone_from_slice(&rgba, w, h);
+        ui.set_qr_share_image(Image::from_rgba8(buf));
+        ui.set_qr_share_has_image(true);
+    } else {
+        ui.set_qr_share_has_image(false);
+        ui.set_qr_share_status(SharedString::from("URL is too long for an offline QR code."));
+    }
+    c.eng.set_ui_holds_focus(true);
+    c.eng.focus_parent_window();
+    ui.set_active_panel(SharedString::from("qr-share"));
+    ui.invoke_panel_changed(SharedString::from("qr-share"));
+    sync_cef_viewport_for_active_tab(ui, &c.tm, &c.eng);
 }
 
 fn compute_viewport_layout_rects(ui: &AppWindow) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
@@ -1906,8 +2126,7 @@ fn compute_ext_popup_fallback_rect(ui: &AppWindow) -> (i32, i32, i32, i32) {
         .min((wl - 26.0).max(260.0));
     let w_log = cw_log + 2.0;
     let x_log = (wl - w_log - 162.0).min(wl - w_log - 8.0).max(12.0) + 1.0;
-    let find_offset = if ui.get_find_bar_open() { 38.0 } else { 0.0 };
-    let y_log = 76.0 + find_offset + 6.0 + 44.0;
+    let y_log = chrome_top_inset_logical(ui) + 6.0 + 44.0;
     let ch_log = ui
         .get_active_ext_popup_height()
         .clamp(120.0, 600.0)
@@ -2856,7 +3075,20 @@ fn format_relative_time(unix_secs: u64) -> String {
 }
 
 
-fn spawn_aurora_window_with_url(flag: Option<&str>, url: Option<&str>) {
+fn sanitize_window_id(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect()
+}
+
+fn spawn_aurora_window_ex(
+    flag: Option<&str>,
+    url: Option<&str>,
+    window_id: Option<&str>,
+    allow_internal_url: bool,
+) {
     if let Ok(exe) = std::env::current_exe() {
         let mut cmd = std::process::Command::new(exe);
         if modules::browser_engine::is_portable_mode() {
@@ -2868,9 +3100,20 @@ fn spawn_aurora_window_with_url(flag: Option<&str>, url: Option<&str>) {
         if let Some(arg) = flag {
             cmd.arg(arg);
         }
+        if let Some(wid) = window_id {
+            let safe = sanitize_window_id(wid);
+            if !safe.is_empty() {
+                cmd.arg(format!("--window-id={}", safe));
+            }
+        }
         if let Some(raw_url) = url {
             let trimmed = raw_url.trim();
-            if is_safe_openable_url(trimmed) && !is_internal_url(trimmed) {
+            let allowed = if allow_internal_url {
+                is_safe_openable_url(trimmed)
+            } else {
+                is_safe_openable_url(trimmed) && !is_internal_url(trimmed)
+            };
+            if allowed {
                 cmd.arg(format!("--url={}", trimmed));
             }
         }
@@ -2878,12 +3121,33 @@ fn spawn_aurora_window_with_url(flag: Option<&str>, url: Option<&str>) {
     }
 }
 
+fn spawn_aurora_window_with_url(flag: Option<&str>, url: Option<&str>) {
+    spawn_aurora_window_ex(flag, url, None, false);
+}
+
 fn spawn_aurora_window(flag: Option<&str>) {
-    spawn_aurora_window_with_url(flag, None);
+    spawn_aurora_window_ex(flag, None, None, false);
 }
 
 fn tab_uses_cef(url: &str, eng: &BrowserEngineModule) -> bool {
     !is_internal_url(url) || (is_cef_webui_url(url) && eng.is_cef_ready())
+}
+
+fn is_home_page_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed == "aurora://start" || trimmed == internal_url("start") {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://127.0.0.1:") || lower.starts_with("http://localhost:") {
+        if let Some(after_host) = lower.split_once("://").map(|(_, rest)| rest) {
+            if let Some(path) = after_host.split_once('/').map(|(_, p)| p) {
+                let p_clean = path.split(['?', '#']).next().unwrap_or("");
+                return p_clean == "start";
+            }
+        }
+    }
+    false
 }
 
 #[cfg(target_os = "windows")]
@@ -2919,12 +3183,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find_map(|a| a.strip_prefix("--profile="))
         .map(sanitize_profile_id)
         .unwrap_or_else(|| "default".to_string());
+    let window_id_cli: Option<String> = cli_args
+        .iter()
+        .find_map(|a| a.strip_prefix("--window-id="))
+        .map(sanitize_window_id)
+        .filter(|s| !s.is_empty());
     let initial_url_cli: Option<String> = cli_args
         .iter()
         .find_map(|a| a.strip_prefix("--url="))
-        .map(|u| u.trim())
-        .filter(|u| is_safe_openable_url(u) && !is_internal_url(u))
-        .map(|u| u.to_string());
+        .map(|u| u.trim().to_string())
+        .or_else(|| {
+            // Accept bare URL or local file path when Windows launches Aurora as Default Browser.
+            cli_args
+                .iter()
+                .skip(1)
+                .find(|a| !a.starts_with("--") && !a.trim().is_empty())
+                .map(|a| a.trim().to_string())
+        })
+        .and_then(|u| {
+            let clean = u.trim().trim_matches('"');
+            if is_safe_openable_url(clean) {
+                Some(clean.to_string())
+            } else {
+                let p = std::path::Path::new(clean);
+                if p.exists() {
+                    let norm = clean.replace('\\', "/");
+                    if norm.starts_with('/') {
+                        Some(format!("file://{}", norm))
+                    } else {
+                        Some(format!("file:///{}", norm))
+                    }
+                } else {
+                    None
+                }
+            }
+        });
     let is_cef_subprocess = cli_args.iter().any(|a| a.starts_with("--type="));
     let cef_cfg = if is_cef_subprocess {
         ChromiumConfig::default()
@@ -2936,6 +3229,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
                 if let Some(hw) = val.get("hardware_acceleration").and_then(|v| v.as_bool()) {
                     cfg.hardware_acceleration = hw;
+                }
+                if let Some(dm) = val.get("doh_mode").and_then(|v| v.as_str()) {
+                    if matches!(dm, "off" | "automatic" | "secure") {
+                        cfg.doh_mode = dm.to_string();
+                    }
+                }
+                if let Some(dt) = val.get("doh_template").and_then(|v| v.as_str()) {
+                    cfg.doh_template = crate::modules::settings_store::sanitize_doh_template(dt);
+                }
+                if let Some(pm) = val.get("proxy_mode").and_then(|v| v.as_str()) {
+                    if matches!(pm, "system" | "direct" | "custom") {
+                        cfg.proxy_mode = pm.to_string();
+                    }
+                }
+                if let Some(ps) = val.get("proxy_server").and_then(|v| v.as_str()) {
+                    cfg.proxy_server = crate::modules::settings_store::sanitize_proxy_value(ps);
+                }
+                if let Some(pb) = val.get("proxy_bypass").and_then(|v| v.as_str()) {
+                    cfg.proxy_bypass = crate::modules::settings_store::sanitize_proxy_value(pb);
+                }
+                if let Some(wr) = val.get("webrtc_protection").and_then(|v| v.as_bool()) {
+                    cfg.webrtc_protection = wr;
                 }
             }
         }
@@ -3061,15 +3376,69 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for disabled_id in &initial_settings.disabled_extensions {
         extension_host_arc.set_enabled(disabled_id, false);
     }
-    let ephemeral_session = incognito_cli || new_window_cli;
+    let ephemeral_session = incognito_cli;
+    let is_secondary_window = new_window_cli && !incognito_cli;
+    let sessions_dir = app_data_dir.join("sessions");
+    let window_session_file = if is_secondary_window {
+        let _ = std::fs::create_dir_all(&sessions_dir);
+        let wid = window_id_cli
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().as_simple().to_string());
+        sessions_dir.join(format!("{}.json", wid))
+    } else {
+        app_data_dir.join("session.json")
+    };
     tab_manager_arc.set_default_search_engine(&initial_settings.default_search_engine);
     if incognito_cli {
         tab_manager_arc.set_incognito_window(true);
         tab_manager_arc.mark_all_tabs_incognito();
-    } else if !new_window_cli {
-        let session_file = app_data_dir.join("session.json");
+    } else if !is_secondary_window {
         let _ = tab_manager_arc.load_session_from_file(
-            &session_file,
+            &window_session_file,
+            initial_settings.restore_tabs_on_startup,
+        );
+        // Multi-window session restore: reopen persisted secondary windows (capped at 6).
+        if initial_settings.restore_tabs_on_startup && initial_url_cli.is_none() {
+            if let Ok(entries) = std::fs::read_dir(&sessions_dir) {
+                let mut restored_count = 0usize;
+                for entry in entries.flatten() {
+                    if restored_count >= 6 {
+                        break;
+                    }
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                        continue;
+                    }
+                    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    let wid = sanitize_window_id(stem);
+                    if wid.is_empty() {
+                        continue;
+                    }
+                    if let Ok(raw) = std::fs::read_to_string(&path) {
+                        if let Ok(snap) =
+                            serde_json::from_str::<modules::tab_manager::TabSessionSnapshot>(&raw)
+                        {
+                            if !snap.tabs.is_empty() {
+                                spawn_aurora_window_ex(
+                                    Some("--new-window"),
+                                    None,
+                                    Some(&wid),
+                                    false,
+                                );
+                                restored_count += 1;
+                            } else {
+                                let _ = std::fs::remove_file(&path);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if window_id_cli.is_some() {
+        let _ = tab_manager_arc.load_session_from_file(
+            &window_session_file,
             initial_settings.restore_tabs_on_startup,
         );
     }
@@ -3102,6 +3471,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &initial_settings.tracking_prevention,
         initial_settings.do_not_track,
         initial_settings.block_third_party_cookies,
+    );
+    engine_arc.set_extended_privacy_preferences(
+        initial_settings.https_only_mode,
+        initial_settings.block_cookie_banners,
+        initial_settings.webrtc_protection,
+        initial_settings.fingerprint_protection,
+    );
+    engine_arc.set_page_ux_preferences(
+        initial_settings.force_dark_mode,
+        initial_settings.password_generator_enabled,
     );
     engine_arc.set_spellcheck_preferences(
         initial_settings.spellcheck_enabled,
@@ -3146,6 +3525,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         root_data_dir,
         ephemeral_session,
         is_incognito_window: incognito_cli,
+        is_secondary_window,
+        window_session_file,
         tm: tab_manager_arc,
         eh: extension_host_arc,
         bs: bookmark_store_arc,
@@ -3198,6 +3579,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Native winit window controls & frameless dragging
     // ========================================================================
     let allow_window_close = Rc::new(Cell::new(false));
+    let last_force_dark_mode = Rc::new(Cell::new(initial_settings.force_dark_mode));
+    let tray_rx: Rc<RefCell<Option<std::sync::mpsc::Receiver<TrayCommand>>>> =
+        Rc::new(RefCell::new(None));
+    if !is_secondary_window && !incognito_cli {
+        let (tx, rx) = std::sync::mpsc::channel::<TrayCommand>();
+        system_tray::start(tx);
+        *tray_rx.borrow_mut() = Some(rx);
+    }
     let popup_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Popup)));
     let status_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Tooltip)));
     let tooltip_shadow = Rc::new(RefCell::new(PopupShadowWindow::new(ShadowPreset::Tooltip)));
@@ -3208,6 +3597,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ss = status_shadow.clone();
         let ts = tooltip_shadow.clone();
         let weak_ui = app.as_weak();
+        let c_close = ctx.clone();
         app.window().on_close_requested(move || {
             if allow_close.get() {
                 destroy_overlay_shadows(&ps, &ss, &ts);
@@ -3217,6 +3607,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if Instant::now() < deadline {
                     return slint::CloseRequestResponse::KeepWindowShown;
                 }
+            }
+            if c_close.is_secondary_window && !c_close.ephemeral_session {
+                let tabs = c_close.tm.list_tabs();
+                let only_blank = tabs.len() <= 1
+                    && tabs
+                        .first()
+                        .map(|t| t.url == "aurora://start" || t.url.is_empty())
+                        .unwrap_or(true);
+                if only_blank {
+                    let _ = std::fs::remove_file(&c_close.window_session_file);
+                } else {
+                    c_close.persist_session();
+                }
+            } else {
+                c_close.persist_session();
+            }
+            if !c_close.is_secondary_window
+                && !c_close.is_incognito_window
+                && c_close.ss.get().run_in_background
+            {
+                if let Some(ui) = weak_ui.upgrade() {
+                    clear_overlays_and_destroy_shadows(&ui, &ps, &ss, &ts);
+                } else {
+                    destroy_overlay_shadows(&ps, &ss, &ts);
+                }
+                return slint::CloseRequestResponse::HideWindow;
             }
             allow_close.set(true);
             if let Some(ui) = weak_ui.upgrade() {
@@ -3270,6 +3686,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ss = status_shadow.clone();
         let ts = tooltip_shadow.clone();
         app.on_close_window_requested(move || {
+            if !c.is_secondary_window
+                && !c.is_incognito_window
+                && c.ss.get().run_in_background
+            {
+                c.persist_session();
+                if let Some(ui) = c.ui() {
+                    clear_overlays_and_destroy_shadows(&ui, &ps, &ss, &ts);
+                    let _ = ui.hide();
+                } else {
+                    destroy_overlay_shadows(&ps, &ss, &ts);
+                }
+                return;
+            }
             allow_close.set(true);
             if let Some(ui) = c.ui() {
                 clear_overlays_and_destroy_shadows(&ui, &ps, &ss, &ts);
@@ -4275,6 +4704,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if ui.get_active_panel() == "save-login" {
                     ui.set_active_panel(SharedString::from(""));
                     ui.invoke_panel_changed(SharedString::from(""));
+                    sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                    ui.window().request_redraw();
                 }
             }
         });
@@ -4290,6 +4721,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if ui.get_active_panel() == "save-login" {
                     ui.set_active_panel(SharedString::from(""));
                     ui.invoke_panel_changed(SharedString::from(""));
+                    sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                    ui.window().request_redraw();
                 }
             }
         });
@@ -4302,6 +4735,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if ui.get_active_panel() == "save-login" {
                     ui.set_active_panel(SharedString::from(""));
                     ui.invoke_panel_changed(SharedString::from(""));
+                    sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                    ui.window().request_redraw();
                 }
             }
         });
@@ -4732,6 +5167,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_open_devtools_requested(move || {
             if let Some(active) = c.tm.active_tab() {
+                if is_home_page_url(&active.url) {
+                    return;
+                }
                 if tab_uses_cef(&active.url, &c.eng) {
                     let _ = c.eng.open_devtools(&active.id);
                 }
@@ -5771,9 +6209,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_inspect_element_requested(move || {
-            let fallback = c
-                .tm
-                .active_tab()
+            let active_opt = c.tm.active_tab();
+            if active_opt
+                .as_ref()
+                .map(|t| is_home_page_url(&t.url))
+                .unwrap_or(true)
+            {
+                return;
+            }
+            let fallback = active_opt
                 .filter(|t| tab_uses_cef(&t.url, &c.eng))
                 .map(|t| t.id);
             let _ = c.eng.inspect_last_context_element(fallback.as_deref());
@@ -6356,7 +6800,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // Only intercept customized shortcuts OR our new defaults (pip-toggle, media-hub)
                 // so hardwired native shortcuts in app.slint stay fast and unambiguous.
                 let is_custom = !effective.eq_ignore_ascii_case(default_sc);
-                let is_new_default = matches!(id, "pip-toggle" | "media-hub");
+                let is_new_default = matches!(
+                    id,
+                    "pip-toggle"
+                        | "media-hub"
+                        | "toggle-vertical-tabs"
+                        | "command-palette"
+                        | "task-manager"
+                        | "translate-page"
+                        | "share-qr"
+                );
                 if !is_custom && !is_new_default {
                     continue;
                 }
@@ -6375,6 +6828,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             "devtools" => ui.invoke_open_devtools_requested(),
                             "split-view" => ui.invoke_toggle_split_tabs_requested(),
                             "mute-tab" => ui.invoke_toggle_mute_active_tab_requested(),
+                            "toggle-vertical-tabs" => ui.invoke_toggle_vertical_tabs_requested(),
+                            "command-palette" => ui.invoke_open_command_palette_requested(),
+                            "task-manager" => ui.invoke_open_task_manager_requested(),
+                            "translate-page" => ui.invoke_translate_page_requested(),
+                            "share-qr" => ui.invoke_open_qr_share_requested(),
                             "pip-toggle" => {
                                 if let Some(tab) = c.tm.active_tab() {
                                     c.eng.toggle_tab_pip(&tab.id);
@@ -6802,6 +7260,204 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let c = ctx.clone();
+        app.on_toggle_bookmarks_bar_requested(move || {
+            let next = c
+                .ss
+                .update(|s| s.show_bookmarks_bar = !s.show_bookmarks_bar)
+                .show_bookmarks_bar;
+            if let Some(ui) = c.ui() {
+                ui.set_show_bookmarks_bar(next);
+                c.sync(&ui, false);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_toggle_vertical_tabs_requested(move || {
+            let next = c
+                .ss
+                .update(|s| s.vertical_tabs = !s.vertical_tabs)
+                .vertical_tabs;
+            if let Some(ui) = c.ui() {
+                ui.set_vertical_tabs(next);
+                c.sync(&ui, false);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_open_command_palette_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            if ui.get_active_panel() == "command-palette" {
+                ui.set_active_panel(SharedString::from(""));
+                ui.invoke_panel_changed(SharedString::from(""));
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                return;
+            }
+            c.eng.set_ui_holds_focus(true);
+            c.eng.focus_parent_window();
+            ui.set_command_palette_query(SharedString::from(""));
+            ui.set_command_palette_selected_index(0);
+            let items = build_command_palette_items("", &c.tm, &c.bs);
+            ui.set_command_palette_items(ModelRc::new(VecModel::from(items)));
+            ui.set_active_panel(SharedString::from("command-palette"));
+            ui.invoke_panel_changed(SharedString::from("command-palette"));
+            ui.invoke_focus_command_palette();
+            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_command_palette_query_edited(move |query| {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let items = build_command_palette_items(query.as_str(), &c.tm, &c.bs);
+            ui.set_command_palette_items(ModelRc::new(VecModel::from(items)));
+            ui.set_command_palette_selected_index(0);
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        let last_dark = last_force_dark_mode.clone();
+        app.on_command_palette_execute_requested(move |item_id| {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let id = item_id.to_string();
+            ui.set_active_panel(SharedString::from(""));
+            ui.invoke_panel_changed(SharedString::from(""));
+            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+
+            if let Some(tab_id) = id.strip_prefix("tab:") {
+                ui.invoke_select_tab_requested(SharedString::from(tab_id));
+            } else if let Some(url) = id.strip_prefix("bm:").or_else(|| id.strip_prefix("nav:")) {
+                ui.invoke_navigate_requested(SharedString::from(url));
+            } else if let Some(cmd) = id.strip_prefix("cmd:") {
+                match cmd {
+                    "new-tab" => ui.invoke_new_tab_requested(),
+                    "toggle-vertical-tabs" => ui.invoke_toggle_vertical_tabs_requested(),
+                    "toggle-bookmarks-bar" => ui.invoke_toggle_bookmarks_bar_requested(),
+                    "task-manager" => ui.invoke_open_task_manager_requested(),
+                    "translate-page" => ui.invoke_translate_page_requested(),
+                    "share-qr" => ui.invoke_open_qr_share_requested(),
+                    "reader-mode" => ui.invoke_toggle_reader_mode_requested(),
+                    "toggle-force-dark" => {
+                        let s = c.ss.update(|st| st.force_dark_mode = !st.force_dark_mode);
+                        last_dark.set(s.force_dark_mode);
+                        c.eng.set_page_ux_preferences(s.force_dark_mode, s.password_generator_enabled);
+                        c.eng.set_force_dark_mode_live_all(s.force_dark_mode);
+                    }
+                    "print" => ui.invoke_print_page_requested(),
+                    "split-view" => ui.invoke_toggle_split_tabs_requested(),
+                    "sleep-tabs" => ui.invoke_sleep_inactive_tabs_requested(),
+                    "settings" => ui.invoke_navigate_requested(SharedString::from(internal_url("settings"))),
+                    "downloads" => ui.invoke_navigate_requested(SharedString::from(internal_url("downloads"))),
+                    "history" => ui.invoke_navigate_requested(SharedString::from(internal_url("history"))),
+                    "bookmarks" => ui.invoke_navigate_requested(SharedString::from(internal_url("bookmarks"))),
+                    "extensions" => ui.invoke_navigate_requested(SharedString::from(internal_url("extensions"))),
+                    "incognito-window" => ui.invoke_new_incognito_window_requested(),
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_translate_page_requested(move || {
+            if let Some(ui) = c.ui() {
+                translate_active_page(&ui, &c);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_open_qr_share_requested(move || {
+            if let Some(ui) = c.ui() {
+                open_qr_share_panel(&ui, &c);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_save_qr_svg_requested(move || {
+            let Some(ui) = c.ui() else {
+                return;
+            };
+            let url = ui.get_qr_share_url().to_string();
+            if url.is_empty() || is_internal_url(&url) {
+                return;
+            }
+            let svg = qr_code::encode_url_to_svg(&url);
+            if svg.is_empty() {
+                ui.set_qr_share_status(SharedString::from("Failed to encode QR SVG."));
+                return;
+            }
+            let dir = effective_download_dir(&c.ss.get());
+            let _ = std::fs::create_dir_all(&dir);
+            let host = normalize_site_host(&url).unwrap_or_default();
+            let base = if host.is_empty() { "page" } else { host.as_str() };
+            let filename = sanitize_filename(&format!("aurora-qr-{base}.svg"));
+            let path = dir.join(&filename);
+            match std::fs::write(&path, svg.as_bytes()) {
+                Ok(_) => ui.set_qr_share_status(SharedString::from(format!("Saved {filename} to Downloads"))),
+                Err(_) => ui.set_qr_share_status(SharedString::from("Could not save SVG file.")),
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_open_task_manager_requested(move || {
+            if let Some(ui) = c.ui() {
+                ui.invoke_navigate_requested(SharedString::from(internal_url("tasks")));
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_detach_tab_requested(move |tab_id| {
+            let tid = tab_id.to_string();
+            let tabs = c.tm.list_tabs();
+            if tabs.len() <= 1 {
+                return;
+            }
+            let Some(tab) = tabs.into_iter().find(|t| t.id == tid) else {
+                return;
+            };
+            let flag = if tab.is_incognito {
+                "--incognito"
+            } else {
+                "--new-window"
+            };
+            spawn_aurora_window_ex(Some(flag), Some(&tab.url), None, true);
+            *c.suppress_window_close_until.borrow_mut() =
+                Some(Instant::now() + Duration::from_millis(600));
+            if c.tm.close_tab(&tid) {
+                c.eng.close_tab_browser(&tid);
+            }
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, true);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
         app.on_set_default_search_engine_requested(move |engine| {
             let eng_str = engine.to_string();
             c.tm.set_default_search_engine(&eng_str);
@@ -6975,6 +7631,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = ctx.clone();
         app.on_add_newtab_shortcut_requested(move |title, url| {
             c.ss.add_shortcut(title.as_str(), url.as_str());
+            if let Some(ui) = c.ui() {
+                c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_update_newtab_shortcut_requested(move |id, title, url| {
+            c.ss.update_shortcut(id.as_str(), title.as_str(), url.as_str());
             if let Some(ui) = c.ui() {
                 c.sync(&ui, false);
             }
@@ -8470,6 +9136,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let status_shadow = status_shadow.clone();
         let tooltip_shadow = tooltip_shadow.clone();
         let allow_close = allow_window_close.clone();
+        let tray_rx = tray_rx.clone();
+        let last_force_dark_mode = last_force_dark_mode.clone();
         let last_any_shadow = Cell::new(false);
 
         sync_timer.start(
@@ -8484,6 +9152,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     destroy_overlay_shadows(&popup_shadow, &status_shadow, &tooltip_shadow);
                     return;
                 };
+                if let Some(ref rx) = *tray_rx.borrow() {
+                    while let Ok(cmd) = rx.try_recv() {
+                        match cmd {
+                            TrayCommand::ShowWindow => {
+                                let _ = ui.show();
+                                ui.window().with_winit_window(|w| {
+                                    w.set_minimized(false);
+                                    w.focus_window();
+                                });
+                                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                            }
+                            TrayCommand::NewTab => {
+                                let _ = ui.show();
+                                ui.window().with_winit_window(|w| {
+                                    w.set_minimized(false);
+                                    w.focus_window();
+                                });
+                                ui.invoke_new_tab_requested();
+                            }
+                            TrayCommand::TaskManager => {
+                                let _ = ui.show();
+                                ui.window().with_winit_window(|w| {
+                                    w.set_minimized(false);
+                                    w.focus_window();
+                                });
+                                ui.invoke_open_task_manager_requested();
+                            }
+                            TrayCommand::ExitApp => {
+                                c.persist_session();
+                                allow_close.set(true);
+                                clear_overlays_and_destroy_shadows(
+                                    &ui,
+                                    &popup_shadow,
+                                    &status_shadow,
+                                    &tooltip_shadow,
+                                );
+                                let _ = ui.hide();
+                                let _ = slint::quit_event_loop();
+                                return;
+                            }
+                        }
+                    }
+                }
                 let lbtn_down = is_vk_down(VK_LEFT_BTN);
                 let mbtn_down = is_vk_down(VK_MID_BTN);
                 let esc_down = is_vk_down(VK_ESC_KEY);
@@ -8519,7 +9230,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                     }
-                    if !should_dismiss && opened_grace_ok && (lbtn_pressed || mbtn_pressed) {
+                    // Safari-style Save Password card stays visible across post-login redirects and page clicks;
+                    // only Escape, explicit buttons (Save/Update/Not Now/Never/Close), or opening another panel dismisses it.
+                    if !should_dismiss
+                        && active_panel_now != "save-login"
+                        && opened_grace_ok
+                        && (lbtn_pressed || mbtn_pressed)
+                    {
                         if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
                             let scale = ui.window().scale_factor().max(1.0);
                             let chrome_bottom_px = if ui.get_is_fullscreen() {
@@ -8572,11 +9289,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let grace_active = c.eng.is_parent_focus_grace_active();
                 if !grace_active
                     && ui.get_active_panel() != "ext-popup"
+                    && ui.get_active_panel() != "save-login"
                     && (cef_got_focus || (child_focused && !last_child_focused.get()))
                 {
                     ui.invoke_clear_text_focus();
                     let cur_panel = ui.get_active_panel();
-                    if is_dismissible_context_panel(cur_panel.as_str()) {
+                    if cur_panel != "save-login" && is_dismissible_context_panel(cur_panel.as_str()) {
                         popup_shadow.borrow_mut().hide();
                         ui.set_active_panel(SharedString::from(""));
                         ui.invoke_panel_changed(SharedString::from(""));
@@ -8660,6 +9378,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "incognito-tab" => ui.invoke_new_incognito_tab_requested(),
                         "incognito-window" => ui.invoke_new_incognito_window_requested(),
                         "new-window" => ui.invoke_new_window_requested(),
+                        "toggle-bookmarks-bar" => ui.invoke_toggle_bookmarks_bar_requested(),
+                        "toggle-vertical-tabs" => ui.invoke_toggle_vertical_tabs_requested(),
+                        "command-palette" => ui.invoke_open_command_palette_requested(),
+                        "task-manager" => ui.invoke_open_task_manager_requested(),
+                        "translate-page" => ui.invoke_translate_page_requested(),
+                        "share-qr" => ui.invoke_open_qr_share_requested(),
                         "reload" => ui.invoke_reload_requested(),
                         "back" => ui.invoke_go_back_requested(),
                         "forward" => ui.invoke_go_forward_requested(),
@@ -9058,9 +9782,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ui.set_save_login_username(SharedString::from(prompt.username.clone()));
                         ui.set_save_login_is_update(prompt.is_update);
                         *c.pending_save_login.borrow_mut() = Some(prompt);
-                        if ui.get_active_panel().is_empty() {
+                        let cur_panel = ui.get_active_panel();
+                        if cur_panel.is_empty() || cur_panel == "omnibox" || cur_panel == "save-login" {
                             ui.set_active_panel(SharedString::from("save-login"));
                             ui.invoke_panel_changed(SharedString::from("save-login"));
+                            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                            ui.window().request_redraw();
                         }
                     }
                 }
@@ -9402,6 +10129,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     s.do_not_track,
                                     s.block_third_party_cookies,
                                 );
+                                c.eng.set_extended_privacy_preferences(
+                                    s.https_only_mode,
+                                    s.block_cookie_banners,
+                                    s.webrtc_protection,
+                                    s.fingerprint_protection,
+                                );
                             }
                             if engine_changed {
                                 c.tm.set_default_search_engine(&s.default_search_engine);
@@ -9412,6 +10145,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             if download_changed {
                                 c.refresh_download_prefs();
+                            }
+                            c.eng.set_page_ux_preferences(
+                                s.force_dark_mode,
+                                s.password_generator_enabled,
+                            );
+                            if last_force_dark_mode.get() != s.force_dark_mode {
+                                last_force_dark_mode.set(s.force_dark_mode);
+                                c.eng.set_force_dark_mode_live_all(s.force_dark_mode);
+                            }
+                            ui.set_show_bookmarks_bar(s.show_bookmarks_bar);
+                            ui.set_vertical_tabs(s.vertical_tabs);
+                            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                            ui_dirty = true;
+                        }
+                        WebUiAction::FocusTabById { tab_id } => {
+                            ui.invoke_select_tab_requested(SharedString::from(tab_id));
+                            ui_dirty = true;
+                        }
+                        WebUiAction::CloseTabById { tab_id } => {
+                            if c.tm.close_tab(&tab_id) {
+                                c.eng.close_tab_browser(&tab_id);
+                                c.persist_session();
                             }
                             ui_dirty = true;
                         }
@@ -9897,11 +10652,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 if let Some(ev) = ctx_menus.into_iter().last() {
                     let scale = ui.window().scale_factor().max(1.0);
-                    let header_logical = if ui.get_is_fullscreen() {
-                        0.0
-                    } else {
-                        76.0 + if ui.get_find_bar_open() { 38.0 } else { 0.0 }
-                    };
+                    let header_logical = chrome_top_inset_logical(&ui);
                     let (px, py) = if ev.tab_id == "__split_pane__" && ui.get_split_tabs_enabled()
                     {
                         let (_, (sx, sy, _, _)) = compute_viewport_layout_rects(&ui);
@@ -9919,16 +10670,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     let is_split_ctx = ev.tab_id == "__split_pane__" && ui.get_split_tabs_enabled();
                     let active_tab = c.tm.active_tab();
+                    let active_tab_url = active_tab
+                        .as_ref()
+                        .map(|t| t.url.clone())
+                        .unwrap_or_default();
                     let resolved_url = if !ev.page_url.trim().is_empty() {
                         ev.page_url.clone()
                     } else if is_split_ctx {
                         ui.get_split_url().to_string()
                     } else {
-                        active_tab
-                            .as_ref()
-                            .map(|t| t.url.clone())
-                            .unwrap_or_default()
+                        active_tab_url.clone()
                     };
+                    let suppress_home_menu = (is_home_page_url(&resolved_url)
+                        || (!is_split_ctx && is_home_page_url(&active_tab_url)))
+                        && !ev.is_editable;
+                    if !suppress_home_menu {
                     let ctx_internal = resolved_url.is_empty()
                         || resolved_url.starts_with("aurora://")
                         || resolved_url.starts_with("about:");
@@ -10054,6 +10810,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.invoke_panel_changed(SharedString::from("page-menu"));
                     sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
                     ui.window().request_redraw();
+                    }
                 }
 
                 // Apply asynchronously extracted anchor text for "Copy link text"
@@ -10305,6 +11062,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Real SEH/VEH/panic crashes during teardown still write `crash-unseen.flag`,
     // so only false-positive "Unclean Shutdown" flags from slow/OS-reaped CEF teardown are avoided.
     crash_reporter::mark_clean_exit(primary_window);
+    system_tray::shutdown();
     trace_log("registry_shutdown_start");
     registry.shutdown_all()?;
     trace_log("shutdown_done");
@@ -10380,6 +11138,8 @@ fn sync_ui_from_state(
     let settings = ss.get();
     ui.set_developer_mode(settings.developer_mode);
     ui.set_show_home_button(settings.show_home_button);
+    ui.set_show_bookmarks_bar(settings.show_bookmarks_bar);
+    ui.set_vertical_tabs(settings.vertical_tabs);
     ui.set_default_search_engine(SharedString::from(settings.default_search_engine.clone()));
     ui.set_tracking_prevention(SharedString::from(settings.tracking_prevention.clone()));
     ui.set_do_not_track(settings.do_not_track);

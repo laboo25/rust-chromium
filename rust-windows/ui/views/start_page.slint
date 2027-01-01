@@ -41,6 +41,7 @@ export component StartPage inherits Rectangle {
     callback focus-parent-requested();
     callback customize-requested();
     callback add-shortcut-requested();
+    callback edit-shortcut-requested(string, string, string);
     callback remove-shortcut-requested(string);
 
     background: Theme.start-bg(root.background-preset);
@@ -312,6 +313,7 @@ export component StartPage inherits Rectangle {
                                 removable: true;
                                 open-url(target) => { root.open-url-requested(target); }
                                 remove-id(id) => { root.remove-shortcut-requested(id); }
+                                edit-requested(id, title, url) => { root.edit-shortcut-requested(id, title, url); }
                             }
                         }
 
@@ -327,6 +329,7 @@ export component StartPage inherits Rectangle {
                                 removable: true;
                                 open-url(target) => { root.open-url-requested(target); }
                                 remove-id(id) => { root.remove-shortcut-requested(id); }
+                                edit-requested(id, title, url) => { root.edit-shortcut-requested(id, title, url); }
                             }
                         }
 
@@ -342,6 +345,7 @@ export component StartPage inherits Rectangle {
                                 removable: true;
                                 open-url(target) => { root.open-url-requested(target); }
                                 remove-id(id) => { root.remove-shortcut-requested(id); }
+                                edit-requested(id, title, url) => { root.edit-shortcut-requested(id, title, url); }
                             }
                         }
 

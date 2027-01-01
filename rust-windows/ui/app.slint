@@ -23,6 +23,7 @@ import {
     BrowserShortcutItemData,
     ReadingListItemData,
     PageMediaItemData,
+    CommandPaletteItemData,
     SvgIconButton,
     VectorIcon,
     ToggleSwitch,
@@ -34,6 +35,8 @@ import {
     DownloadProgressBar,
     WindowControlButton,
     BrowserTabItem,
+    BookmarksBar,
+    VerticalTabsSidebar,
     FloatingTabGhost,
     DrawerHeader,
     PopupCard,
@@ -56,6 +59,9 @@ import {
     FormField,
     BackgroundGalleryPicker,
     PermissionPromptCard,
+    PopoverBadgeHeader,
+    TonalWell,
+    TonalInfoRow,
     SegmentedTabButton,
     SiteMediaRow
 } from "components/reusable.slint";
@@ -77,7 +83,8 @@ export {
     MediaTabItemData,
     BrowserShortcutItemData,
     ReadingListItemData,
-    PageMediaItemData
+    PageMediaItemData,
+    CommandPaletteItemData
 }
 
 export component AppWindow inherits Window {
@@ -92,7 +99,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.11.0";
+    in-out property <string> app-version: "v0.16.2";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
@@ -228,6 +235,16 @@ export component AppWindow inherits Window {
     // Persisted Settings & Page Search/Filter State
     in-out property <bool> developer-mode: false;
     in-out property <bool> show-home-button: true;
+    in-out property <bool> show-bookmarks-bar: true;
+    in-out property <bool> vertical-tabs: false;
+    in-out property <string> command-palette-query: "";
+    in-out property <[CommandPaletteItemData]> command-palette-items: [];
+    in-out property <int> command-palette-selected-index: 0;
+    in-out property <string> qr-share-url: "";
+    in-out property <string> qr-share-title: "";
+    in-out property <bool> qr-share-has-image: false;
+    in-out property <image> qr-share-image;
+    in-out property <string> qr-share-status: "";
     in-out property <string> default-search-engine: "duckduckgo";
     in-out property <string> tracking-prevention: "balanced";
     in-out property <bool> do-not-track: true;
@@ -275,6 +292,7 @@ export component AppWindow inherits Window {
     in-out property <[SiteDataItemData]> site-data-items: [];
     private property <string> customize-shortcut-title: "";
     private property <string> customize-shortcut-url: "";
+    private property <string> customize-shortcut-edit-id: "";
 
     // Active relative popup: "", "omnibox", "site-info", "history", "clear-history", "extensions", "ext-popup", "ext-installed", "downloads", "media-hub", "customize", "add-shortcut", "users", "menu", "tab-menu", "tab-group-menu", "tab-manager", "url-menu", "reload-menu", "page-menu", "cert-warning", "js-dialog", "site-permission", "external-protocol", "crash-report"
     in-out property <string> active-panel: "";
@@ -404,7 +422,7 @@ export component AppWindow inherits Window {
     private property <bool> ctx-is-plain-page: !root.ctx-has-link && !root.ctx-has-image && !root.ctx-page-editable && !root.ctx-has-selection;
 
     out property <bool> has-visible-popup: root.active-panel != "" && (root.active-panel != "omnibox" || root.omnibox-suggestions.length > 0);
-    out property <bool> is-modal-panel: root.active-panel == "cert-warning" || root.active-panel == "js-dialog" || root.active-panel == "external-protocol" || root.active-panel == "crash-report" || root.active-panel == "clear-history" || root.active-panel == "add-shortcut";
+    out property <bool> is-modal-panel: root.active-panel == "cert-warning" || root.active-panel == "js-dialog" || root.active-panel == "external-protocol" || root.active-panel == "crash-report" || root.active-panel == "clear-history" || root.active-panel == "add-shortcut" || root.active-panel == "command-palette" || root.active-panel == "qr-share";
     out property <float> popup-rect-x: root.has-visible-popup ? popup-card.x / 1px : 0.0;
     out property <float> popup-rect-y: root.has-visible-popup ? popup-card.y / 1px : 0.0;
     out property <float> popup-rect-w: root.has-visible-popup ? popup-card.width / 1px : 0.0;
@@ -423,7 +441,7 @@ export component AppWindow inherits Window {
     out property <float> status-rect-h: root.has-visible-status ? link-preview-bar.height / 1px : 0.0;
     out property <float> status-rect-r: Theme.radius-tooltip / 1px;
     out property <bool> has-visible-tooltip: root.html-tooltip-text != "" && !root.has-visible-popup && (root.active-tab-uses-cef || root.split-tabs-enabled);
-    out property <bool> active-tab-uses-cef: !root.is-internal-page || ((root.active-page-url == Theme.url-history || root.active-page-url == Theme.url-passwords || root.active-page-url == Theme.url-autofill || root.active-page-url == Theme.url-site-data || root.active-page-url == Theme.url-settings || root.active-page-url == Theme.url-start || root.active-page-url == Theme.url-customize) && root.cef-runtime-ready);
+    out property <bool> active-tab-uses-cef: !root.is-internal-page || ((root.active-page-url == Theme.url-history || root.active-page-url == Theme.url-passwords || root.active-page-url == Theme.url-autofill || root.active-page-url == Theme.url-site-data || root.active-page-url == Theme.url-settings || root.active-page-url == Theme.url-start || root.active-page-url == Theme.url-customize || root.active-page-url == Theme.url-tasks) && root.cef-runtime-ready);
     out property <float> tooltip-rect-x: root.has-visible-tooltip ? html-tooltip-bubble.x / 1px : 0.0;
     out property <float> tooltip-rect-y: root.has-visible-tooltip ? html-tooltip-bubble.y / 1px : 0.0;
     out property <float> tooltip-rect-w: root.has-visible-tooltip ? html-tooltip-bubble.width / 1px : 0.0;
@@ -472,6 +490,8 @@ export component AppWindow inherits Window {
     callback open-devtools-requested();
     callback print-page-requested();
     callback view-source-requested();
+    callback toggle-bookmarks-bar-requested();
+    callback detach-tab-requested(string);
     callback exit-browser-requested();
     callback select-tab-requested(string);
     callback close-tab-requested(string);
@@ -584,6 +604,14 @@ export component AppWindow inherits Window {
     callback toggle-theme-requested();
     callback toggle-developer-mode-requested(bool);
     callback toggle-home-button-requested(bool);
+    callback toggle-vertical-tabs-requested();
+    callback open-command-palette-requested();
+    callback command-palette-query-edited(string);
+    callback command-palette-execute-requested(string);
+    callback translate-page-requested();
+    callback open-qr-share-requested();
+    callback save-qr-svg-requested();
+    callback open-task-manager-requested();
     callback set-default-search-engine-requested(string);
     callback set-tracking-prevention-requested(string);
     callback toggle-do-not-track-requested(bool);
@@ -596,6 +624,7 @@ export component AppWindow inherits Window {
     callback pick-newtab-bg-image-requested();
     callback clear-newtab-bg-image-requested();
     callback add-newtab-shortcut-requested(string, string);
+    callback update-newtab-shortcut-requested(string, string, string);
     callback remove-newtab-shortcut-requested(string);
     callback reset-newtab-shortcuts-requested();
 
@@ -768,6 +797,11 @@ export component AppWindow inherits Window {
         find-bar-input.focus-input();
     }
 
+    public function focus-command-palette() {
+        root.focus-parent-window-requested();
+        cmd-palette-input.focus-input();
+    }
+
     public function clear-text-focus() {
         root-scope.focus();
     }
@@ -777,7 +811,7 @@ export component AppWindow inherits Window {
         height: 100%;
 
         key-pressed(ev) => {
-            if (ev.text == Key.Escape) {
+            if (!ev.modifiers.shift && ev.text == Key.Escape) {
                 if (root.active-panel != "") {
                     root.toggle-panel("");
                     return EventResult.accept;
@@ -817,6 +851,30 @@ export component AppWindow inherits Window {
             }
             if (ev.modifiers.control && ev.modifiers.shift && (ev.text == "i" || ev.text == "I")) {
                 root.open-devtools-requested();
+                return EventResult.accept;
+            }
+            if (ev.modifiers.control && ev.modifiers.shift && (ev.text == "b" || ev.text == "B")) {
+                root.toggle-bookmarks-bar-requested();
+                return EventResult.accept;
+            }
+            if (ev.modifiers.control && ev.modifiers.shift && (ev.text == "v" || ev.text == "V")) {
+                root.toggle-vertical-tabs-requested();
+                return EventResult.accept;
+            }
+            if (ev.modifiers.shift && !ev.modifiers.control && !ev.modifiers.alt && ev.text == Key.Escape) {
+                root.open-task-manager-requested();
+                return EventResult.accept;
+            }
+            if (ev.modifiers.alt && ev.modifiers.shift && (ev.text == "q" || ev.text == "Q")) {
+                root.open-qr-share-requested();
+                return EventResult.accept;
+            }
+            if (ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.shift && (ev.text == "t" || ev.text == "T")) {
+                root.translate-page-requested();
+                return EventResult.accept;
+            }
+            if (ev.modifiers.control && !ev.modifiers.shift && !ev.modifiers.alt && (ev.text == "k" || ev.text == "K")) {
+                root.open-command-palette-requested();
                 return EventResult.accept;
             }
             if (ev.modifiers.control && (ev.text == "n" || ev.text == "N")) {
@@ -1009,13 +1067,14 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Single-Layer Minimal Tab Strip (no outer double-padding capsule)
+                    // Single-Layer Minimal Tab Strip (hidden when Vertical Tabs sidebar is enabled)
                     tab-island := Rectangle {
+                        visible: !root.vertical-tabs;
                         private property <bool> tabs-overflow: (tabs-row.preferred-width + Theme.tab-add-btn-size + 4px) > root.tab-strip-max-width;
                         private property <length> max-tab-scroll: max(0px, tabs-row.preferred-width - tab-viewport.width);
                         private property <length> clamped-scroll-x: max(-tab-island.max-tab-scroll, min(0px, root.tab-scroll-offset));
 
-                        width: tab-island.tabs-overflow ? root.tab-strip-max-width : (tabs-row.preferred-width + Theme.tab-add-btn-size + 4px);
+                        width: root.vertical-tabs ? 0px : (tab-island.tabs-overflow ? root.tab-strip-max-width : (tabs-row.preferred-width + Theme.tab-add-btn-size + 4px));
                         height: Theme.tab-item-height;
                         background: transparent;
                         border-width: 0px;
@@ -1159,6 +1218,9 @@ export component AppWindow inherits Window {
                                                     root.dragging-tab-index = -1;
                                                     root.drag-target-index = -1;
                                                     root.drag-offset-x = 0px;
+                                                }
+                                                detach-tab(id) => {
+                                                    root.detach-tab-requested(id);
                                                 }
                                             }
                                         }
@@ -1451,12 +1513,12 @@ export component AppWindow inherits Window {
                         min-width: 200px;
                         height: 30px;
                         border-radius: Theme.radius-island;
-                        background: address-bar.has-focus ? Theme.bg-surface : Theme.bg-input;
-                        border-width: Theme.border-thin;
-                        border-color: address-bar.has-focus
-                            ? (root.active-tab-incognito ? Theme.incognito-accent : Theme.accent-primary)
-                            : Theme.border-hairline;
-                        animate background, border-color { duration: Theme.anim-fast; }
+                        background: address-bar.has-focus
+                            ? (root.active-tab-incognito ? Theme.incognito-subtle : Theme.bg-url-bar-focus)
+                            : (root.active-tab-incognito ? Theme.incognito-subtle : Theme.bg-url-bar);
+                        border-width: 0px;
+                        border-color: transparent;
+                        animate background { duration: Theme.anim-fast; }
 
                         HorizontalLayout {
                             x: 0px;
@@ -1472,11 +1534,11 @@ export component AppWindow inherits Window {
                             if root.active-tab-incognito && !root.is-incognito-window : VerticalLayout {
                                 alignment: center;
                                 Rectangle {
-                                    height: 20px;
-                                    border-radius: Theme.radius-md;
+                                    height: 22px;
+                                    border-radius: self.height / 2;
                                     background: Theme.incognito-subtle;
-                                    border-width: 1px;
-                                    border-color: Theme.incognito-accent;
+                                    border-width: 0px;
+                                    border-color: transparent;
 
                                     HorizontalLayout {
                                         padding-left: 6px;
@@ -1506,9 +1568,9 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 Rectangle {
-                                    width: 22px;
-                                    height: 22px;
-                                    border-radius: 11px;
+                                    width: 24px;
+                                    height: 24px;
+                                    border-radius: 12px;
                                     background: root.active-panel == "site-info"
                                         ? Theme.accent-subtle
                                         : (site-info-touch.has-hover
@@ -1605,9 +1667,9 @@ export component AppWindow inherits Window {
                             if address-bar.has-focus && root.url-input == "" : VerticalLayout {
                                 alignment: center;
                                 SvgIconButton {
-                                    width: 22px;
-                                    height: 22px;
-                                    corner-radius: 11px;
+                                    width: 24px;
+                                    height: 24px;
+                                    corner-radius: 12px;
                                     icon-size: 13px;
                                     icon-commands: RemixIcons.history-line;
                                     active: root.active-panel == "history";
@@ -1619,9 +1681,9 @@ export component AppWindow inherits Window {
                             if address-bar.has-focus && root.url-input != "" : VerticalLayout {
                                 alignment: center;
                                 SvgIconButton {
-                                    width: 22px;
-                                    height: 22px;
-                                    corner-radius: 11px;
+                                    width: 24px;
+                                    height: 24px;
+                                    corner-radius: 12px;
                                     icon-size: 13px;
                                     icon-commands: RemixIcons.close-line;
                                     clicked => {
@@ -1676,7 +1738,7 @@ export component AppWindow inherits Window {
                             if root.active-cws-extension-id != "" && !address-bar.has-focus : VerticalLayout {
                                 alignment: center;
                                 CompactActionButton {
-                                    height: 22px;
+                                    height: 24px;
                                     label: root.active-cws-installed
                                         ? "Installed"
                                         : (root.store-installing ? "Installing..." : "Add to Aurora");
@@ -1709,10 +1771,36 @@ export component AppWindow inherits Window {
                             if root.zoom-percent != 100 && root.active-tab-uses-cef : VerticalLayout {
                                 alignment: center;
                                 CompactActionButton {
-                                    height: 22px;
-                                    min-width: 42px;
+                                    height: 24px;
+                                    min-width: 44px;
                                     label: root.zoom-percent + "%";
                                     clicked => { root.zoom-reset-requested(); }
+                                }
+                            }
+
+                            // Translate Page quick action
+                            if !root.is-internal-page : VerticalLayout {
+                                alignment: center;
+                                SvgIconButton {
+                                    width: 24px;
+                                    height: 24px;
+                                    corner-radius: 12px;
+                                    icon-commands: RemixIcons.translate-2;
+                                    icon-size: 13.5px;
+                                    clicked => { root.translate-page-requested(); }
+                                }
+                            }
+
+                            // Share QR Code quick action
+                            if !root.is-internal-page : VerticalLayout {
+                                alignment: center;
+                                SvgIconButton {
+                                    width: 24px;
+                                    height: 24px;
+                                    corner-radius: 12px;
+                                    icon-commands: RemixIcons.qr-code-line;
+                                    icon-size: 13.5px;
+                                    clicked => { root.open-qr-share-requested(); }
                                 }
                             }
 
@@ -1757,10 +1845,10 @@ export component AppWindow inherits Window {
                             : self.base-icons-w;
                         height: 30px;
                         clip: true;
-                        border-radius: Theme.radius-island;
-                        background: Theme.bg-canvas;
-                        border-width: 1px;
-                        border-color: Theme.border-hairline;
+                        border-radius: self.height / 2;
+                        background: Theme.bg-url-bar;
+                        border-width: 0px;
+                        border-color: transparent;
 
                         HorizontalLayout {
                             x: 0px;
@@ -2018,14 +2106,29 @@ export component AppWindow inherits Window {
                 }
             }
 
+            // 2a. BOOKMARKS BAR (Ctrl+Shift+B toggle, shifts Find Bar & Chromium viewport down cleanly)
+            BookmarksBar {
+                shown: root.show-bookmarks-bar && !root.is-fullscreen;
+                items: root.bookmark-list-items;
+                open-url(url) => { root.navigate-requested(url); }
+                manage-bookmarks => { root.navigate-requested(Theme.url-bookmarks); }
+            }
+
             // 2b. DOCKED FIND IN PAGE BAR (38px height, cleanly shifts Chromium viewport down)
             Rectangle {
                 visible: root.find-bar-open && !root.is-fullscreen;
                 height: (root.find-bar-open && !root.is-fullscreen) ? 38px : 0px;
                 clip: true;
                 background: Theme.bg-surface;
-                border-width: (root.find-bar-open && !root.is-fullscreen) ? 1px : 0px;
-                border-color: Theme.border-hairline;
+                border-width: 0px;
+
+                if root.find-bar-open && !root.is-fullscreen : Rectangle {
+                    x: 0px;
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: Theme.border-hairline;
+                }
 
                 HorizontalLayout {
                     x: 0px;
@@ -2059,10 +2162,10 @@ export component AppWindow inherits Window {
                     Rectangle {
                         width: 256px;
                         height: 28px;
-                        border-radius: Theme.radius-pill;
-                        background: Theme.bg-input;
-                        border-width: 1px;
-                        border-color: find-bar-input.has-focus ? Theme.accent-primary : Theme.border-hairline;
+                        border-radius: self.height / 2;
+                        background: Theme.bg-url-bar;
+                        border-width: find-bar-input.has-focus ? 1px : 0px;
+                        border-color: find-bar-input.has-focus ? Theme.accent-primary : transparent;
 
                         HorizontalLayout {
                             padding-left: 8px;
@@ -2158,10 +2261,21 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // 3. MAIN WORKSPACE: Start Page / System Pages / Chromium Viewport + Split Tabs
+            // 3. MAIN WORKSPACE: Vertical Tabs Sidebar + Start Page / System Pages / Chromium Viewport + Split Tabs
             HorizontalLayout {
                 vertical-stretch: 1;
                 spacing: 0px;
+
+                VerticalTabsSidebar {
+                    shown: root.vertical-tabs && !root.is-fullscreen;
+                    tabs: root.tabs;
+                    select-tab(id) => { root.select-tab-requested(id); }
+                    close-tab(id) => { root.close-tab-requested(id); }
+                    new-tab => { root.new-tab-requested(); }
+                    open-tab-manager => { root.toggle-panel("tab-manager"); }
+                    toggle-horizontal => { root.toggle-vertical-tabs-requested(); }
+                    tab-context-menu(id, title, pinned, ax) => { root.open-tab-context-menu(id, title, pinned, ax); }
+                }
 
                 Rectangle {
                     horizontal-stretch: 1;
@@ -2193,7 +2307,18 @@ export component AppWindow inherits Window {
                         engine-changed(eng) => { root.set-default-search-engine-requested(eng); }
                         focus-parent-requested => { root.focus-parent-window-requested(); }
                         customize-requested => { root.toggle-panel("customize"); }
-                        add-shortcut-requested => { root.toggle-panel("add-shortcut"); }
+                        add-shortcut-requested => {
+                            root.customize-shortcut-edit-id = "";
+                            root.customize-shortcut-title = "";
+                            root.customize-shortcut-url = "";
+                            root.toggle-panel("add-shortcut");
+                        }
+                        edit-shortcut-requested(id, title, url) => {
+                            root.customize-shortcut-edit-id = id;
+                            root.customize-shortcut-title = title;
+                            root.customize-shortcut-url = url;
+                            root.toggle-panel("add-shortcut");
+                        }
                         remove-shortcut-requested(id) => { root.remove-newtab-shortcut-requested(id); }
                     }
 
@@ -2413,9 +2538,16 @@ export component AppWindow inherits Window {
 
                         Rectangle {
                             height: 38px;
-                            background: Theme.bg-chrome;
-                            border-width: 1px;
-                            border-color: Theme.border-hairline;
+                            background: Theme.bg-surface;
+                            border-width: 0px;
+
+                            Rectangle {
+                                x: 0px;
+                                y: parent.height - 1px;
+                                width: 100%;
+                                height: 1px;
+                                background: Theme.border-hairline;
+                            }
 
                             HorizontalLayout {
                                 padding-left: 10px;
@@ -2472,10 +2604,10 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     height: 26px;
                                     border-radius: Theme.radius-tab;
-                                    background: split-omnibox.has-focus ? Theme.bg-surface : Theme.bg-input;
-                                    border-width: Theme.border-thin;
-                                    border-color: split-omnibox.has-focus ? Theme.accent-primary : Theme.border-hairline;
-                                    animate background, border-color { duration: Theme.anim-fast; }
+                                    background: split-omnibox.has-focus ? Theme.bg-url-bar-focus : Theme.bg-url-bar;
+                                    border-width: 0px;
+                                    border-color: transparent;
+                                    animate background { duration: Theme.anim-fast; }
 
                                     HorizontalLayout {
                                         padding-left: 10px;
@@ -2560,7 +2692,18 @@ export component AppWindow inherits Window {
                             clear-history-requested => { root.toggle-panel("clear-history"); }
                             engine-changed(eng) => { root.set-default-search-engine-requested(eng); }
                             focus-parent-requested => { root.focus-parent-window-requested(); }
-                            add-shortcut-requested => { root.toggle-panel("add-shortcut"); }
+                            add-shortcut-requested => {
+                                root.customize-shortcut-edit-id = "";
+                                root.customize-shortcut-title = "";
+                                root.customize-shortcut-url = "";
+                                root.toggle-panel("add-shortcut");
+                            }
+                            edit-shortcut-requested(id, title, url) => {
+                                root.customize-shortcut-edit-id = id;
+                                root.customize-shortcut-title = title;
+                                root.customize-shortcut-url = url;
+                                root.toggle-panel("add-shortcut");
+                            }
                             remove-shortcut-requested(id) => { root.remove-newtab-shortcut-requested(id); }
                         }
 
@@ -2785,7 +2928,7 @@ export component AppWindow inherits Window {
             );
             y: (root.html-tooltip-y * 1px + 20px + self.height > root.height - root.window-border-size - 34px)
                 ? max(
-                    (root.is-fullscreen ? 0px : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px))) + 6px,
+                    (root.is-fullscreen ? 0px : (Theme.top-bar-height + Theme.nav-bar-height + (root.show-bookmarks-bar ? Theme.bookmarks-bar-height : 0px) + (root.find-bar-open ? 38px : 0px))) + 6px,
                     root.html-tooltip-y * 1px - self.height - 10px
                   )
                 : (root.html-tooltip-y * 1px + 20px);
@@ -2841,7 +2984,7 @@ export component AppWindow inherits Window {
             y: (root.is-fullscreen || root.is-modal-panel || root.active-panel == "page-menu") ? 0px : (
                 (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager")
                     ? Theme.top-bar-height
-                    : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px))
+                    : (Theme.top-bar-height + Theme.nav-bar-height + (root.show-bookmarks-bar ? Theme.bookmarks-bar-height : 0px) + (root.find-bar-open ? 38px : 0px))
             );
             width: 100%;
             height: parent.height - self.y;
@@ -2873,16 +3016,18 @@ export component AppWindow inherits Window {
                    root.active-panel == "media-hub" ? 356px :
                    root.active-panel == "reading-list" ? 356px :
                    root.active-panel == "passwords" ? 344px :
-                   root.active-panel == "save-login" ? 336px :
+                   root.active-panel == "save-login" ? 356px :
                    root.active-panel == "history" ? 368px :
                    root.active-panel == "clear-history" ? 368px :
                    root.active-panel == "customize" ? min(392px, root.width - 32px) :
                    root.active-panel == "add-shortcut" ? min(380px, root.width - 32px) :
                    root.active-panel == "cert-warning" ? 430px :
                    root.active-panel == "js-dialog" ? 420px :
-                   root.active-panel == "site-permission" ? min(376px, root.width - 24px) :
+                   root.active-panel == "site-permission" ? min(356px, root.width - 24px) :
                    root.active-panel == "external-protocol" ? 430px :
                    root.active-panel == "crash-report" ? min(560px, root.width - 32px) :
+                   root.active-panel == "command-palette" ? min(560px, root.width - 32px) :
+                   root.active-panel == "qr-share" ? 336px :
                    root.active-panel == "users" ? 296px :
                    root.active-panel == "menu" ? 292px :
                                                    320px;
@@ -2890,24 +3035,26 @@ export component AppWindow inherits Window {
                 ? root.ext-popup-card-height
                 : min(max(120px, root.height - 92px), popup-body.preferred-height);
             y: root.active-panel == "customize"
-                ? max((root.is-fullscreen ? 12px : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 8px)), root.height - self.height - 62px)
-                : (root.active-panel == "add-shortcut"
-                    ? max((root.is-fullscreen ? 12px : (Theme.top-bar-height + Theme.nav-bar-height + 12px)), (root.height - self.height) / 2)
-                    : (root.active-panel == "page-menu"
-                        ? max((root.is-fullscreen ? 0px : (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px))) + 4px, min(root.height - self.height - 8px, root.ctx-page-y * 1px))
+                ? max((root.is-fullscreen ? 12px : (Theme.top-bar-height + Theme.nav-bar-height + (root.show-bookmarks-bar ? Theme.bookmarks-bar-height : 0px) + (root.find-bar-open ? 38px : 0px) + 8px)), root.height - self.height - 62px)
+                : (root.active-panel == "add-shortcut" || root.active-panel == "qr-share"
+                    ? max((root.is-fullscreen ? 12px : (Theme.top-bar-height + Theme.nav-bar-height + (root.show-bookmarks-bar ? Theme.bookmarks-bar-height : 0px) + 12px)), (root.height - self.height) / 2)
+                    : (root.active-panel == "command-palette"
+                        ? max(56px, (root.height - self.height) * 0.24)
+                        : (root.active-panel == "page-menu"
+                        ? max((root.is-fullscreen ? 0px : (Theme.top-bar-height + Theme.nav-bar-height + (root.show-bookmarks-bar ? Theme.bookmarks-bar-height : 0px) + (root.find-bar-open ? 38px : 0px))) + 4px, min(root.height - self.height - 8px, root.ctx-page-y * 1px))
                         : (root.is-fullscreen
                             ? 12px
                             : ((root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager") ? (Theme.top-bar-height + 4px) :
                                (root.active-panel == "url-menu" || root.active-panel == "reload-menu" || root.active-panel == "site-info" || root.active-panel == "site-permission") ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
                                root.active-panel == "omnibox"   ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
-                                                                  (Theme.top-bar-height + Theme.nav-bar-height + (root.find-bar-open ? 38px : 0px) + 6px)))));
+                                                                  (Theme.top-bar-height + Theme.nav-bar-height + (root.show-bookmarks-bar ? Theme.bookmarks-bar-height : 0px) + (root.find-bar-open ? 38px : 0px) + 6px))))));
             x: root.active-panel == "tab-menu"
                 ? max(8px, min(root.width - self.width - 8px, root.context-tab-anchor-x - 16px))
                 : (root.active-panel == "tab-group-menu"
                     ? max(8px, min(root.width - self.width - 8px, root.group-menu-anchor-x - 16px))
                     : (root.active-panel == "tab-manager"
                         ? max(8px, min(root.width - self.width - 8px, root.width - self.width - 126px))
-                        : ((root.active-panel == "cert-warning" || root.active-panel == "js-dialog" || root.active-panel == "external-protocol" || root.active-panel == "crash-report" || root.active-panel == "add-shortcut")
+                        : ((root.active-panel == "cert-warning" || root.active-panel == "js-dialog" || root.active-panel == "external-protocol" || root.active-panel == "crash-report" || root.active-panel == "add-shortcut" || root.active-panel == "command-palette" || root.active-panel == "qr-share")
                             ? max(8px, (root.width - self.width) / 2)
                             : (root.active-panel == "url-menu"
                                 ? max(8px, min(root.width - self.width - 8px, root.url-menu-anchor-x - 16px))
@@ -3128,6 +3275,15 @@ export component AppWindow inherits Window {
                         title: "Open in Split View";
                         clicked => {
                             root.open-tab-in-split-requested(root.context-tab-id);
+                            root.toggle-panel("");
+                        }
+                    }
+                    if root.tabs.length > 1 : MenuRowButton {
+                        compact: true;
+                        icon-commands: RemixIcons.external-link-line;
+                        title: "Move Tab to New Window";
+                        clicked => {
+                            root.detach-tab-requested(root.context-tab-id);
                             root.toggle-panel("");
                         }
                     }
@@ -5276,9 +5432,9 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // 6. ALWAYS AVAILABLE IN CHROMIUM DEVTOOLS FOOTER
-                    MenuDivider {}
-                    MenuRowButton {
+                    // 6. CHROMIUM DEVTOOLS FOOTER (hidden on home page)
+                    if root.active-page-url != Theme.url-start : MenuDivider {}
+                    if root.active-page-url != Theme.url-start : MenuRowButton {
                         compact: true;
                         icon-commands: RemixIcons.terminal-box-line;
                         title: "Inspect";
@@ -5926,49 +6082,63 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // SAVE / UPDATE LOGIN PROMPT
+                // SAVE / UPDATE LOGIN PROMPT (reuses centralized Safari hybrid popover components)
                 if root.active-panel == "save-login" : VerticalLayout {
-                    spacing: 8px;
+                    spacing: Theme.space-lg;
 
-                    DrawerHeader {
-                        title: root.save-login-is-update ? "Update saved password?" : "Save password?";
+                    PopoverBadgeHeader {
+                        title: root.save-login-is-update ? "Update password?" : "Save password?";
+                        subtitle: "Aurora Passwords";
+                        icon-commands: RemixIcons.key-2-line;
+                        badge-color: Theme.accent-primary;
                         close-requested => { root.save-login-dismiss-requested(); }
                     }
 
-                    Text {
-                        text: root.save-login-origin;
-                        color: Theme.text-primary;
-                        font-size: Theme.font-ui;
-                        font-weight: Theme.weight-semibold;
-                        overflow: elide;
-                    }
-
-                    Text {
-                        text: root.save-login-username != "" ? ("Account: " + root.save-login-username) : "No username detected — password will be saved for this site.";
-                        color: Theme.text-secondary;
-                        font-size: Theme.font-sm;
-                        wrap: word-wrap;
+                    TonalWell {
+                        TonalInfoRow {
+                            label: "Website";
+                            value: root.save-login-origin;
+                            value-semibold: true;
+                        }
+                        TonalInfoRow {
+                            label: "Account";
+                            value: root.save-login-username != "" ? root.save-login-username : "No username detected";
+                            muted-value: root.save-login-username == "";
+                        }
+                        TonalInfoRow {
+                            label: "Password";
+                            value: "••••••••••••";
+                            muted-value: true;
+                        }
                     }
 
                     HorizontalLayout {
                         spacing: 6px;
-                        alignment: end;
+                        alignment: space-between;
+
                         CompactActionButton {
                             height: 28px;
                             borderless: true;
                             label: "Never";
                             clicked => { root.save-login-never-requested(); }
                         }
-                        CompactActionButton {
-                            height: 28px;
-                            label: "Not now";
-                            clicked => { root.save-login-dismiss-requested(); }
-                        }
-                        CompactActionButton {
-                            height: 28px;
-                            primary: true;
-                            label: root.save-login-is-update ? "Update" : "Save";
-                            clicked => { root.save-login-accept-requested(); }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+
+                            CompactActionButton {
+                                height: 28px;
+                                tonal: true;
+                                label: "Not Now";
+                                clicked => { root.save-login-dismiss-requested(); }
+                            }
+                            CompactActionButton {
+                                height: 28px;
+                                primary: true;
+                                label: root.save-login-is-update ? "Update" : "Save";
+                                clicked => { root.save-login-accept-requested(); }
+                            }
                         }
                     }
                 }
@@ -6372,13 +6542,18 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // DEDICATED ADD SHORTCUT MODAL (separate from Customize, browser standard)
+                // DEDICATED ADD / EDIT SHORTCUT MODAL (separate from Customize, browser standard)
                 if root.active-panel == "add-shortcut" : VerticalLayout {
                     spacing: Theme.space-md;
 
                     DrawerHeader {
-                        title: "Add Shortcut (" + root.speed-dials-count + "/12)";
-                        close-requested => { root.toggle-panel(""); }
+                        title: root.customize-shortcut-edit-id != ""
+                            ? "Edit Shortcut"
+                            : ("Add Shortcut (" + root.speed-dials-count + "/12)");
+                        close-requested => {
+                            root.customize-shortcut-edit-id = "";
+                            root.toggle-panel("");
+                        }
                     }
 
                     FormField {
@@ -6394,8 +6569,13 @@ export component AppWindow inherits Window {
                         placeholder: "e.g. youtube.com";
                         focused => { root.focus-parent-window-requested(); }
                         submitted(u) => {
-                            if (u != "" && root.speed-dials-count < 12) {
-                                root.add-newtab-shortcut-requested(root.customize-shortcut-title, u);
+                            if (u != "" && (root.customize-shortcut-edit-id != "" || root.speed-dials-count < 12)) {
+                                if (root.customize-shortcut-edit-id != "") {
+                                    root.update-newtab-shortcut-requested(root.customize-shortcut-edit-id, root.customize-shortcut-title, u);
+                                } else {
+                                    root.add-newtab-shortcut-requested(root.customize-shortcut-title, u);
+                                }
+                                root.customize-shortcut-edit-id = "";
                                 root.customize-shortcut-title = "";
                                 root.customize-shortcut-url = "";
                                 root.toggle-panel("");
@@ -6407,7 +6587,18 @@ export component AppWindow inherits Window {
                         alignment: space-between;
                         spacing: Theme.space-md;
 
-                        CompactActionButton {
+                        if root.customize-shortcut-edit-id != "" : CompactActionButton {
+                            label: "Remove";
+                            clicked => {
+                                root.remove-newtab-shortcut-requested(root.customize-shortcut-edit-id);
+                                root.customize-shortcut-edit-id = "";
+                                root.customize-shortcut-title = "";
+                                root.customize-shortcut-url = "";
+                                root.toggle-panel("");
+                            }
+                        }
+
+                        if root.customize-shortcut-edit-id == "" : CompactActionButton {
                             label: "Restore Defaults";
                             clicked => {
                                 root.reset-newtab-shortcuts-requested();
@@ -6418,12 +6609,20 @@ export component AppWindow inherits Window {
                         DialogFooter {
                             stretch-buttons: false;
                             cancel-label: "Cancel";
-                            confirm-label: "Add";
-                            confirm-enabled: root.customize-shortcut-url != "" && root.speed-dials-count < 12;
-                            cancel-clicked => { root.toggle-panel(""); }
+                            confirm-label: root.customize-shortcut-edit-id != "" ? "Save" : "Add";
+                            confirm-enabled: root.customize-shortcut-url != "" && (root.customize-shortcut-edit-id != "" || root.speed-dials-count < 12);
+                            cancel-clicked => {
+                                root.customize-shortcut-edit-id = "";
+                                root.toggle-panel("");
+                            }
                             confirm-clicked => {
-                                if (root.customize-shortcut-url != "" && root.speed-dials-count < 12) {
-                                    root.add-newtab-shortcut-requested(root.customize-shortcut-title, root.customize-shortcut-url);
+                                if (root.customize-shortcut-url != "" && (root.customize-shortcut-edit-id != "" || root.speed-dials-count < 12)) {
+                                    if (root.customize-shortcut-edit-id != "") {
+                                        root.update-newtab-shortcut-requested(root.customize-shortcut-edit-id, root.customize-shortcut-title, root.customize-shortcut-url);
+                                    } else {
+                                        root.add-newtab-shortcut-requested(root.customize-shortcut-title, root.customize-shortcut-url);
+                                    }
+                                    root.customize-shortcut-edit-id = "";
                                     root.customize-shortcut-title = "";
                                     root.customize-shortcut-url = "";
                                     root.toggle-panel("");
@@ -6834,6 +7033,36 @@ export component AppWindow inherits Window {
                                     root.toggle-panel("");
                                 }
                             }
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.side-bar-line;
+                                title: root.vertical-tabs ? "Use Horizontal Tabs" : "Use Vertical Tabs";
+                                shortcut: "Ctrl+Shift+V";
+                                active: root.vertical-tabs;
+                                clicked => {
+                                    root.toggle-vertical-tabs-requested();
+                                    root.toggle-panel("");
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.command-line;
+                                title: "Command Palette";
+                                shortcut: "Ctrl+K";
+                                clicked => {
+                                    root.open-command-palette-requested();
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.cpu-line;
+                                title: "Browser Task Manager";
+                                shortcut: "Shift+Esc";
+                                clicked => {
+                                    root.toggle-panel("");
+                                    root.open-task-manager-requested();
+                                }
+                            }
 
                             MenuDivider {}
 
@@ -7115,6 +7344,27 @@ export component AppWindow inherits Window {
                                 clicked => {
                                     root.toggle-panel("");
                                     root.sleep-inactive-tabs-requested();
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.translate-2;
+                                title: "Translate Page";
+                                shortcut: "Alt+T";
+                                enabled: !root.is-internal-page;
+                                clicked => {
+                                    root.toggle-panel("");
+                                    root.translate-page-requested();
+                                }
+                            }
+                            MenuRowButton {
+                                compact: true;
+                                icon-commands: RemixIcons.qr-code-line;
+                                title: "Share QR Code...";
+                                shortcut: "Alt+Shift+Q";
+                                enabled: !root.is-internal-page;
+                                clicked => {
+                                    root.open-qr-share-requested();
                                 }
                             }
                             MenuRowButton {
@@ -7663,6 +7913,231 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             label: "Close";
                             clicked => { root.dismiss-crash-report-requested(); }
+                        }
+                    }
+                }
+
+                // COMMAND PALETTE (Ctrl+K)
+                if root.active-panel == "command-palette" : VerticalLayout {
+                    spacing: Theme.space-sm;
+
+                    Rectangle {
+                        height: 38px;
+                        border-radius: Theme.radius-md;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: cmd-palette-input.has-focus ? Theme.accent-primary : Theme.border-hairline;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 15px;
+                                    height: 15px;
+                                    viewbox-x: 0;
+                                    viewbox-y: 0;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: RemixIcons.command-line;
+                                    fill: Theme.accent-primary;
+                                    stroke: transparent;
+                                }
+                            }
+
+                            cmd-palette-input := OmniboxInput {
+                                horizontal-stretch: 1;
+                                height: 36px;
+                                text <=> root.command-palette-query;
+                                placeholder: "Jump to tab, bookmark, command, or search...";
+                                font-size: Theme.font-md;
+                                edited(q) => {
+                                    root.command-palette-selected-index = 0;
+                                    root.command-palette-query-edited(q);
+                                }
+                                submitted(_q) => {
+                                    if root.command-palette-items.length > 0 {
+                                        root.command-palette-execute-requested(root.command-palette-items[clamp(root.command-palette-selected-index, 0, root.command-palette-items.length - 1)].id);
+                                    }
+                                }
+                                arrow-down => {
+                                    if root.command-palette-items.length > 0 {
+                                        root.command-palette-selected-index = min(root.command-palette-items.length - 1, root.command-palette-selected-index + 1);
+                                    }
+                                }
+                                arrow-up => {
+                                    if root.command-palette-items.length > 0 {
+                                        root.command-palette-selected-index = max(0, root.command-palette-selected-index - 1);
+                                    }
+                                }
+                                escaped => {
+                                    root.toggle-panel("");
+                                    root-scope.focus();
+                                }
+                            }
+                        }
+                    }
+
+                    ScrollView {
+                        height: min(320px, max(44px, root.command-palette-items.length * 42px));
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            padding-right: 4px;
+
+                            for item[idx] in root.command-palette-items : Rectangle {
+                                height: 40px;
+                                border-radius: Theme.radius-sm;
+                                background: idx == root.command-palette-selected-index
+                                    ? Theme.accent-subtle
+                                    : (cp-ta.has-hover ? Theme.bg-hover-subtle : transparent);
+                                border-width: idx == root.command-palette-selected-index ? Theme.border-thin : 0px;
+                                border-color: Theme.accent-primary.with-alpha(0.35);
+
+                                cp-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.command-palette-execute-requested(item.id); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Path {
+                                            width: 14px;
+                                            height: 14px;
+                                            viewbox-x: 0;
+                                            viewbox-y: 0;
+                                            viewbox-width: 24;
+                                            viewbox-height: 24;
+                                            commands: item.kind == "tab" ? RemixIcons.window-line :
+                                                      item.kind == "bookmark" ? RemixIcons.star-line :
+                                                      item.kind == "search" ? RemixIcons.search-line :
+                                                                              RemixIcons.command-line;
+                                            fill: idx == root.command-palette-selected-index ? Theme.accent-primary : Theme.text-secondary;
+                                            stroke: transparent;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 1px;
+
+                                        Text {
+                                            text: item.title;
+                                            color: Theme.text-primary;
+                                            font-size: Theme.font-ui;
+                                            font-weight: Theme.weight-medium;
+                                            overflow: elide;
+                                        }
+                                        if item.subtitle != "" : Text {
+                                            text: item.subtitle;
+                                            color: Theme.text-muted;
+                                            font-size: Theme.font-xs;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    if item.shortcut != "" : Text {
+                                        text: item.shortcut;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // SHARE CURRENT PAGE QR CODE MODAL
+                if root.active-panel == "qr-share" : VerticalLayout {
+                    spacing: Theme.space-md;
+                    alignment: start;
+
+                    DrawerHeader {
+                        title: "Share QR Code";
+                        close-requested => { root.toggle-panel(""); }
+                    }
+
+                    Rectangle {
+                        height: 224px;
+                        border-radius: Theme.radius-md;
+                        background: #FFFFFF;
+                        border-width: 1px;
+                        border-color: Theme.border-hairline;
+
+                        if root.qr-share-has-image : Image {
+                            x: (parent.width - 200px) / 2;
+                            y: (parent.height - 200px) / 2;
+                            width: 200px;
+                            height: 200px;
+                            source: root.qr-share-image;
+                            image-fit: contain;
+                            image-rendering: pixelated;
+                        }
+                        if !root.qr-share-has-image : Text {
+                            text: "QR unavailable for this URL";
+                            color: #444;
+                            font-size: Theme.font-ui;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        if root.qr-share-title != "" : Text {
+                            text: root.qr-share-title;
+                            color: Theme.text-primary;
+                            font-size: Theme.font-ui;
+                            font-weight: Theme.weight-semibold;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.qr-share-url;
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-xs;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    if root.qr-share-status != "" : Text {
+                        text: root.qr-share-status;
+                        color: root.qr-share-has-image ? Theme.status-success : Theme.text-secondary;
+                        font-size: Theme.font-sm;
+                        horizontal-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: "Copy Link";
+                            primary: true;
+                            clicked => {
+                                root.copy-text-requested(root.qr-share-url);
+                                root.qr-share-status = "Link copied!";
+                            }
+                        }
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            label: "Save SVG";
+                            enabled: root.qr-share-has-image;
+                            clicked => { root.save-qr-svg-requested(); }
                         }
                     }
                 }

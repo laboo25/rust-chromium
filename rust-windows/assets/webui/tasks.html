@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en" class="{{HTML_CLASS}}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Task Manager — {{BRAND_DISPLAY_NAME}}</title>
+  <link rel="stylesheet" href="/styles/theme.css" />
+  <style>
+    .tm-shell { max-width: 980px; margin: 0 auto; padding: 28px 24px 48px; }
+    .tm-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+    .tm-title { font-size: 20px; font-weight: 700; color: var(--text); }
+    .tm-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+    .tm-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .tm-stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px 16px; }
+    .tm-stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .tm-stat-val { font-size: 22px; font-weight: 700; color: var(--text); margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .tm-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; margin-bottom: 18px; }
+    .tm-card-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 600; color: var(--text); }
+    .tm-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .tm-table th { text-align: left; padding: 9px 14px; font-size: 11px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); }
+    .tm-table td { padding: 10px 14px; border-bottom: 1px solid var(--border); color: var(--text); }
+    .tm-table tr:last-child td { border-bottom: none; }
+    .tm-table tr:hover td { background: var(--chrome); }
+    .tm-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .tm-url { font-size: 11px; color: var(--muted); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tm-badge { display: inline-block; padding: 2px 7px; font-size: 10.5px; font-weight: 600; border-radius: 999px; background: var(--accent-soft); color: var(--accent); margin-left: 6px; }
+    .tm-actions { display: flex; gap: 6px; justify-content: flex-end; }
+    .tm-empty { padding: 18px; color: var(--muted); font-size: 12.5px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="tm-shell">
+    <div class="tm-header">
+      <div>
+        <div class="tm-title">Browser Task Manager</div>
+        <div class="tm-sub">Live memory, CPU, open tabs, and active extensions (Shift+Esc)</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button id="btn-refresh" class="btn btn-sm">Refresh</button>
+      </div>
+    </div>
+
+    <div class="tm-stats">
+      <div class="tm-stat"><div class="tm-stat-label">Total Memory</div><div id="stat-mem" class="tm-stat-val">—</div></div>
+      <div class="tm-stat"><div class="tm-stat-label">CPU Usage</div><div id="stat-cpu" class="tm-stat-val">—</div></div>
+      <div class="tm-stat"><div class="tm-stat-label">Processes</div><div id="stat-procs" class="tm-stat-val">—</div></div>
+      <div class="tm-stat"><div class="tm-stat-label">Open Tabs</div><div id="stat-tabs" class="tm-stat-val">—</div></div>
+      <div class="tm-stat"><div class="tm-stat-label">Active Extensions</div><div id="stat-exts" class="tm-stat-val">—</div></div>
+    </div>
+
+    <div class="tm-card">
+      <div class="tm-card-head">
+        <span>Open Tabs</span>
+      </div>
+      <table class="tm-table">
+        <thead>
+          <tr><th>Tab</th><th style="text-align:right;">Actions</th></tr>
+        </thead>
+        <tbody id="tabs-body"><tr><td colspan="2" class="tm-empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="tm-card">
+      <div class="tm-card-head"><span>Browser &amp; Renderer Processes</span></div>
+      <table class="tm-table">
+        <thead>
+          <tr><th>PID</th><th>Process</th><th>Role</th><th class="tm-num">Memory</th><th class="tm-num">CPU</th></tr>
+        </thead>
+        <tbody id="procs-body"><tr><td colspan="5" class="tm-empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="tm-card">
+      <div class="tm-card-head"><span>Extensions</span></div>
+      <table class="tm-table">
+        <thead>
+          <tr><th>Extension</th><th>Version</th><th>Status</th></tr>
+        </thead>
+        <tbody id="exts-body"><tr><td colspan="3" class="tm-empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const CSRF = "{{WEBUI_CSRF_TOKEN}}";
+    function esc(s) {
+      return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+    function fmtMem(bytes) {
+      if (!bytes) return "0 MB";
+      const mb = bytes / (1024 * 1024);
+      return mb >= 1024 ? (mb / 1024).toFixed(2) + " GB" : mb.toFixed(1) + " MB";
+    }
+    async function tabAction(op, tabId) {
+      try {
+        await fetch("/api/tasks/action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Aurora-Csrf": CSRF },
+          body: JSON.stringify({ op, tabId })
+        });
+        setTimeout(loadTasks, 160);
+      } catch (_e) {}
+    }
+    async function loadTasks() {
+      try {
+        const res = await fetch("/api/tasks", { cache: "no-store" });
+        if (!res.ok) return;
+        const d = await res.json();
+        document.getElementById("stat-mem").textContent = fmtMem(d.totalMemoryBytes || 0);
+        document.getElementById("stat-cpu").textContent = (d.totalCpuPercent || 0).toFixed(1) + "%";
+        document.getElementById("stat-procs").textContent = String(d.processCount || 0);
+        document.getElementById("stat-tabs").textContent = String((d.tabs || []).length);
+        document.getElementById("stat-exts").textContent = String((d.extensions || []).filter(e => e.enabled).length);
+
+        const tb = document.getElementById("tabs-body");
+        if (!d.tabs || d.tabs.length === 0) {
+          tb.innerHTML = '<tr><td colspan="2" class="tm-empty">No open tabs</td></tr>';
+        } else {
+          tb.innerHTML = d.tabs.map(t => `
+            <tr>
+              <td>
+                <div style="font-weight:600;">
+                  ${esc(t.title || "New Tab")}
+                  ${t.active ? '<span class="tm-badge">Active</span>' : ''}
+                  ${t.incognito ? '<span class="tm-badge">Incognito</span>' : ''}
+                  ${t.sleeping ? '<span class="tm-badge">Sleeping</span>' : ''}
+                </div>
+                <div class="tm-url">${esc(t.url)}</div>
+              </td>
+              <td class="tm-actions">
+                <button class="btn btn-sm" data-op="focus" data-id="${esc(t.id)}"${t.active ? ' disabled' : ''}>Focus</button>
+                <button class="btn btn-sm btn-danger" data-op="close" data-id="${esc(t.id)}">End Tab</button>
+              </td>
+            </tr>`).join("");
+          tb.querySelectorAll("button[data-op]").forEach(btn => {
+            btn.addEventListener("click", () => tabAction(btn.dataset.op, btn.dataset.id));
+          });
+        }
+
+        const pb = document.getElementById("procs-body");
+        if (!d.processes || d.processes.length === 0) {
+          pb.innerHTML = '<tr><td colspan="5" class="tm-empty">Live OS process metrics are available on Windows builds.</td></tr>';
+        } else {
+          pb.innerHTML = d.processes.map(p => `
+            <tr>
+              <td style="font-variant-numeric:tabular-nums;">${p.pid}</td>
+              <td style="font-weight:500;">${esc(p.name)}</td>
+              <td style="color:var(--muted);">${esc(p.role)}</td>
+              <td class="tm-num">${fmtMem(p.memory_bytes)}</td>
+              <td class="tm-num">${Number(p.cpu_percent || 0).toFixed(1)}%</td>
+            </tr>`).join("");
+        }
+
+        const eb = document.getElementById("exts-body");
+        if (!d.extensions || d.extensions.length === 0) {
+          eb.innerHTML = '<tr><td colspan="3" class="tm-empty">No extensions installed</td></tr>';
+        } else {
+          eb.innerHTML = d.extensions.map(e => `
+            <tr>
+              <td style="font-weight:500;">${esc(e.name)}</td>
+              <td style="color:var(--muted);">${esc(e.version)}</td>
+              <td>${e.enabled ? '<span class="tm-badge">Enabled</span>' : '<span style="color:var(--muted);">Disabled</span>'}</td>
+            </tr>`).join("");
+        }
+      } catch (_e) {}
+    }
+    document.getElementById("btn-refresh").addEventListener("click", loadTasks);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) loadTasks(); });
+    loadTasks();
+    setInterval(() => { if (!document.hidden) loadTasks(); }, 2000);
+  </script>
+</body>
+</html>

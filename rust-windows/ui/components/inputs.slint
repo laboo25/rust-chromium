@@ -38,7 +38,7 @@ export component SvgIconButton inherits Rectangle {
     in property <bool> subtle-surface: false;
     in property <bool> long-press-enabled: false;
     in property <length> icon-size: Theme.icon-md;
-    in property <length> corner-radius: Theme.radius-btn;
+    in property <length> corner-radius: root.height / 2;
     callback clicked();
     callback right-clicked();
     callback long-pressed();
@@ -55,9 +55,9 @@ export component SvgIconButton inherits Rectangle {
                 ? Theme.status-danger-subtle
                 : (root.subtle-surface ? Theme.tab-manager-pill-hover-bg : Theme.bg-surface-hover))
             : (root.subtle-surface ? Theme.tab-manager-pill-bg : transparent));
-    border-width: (root.subtle-surface && touch.has-hover && enabled) ? Theme.border-thin : 0px;
-    border-color: (root.subtle-surface && touch.has-hover && enabled) ? Theme.border-hairline : transparent;
-    animate background, border-color { duration: Theme.anim-fast; }
+    border-width: 0px;
+    border-color: transparent;
+    animate background { duration: Theme.anim-fast; }
 
     hold-timer := Timer {
         interval: 420ms;
@@ -323,8 +323,8 @@ export component SearchPillInput inherits Rectangle {
     height: root.input-height;
     border-radius: root.pill-radius;
     background: Theme.bg-input;
-    border-width: Theme.border-thin;
-    border-color: field.has-focus ? root.focus-border-color : Theme.border-hairline;
+    border-width: field.has-focus ? Theme.border-thin : 0px;
+    border-color: field.has-focus ? root.focus-border-color : transparent;
     animate border-color { duration: Theme.anim-fast; }
 
     HorizontalLayout {
@@ -359,7 +359,7 @@ export component SearchPillInput inherits Rectangle {
             SvgIconButton {
                 width: 20px;
                 height: 20px;
-                corner-radius: Theme.radius-xs;
+                corner-radius: 10px;
                 icon-size: 11px;
                 icon-commands: RemixIcons.close-line;
                 clicked => {
@@ -378,14 +378,15 @@ export component CompactActionButton inherits Rectangle {
     in property <bool> active: false;
     in property <bool> danger: false;
     in property <bool> borderless: false;
+    in property <bool> tonal: false;
     in property <bool> enabled: true;
     in property <string> icon-commands: "";
     in property <string> icon-right-commands: "";
     callback clicked();
 
-    min-width: borderless ? 32px : 44px;
-    height: Theme.btn-height-md;
-    border-radius: Theme.radius-sm;
+    min-width: (borderless && !tonal) ? 32px : 48px;
+    height: Theme.btn-height-sm;
+    border-radius: self.height / 2;
     opacity: root.enabled ? 1.0 : 0.34;
     background: danger
         ? (borderless
@@ -395,11 +396,13 @@ export component CompactActionButton inherits Rectangle {
             ? (borderless
                 ? Theme.accent-subtle
                 : (touch.has-hover && root.enabled ? Theme.accent-hover : Theme.accent-primary))
-            : (borderless
-                ? (touch.has-hover && root.enabled ? Theme.bg-surface-hover : transparent)
-                : (touch.has-hover && root.enabled ? Theme.bg-surface-hover : Theme.bg-surface)));
-    border-width: (primary || active || danger || borderless) ? 0px : Theme.border-thin;
-    border-color: Theme.border-hairline;
+            : (tonal
+                ? (touch.has-hover && root.enabled ? Theme.bg-surface-hover : Theme.bg-popover-muted)
+                : (borderless
+                    ? (touch.has-hover && root.enabled ? Theme.bg-surface-hover : transparent)
+                    : (touch.has-hover && root.enabled ? Theme.bg-surface-hover : Theme.bg-popover-muted))));
+    border-width: 0px;
+    border-color: transparent;
     animate background { duration: Theme.anim-fast; }
 
     touch := TouchArea {
@@ -475,11 +478,11 @@ export component FilterPillButton inherits Rectangle {
     in property <bool> active: false;
     callback clicked();
 
-    height: Theme.pill-height;
-    border-radius: Theme.radius-pill;
-    background: active ? Theme.accent-primary : (touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
-    border-width: active ? 0px : Theme.border-thin;
-    border-color: Theme.border-hairline;
+    height: Theme.btn-height-sm;
+    border-radius: self.height / 2;
+    background: active ? Theme.accent-primary : (touch.has-hover ? Theme.bg-surface-hover : Theme.bg-popover-muted);
+    border-width: 0px;
+    border-color: transparent;
     animate background { duration: Theme.anim-fast; }
 
     touch := TouchArea {
@@ -510,12 +513,12 @@ export component BadgeChip inherits Rectangle {
     in property <bool> incognito: false;
 
     height: 20px;
-    border-radius: Theme.radius-md;
+    border-radius: self.height / 2;
     background: incognito
         ? Theme.incognito-subtle
         : (accent ? Theme.accent-subtle : Theme.bg-chrome);
-    border-width: incognito ? Theme.border-thin : 0px;
-    border-color: Theme.incognito-accent;
+    border-width: 0px;
+    border-color: transparent;
 
     HorizontalLayout {
         padding-left: Theme.space-md;
@@ -538,9 +541,9 @@ export component WindowControlButton inherits Rectangle {
     in property <bool> is-close: false;
     callback clicked();
 
-    width: 36px;
-    height: 30px;
-    border-radius: Theme.radius-pill;
+    width: 34px;
+    height: Theme.btn-height-sm;
+    border-radius: self.height / 2;
     background: touch.has-hover ? (is-close ? Theme.window-close-hover : Theme.bg-hover-subtle) : transparent;
     animate background { duration: Theme.anim-fast; }
 

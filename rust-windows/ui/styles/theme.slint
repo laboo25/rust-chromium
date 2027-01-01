@@ -22,6 +22,7 @@ export global Theme {
     out property <string> url-autofill: "aurora://autofill";
     out property <string> url-bookmarks: "aurora://bookmarks";
     out property <string> url-downloads: "aurora://downloads";
+    out property <string> url-tasks: "aurora://tasks";
     out property <string> url-settings: "aurora://settings";
     out property <string> url-settings-appearance: "aurora://settings/appearance";
     out property <string> url-site-data: "aurora://site-data";
@@ -33,39 +34,45 @@ export global Theme {
     // Surface, Background & Border Palette (macOS Minimal Aesthetic)
     // ------------------------------------------------------------------
     out property <color> bg-canvas: dark-mode
-        ? (surface-preset == "graphite" ? #111113 : surface-preset == "slate" ? #0F172A : surface-preset == "nord" ? #242933 : surface-preset == "warm" ? #191614 : #161618)
+        ? (surface-preset == "graphite" ? #111113 : surface-preset == "slate" ? #0F172A : surface-preset == "nord" ? #242933 : surface-preset == "warm" ? #191614 : #181823)
         : (surface-preset == "graphite" ? #EFF0F3 : surface-preset == "slate" ? #EEF2F7 : surface-preset == "nord" ? #ECEFF4 : surface-preset == "warm" ? #F6F3EE : #F5F5F7);
     out property <color> bg-chrome: dark-mode
-        ? (surface-preset == "graphite" ? #161619 : surface-preset == "slate" ? #172033 : surface-preset == "nord" ? #292E39 : surface-preset == "warm" ? #1F1B18 : #1E1E21)
-        : (surface-preset == "graphite" ? #E4E5EA : surface-preset == "slate" ? #E2E8F0 : surface-preset == "nord" ? #E5E9F0 : surface-preset == "warm" ? #EDE8DF : #ECECEF);
-    out property <color> bg-tab-island: dark-mode ? #2A2A2E : #E1E1E6;
+        ? (surface-preset == "graphite" ? #121215 : surface-preset == "slate" ? #0F172A : surface-preset == "nord" ? #242933 : surface-preset == "warm" ? #191614 : #181823)
+        : (surface-preset == "graphite" ? #E4E5EA : surface-preset == "slate" ? #E2E8F0 : surface-preset == "nord" ? #E5E9F0 : surface-preset == "warm" ? #EDE8DF : #E8E8ED);
+    out property <color> bg-tab-island: dark-mode ? #2E2E38 : #E1E1E6;
     out property <color> bg-surface: dark-mode
-        ? (surface-preset == "graphite" ? #1C1C20 : surface-preset == "slate" ? #1E293B : surface-preset == "nord" ? #2E3440 : surface-preset == "warm" ? #231F1C : #262629)
+        ? (surface-preset == "graphite" ? #1C1C20 : surface-preset == "slate" ? #1E293B : surface-preset == "nord" ? #2E3440 : surface-preset == "warm" ? #231F1C : #2E2E38)
         : (surface-preset == "graphite" ? #F9F9FB : surface-preset == "warm" ? #FFFDF9 : #FFFFFF);
     out property <color> bg-card: dark-mode
-        ? (surface-preset == "graphite" ? #18181B : surface-preset == "slate" ? #1E293B : surface-preset == "nord" ? #2E3440 : surface-preset == "warm" ? #231F1C : #1F1F23)
+        ? (surface-preset == "graphite" ? #18181B : surface-preset == "slate" ? #1E293B : surface-preset == "nord" ? #2E3440 : surface-preset == "warm" ? #231F1C : #2E2E38)
         : (surface-preset == "graphite" ? #F9F9FB : surface-preset == "warm" ? #FFFDF9 : #FFFFFF);
-    out property <color> bg-input: dark-mode ? #2A2A2E : #F2F2F5;
-    out property <color> bg-surface-hover: dark-mode ? #333338 : #ECECF0;
+    out property <color> bg-input: dark-mode ? #2E2E38 : #F2F2F5;
+    out property <color> bg-url-bar: dark-mode
+        ? (surface-preset == "graphite" ? #111113 : surface-preset == "slate" ? #0F172A : surface-preset == "nord" ? #242933 : surface-preset == "warm" ? #191614 : #181823)
+        : (surface-preset == "graphite" ? #E8E9EE : surface-preset == "warm" ? #F2EDE4 : #F1F1F5);
+    out property <color> bg-url-bar-focus: dark-mode
+        ? (surface-preset == "graphite" ? #25252A : surface-preset == "slate" ? #273549 : surface-preset == "nord" ? #3B4252 : surface-preset == "warm" ? #2E2925 : #383846)
+        : (surface-preset == "graphite" ? #DFE1E8 : surface-preset == "warm" ? #EAE3D7 : #E7E7EE);
+    out property <color> bg-surface-hover: dark-mode ? #3A3A47 : #ECECF0;
     out property <color> bg-hover-subtle: dark-mode ? #FFFFFF1A : #00000010;
     out property <color> bg-popover: dark-mode
-        ? (surface-preset == "slate" ? #1E293B : surface-preset == "nord" ? #2E3440 : surface-preset == "warm" ? #231F1C : #222226)
+        ? (surface-preset == "slate" ? #1E293B : surface-preset == "nord" ? #2E3440 : surface-preset == "warm" ? #231F1C : #2E2E38)
         : (surface-preset == "warm" ? #FFFDF9 : #FFFFFF);
-    out property <color> bg-popover-muted: dark-mode ? #2B2B30 : #F6F6F9;
+    out property <color> bg-popover-muted: dark-mode ? #181823 : #F6F6F9;
     out property <color> border-hairline: high-contrast
-        ? (dark-mode ? #72727A : #8A8A93)
+        ? (dark-mode ? #7A7A8C : #8A8A93)
         : (dark-mode
-            ? (surface-preset == "graphite" ? #2E2E34 : surface-preset == "slate" ? #334155 : surface-preset == "nord" ? #434C5E : surface-preset == "warm" ? #3B352F : #38383D)
+            ? (surface-preset == "graphite" ? #2E2E34 : surface-preset == "slate" ? #334155 : surface-preset == "nord" ? #434C5E : surface-preset == "warm" ? #3B352F : #41414F)
             : (surface-preset == "graphite" ? #D2D4DC : surface-preset == "slate" ? #CBD5E1 : surface-preset == "nord" ? #D8DEE9 : surface-preset == "warm" ? #DDD5C9 : #DCDCE2));
-    // Crisp perimeter border keeps floating menus, dropdowns & modals clearly separated on any page.
+    // Soft macOS Safari-inspired translucent perimeter sheen keeps floating popovers cleanly separated without harsh borders.
     out property <color> border-popover: high-contrast
         ? (dark-mode ? #FFFFFF7A : #0000007A)
-        : (dark-mode ? #FFFFFF33 : #0000002B);
-    out property <color> divider-popover: dark-mode ? #FFFFFF1A : #00000018;
+        : (dark-mode ? #FFFFFF1A : #00000014);
+    out property <color> divider-popover: dark-mode ? #FFFFFF14 : #00000012;
     out property <color> shadow-popup: dark-mode ? #00000038 : #00000014;
     out property <color> shadow-card: dark-mode ? #00000024 : #0000000A;
     out property <color> shadow-tab: dark-mode ? #0000001F : #00000008;
-    out property <color> overlay-image: dark-mode ? #16161878 : #00000040;
+    out property <color> overlay-image: dark-mode ? #18182378 : #00000040;
     out property <color> scrim-modal: dark-mode ? #0000006B : #0000003A;
     out property <brush> start-overlay-scrim: @linear-gradient(180deg, #00000024 0%, #0000004A 55%, #0000006E 100%);
 
@@ -109,8 +116,8 @@ export global Theme {
     out property <color> status-danger-subtle: dark-mode ? #FF453A26 : #FFECEB;
     out property <color> window-close-hover: #FF5F57;
 
-    out property <color> control-track-off: dark-mode ? #48484A : #D1D1D6;
-    out property <color> progress-track-bg: dark-mode ? #323236 : #E5E5EA;
+    out property <color> control-track-off: dark-mode ? #41414F : #D1D1D6;
+    out property <color> progress-track-bg: dark-mode ? #2E2E38 : #E5E5EA;
 
     // ------------------------------------------------------------------
     // Typography Scale & Weights
@@ -142,10 +149,12 @@ export global Theme {
     // ------------------------------------------------------------------
     out property <length> top-bar-height: 38px;
     out property <length> nav-bar-height: 38px;
+    out property <length> bookmarks-bar-height: 30px;
+    out property <length> vertical-tabs-width: 224px;
     out property <length> sidebar-width: 230px;
     out property <length> page-header-height: 62px;
 
-    out property <length> btn-height-xs: 26px;
+    out property <length> btn-height-xs: 24px;
     out property <length> btn-height-sm: 28px;
     out property <length> btn-height-md: 32px;
     out property <length> btn-height-lg: 34px;
@@ -172,7 +181,7 @@ export global Theme {
     out property <length> radius-xs: 5px;
     out property <length> radius-dot: 5.5px;
     out property <length> radius-sm: corner-preset == "sharp" ? 3px : corner-preset == "pill" ? 10px : 7px;
-    out property <length> radius-btn: corner-preset == "sharp" ? 4px : corner-preset == "pill" ? 14px : 9px;
+    out property <length> radius-btn: corner-preset == "sharp" ? 4px : 14px;
     out property <length> radius-badge: 9px;
     out property <length> radius-md: corner-preset == "sharp" ? 5px : corner-preset == "pill" ? 15px : 11px;
     out property <length> radius-chip: corner-preset == "sharp" ? 5px : corner-preset == "pill" ? 14px : 11px;
@@ -245,9 +254,9 @@ export global Theme {
     out property <length> tab-scroll-fade-width: 20px;
     out property <length> tab-divider-height: 14px;
     out property <color> tab-active-bg: bg-surface;
-    out property <color> tab-active-border: border-popover;
-    out property <color> tab-inactive-hover-bg: dark-mode ? #FFFFFF14 : #0000000D;
-    out property <color> tab-divider-color: dark-mode ? #FFFFFF1E : #00000018;
+    out property <color> tab-active-border: transparent;
+    out property <color> tab-inactive-hover-bg: dark-mode ? #2E2E38A6 : #FFFFFF9E;
+    out property <color> tab-divider-color: dark-mode ? #FFFFFF18 : #00000014;
     out property <length> tab-manager-height: 28px;
     out property <length> tab-manager-radius: 14px;
     out property <color> tab-manager-pill-bg: dark-mode ? #FFFFFF0D : #00000008;
@@ -280,12 +289,12 @@ export global Theme {
     // Start Page Preset Brushes & Contrast Helpers
     // ------------------------------------------------------------------
     public pure function start-bg(preset: string) -> brush {
-        return preset == "aurora"   ? @linear-gradient(135deg, #161618 0%, #1C2E4A 52%, #0A84FF 100%) :
+        return preset == "aurora"   ? @linear-gradient(135deg, #181823 0%, #1C2E4A 52%, #0A84FF 100%) :
                preset == "sunset"   ? @linear-gradient(135deg, #2D1B3E 0%, #B8336A 54%, #FF9F0A 100%) :
                preset == "forest"   ? @linear-gradient(135deg, #10261A 0%, #1B4D36 52%, #30D158 100%) :
                preset == "ocean"    ? @linear-gradient(135deg, #0C1B2A 0%, #0E5A7A 52%, #38BDF8 100%) :
                preset == "ember"    ? @linear-gradient(135deg, #2A1215 0%, #9A3412 52%, #F59E0B 100%) :
-               preset == "midnight" ? @linear-gradient(135deg, #0E0E10 0%, #1E1E24 58%, #2C2C46 100%) :
+               preset == "midnight" ? @linear-gradient(135deg, #181823 0%, #232330 58%, #2E2E38 100%) :
                preset == "paper"    ? @linear-gradient(135deg, #FAFAFC 0%, #E8F0FF 55%, #F6ECF8 100%) :
                                       bg-canvas;
     }

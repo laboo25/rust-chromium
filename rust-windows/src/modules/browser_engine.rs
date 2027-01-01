@@ -57,6 +57,12 @@ pub struct ChromiumConfig {
     pub remote_debugging_port: u16,
     pub enable_extensions: bool,
     pub hardware_acceleration: bool,
+    pub doh_mode: String,
+    pub doh_template: String,
+    pub proxy_mode: String,
+    pub proxy_server: String,
+    pub proxy_bypass: String,
+    pub webrtc_protection: bool,
     pub is_incognito_window: bool,
     pub cleanup_dir_on_shutdown: Option<PathBuf>,
 }
@@ -141,6 +147,12 @@ impl Default for ChromiumConfig {
             remote_debugging_port: 0,
             enable_extensions: true,
             hardware_acceleration: true,
+            doh_mode: "off".to_string(),
+            doh_template: String::new(),
+            proxy_mode: "system".to_string(),
+            proxy_server: String::new(),
+            proxy_bypass: String::new(),
+            webrtc_protection: true,
             is_incognito_window: false,
             cleanup_dir_on_shutdown: None,
         }
@@ -485,6 +497,12 @@ struct CefRuntimeShared {
     tracking_prevention: String,
     do_not_track: bool,
     block_third_party_cookies: bool,
+    https_only_mode: bool,
+    block_cookie_banners: bool,
+    webrtc_protection: bool,
+    fingerprint_protection: bool,
+    force_dark_mode: bool,
+    password_generator_enabled: bool,
     active_main_tab_id: String,
     main_viewport_visible: bool,
     password_store: Option<Arc<PasswordStoreModule>>,
@@ -1217,7 +1235,14 @@ unsafe extern "system" fn app_on_before_command_line_processing(
     }
     // Prevent Chromium's native occlusion tracker from freezing/dropping child HWND frames
     // behind overlapping Windows 11 apps and blending stale swapchain surfaces on restore.
-    for feat in ["CalculateNativeWinOcclusion"] {
+    // Also disable background MediaRouter/DIAL discovery and WinRT geolocation so Windows 11
+    // 24H2 does not show an unsolicited OS Location permission prompt on startup.
+    for feat in [
+        "CalculateNativeWinOcclusion",
+        "MediaRouter",
+        "DialMediaRouteProvider",
+        "WinrtGeolocationImplementation",
+    ] {
         if !disabled_features.iter().any(|f| f.eq_ignore_ascii_case(feat)) {
             disabled_features.push(feat.to_string());
         }
@@ -3505,6 +3530,108 @@ unsafe extern "system" fn lh_on_load_end(
         let sb_code = OwnedCefString::from_str(GLOBAL_SCROLLBAR_JS);
         let sb_src = OwnedCefString::from_str("aurora://global-scrollbar");
         exec_js(frame, &sb_code.raw, &sb_src.raw, 0);
+
+        if is_http {
+            let privacy = current_privacy_policy();
+            if privacy.block_cookie_banners {
+                const COOKIE_BANNER_BLOCK_JS: &str = r##"(function(){try{
+                    if(window.__aurora_cookie_block__)return;
+                    window.__aurora_cookie_block__=true;
+                    var sid='__aurora_cookie_block_style__';
+                    if(!document.getElementById(sid)){
+                        var root=document.head||document.documentElement;
+                        if(root){
+                            var st=document.createElement('style');
+                            st.id=sid;
+                            st.textContent='#onetrust-consent-sdk,#onetrust-banner-sdk,#CybotCookiebotDialog,#CybotCookiebotDialogBodyUnderlay,.qc-cmp2-container,#didomi-host,#didomi-popup,.fc-consent-root,.cc-window,.cc-banner,#cookie-law-info-bar,#cookie-notice,#cookieConsent,#cookie-consent,#cookie-banner,.cookie-banner,.cookie-consent,.cookie-notice,.gdpr-banner,#gdpr-consent-tool-wrapper,#sp_message_container_,.evidon-banner,.truste_box_overlay,.truste_overlay,#usercentrics-root,[aria-label*="cookie consent" i],[aria-label*="cookie banner" i]{display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;}';
+                            root.appendChild(st);
+                        }
+                    }
+                    var tryReject=function(){
+                        var btns=document.querySelectorAll('button,a[role="button"]');
+                        for(var i=0;i<btns.length;i++){
+                            var b=btns[i];
+                            var idc=((b.id||'')+' '+(b.className||'')+' '+(b.getAttribute('aria-label')||'')).toLowerCase();
+                            var txt=(b.textContent||'').trim().toLowerCase();
+                            if(txt.length>36)continue;
+                            var isReject=/(onetrust-reject-all-handler|cybotcookiebotdialogbodybuttondecline|reject-all|decline-all)/.test(idc)
+                              || /^(reject all|decline all|deny all|accept necessary|only necessary|essential only|reject cookies|decline cookies|no, thanks)$/.test(txt);
+                            if(isReject){try{b.click();}catch(_e){}break;}
+                        }
+                        if(document.documentElement&&getComputedStyle(document.documentElement).overflow==='hidden'){
+                            if(document.querySelector('#onetrust-consent-sdk,#CybotCookiebotDialog,.qc-cmp2-container,#didomi-host,.fc-consent-root')){
+                                document.documentElement.style.overflow='auto';
+                            }
+                        }
+                        if(document.body&&getComputedStyle(document.body).overflow==='hidden'){
+                            if(document.querySelector('#onetrust-consent-sdk,#CybotCookiebotDialog,.qc-cmp2-container,#didomi-host,.fc-consent-root')){
+                                document.body.style.overflow='auto';
+                            }
+                        }
+                    };
+                    setTimeout(tryReject,350);
+                    setTimeout(tryReject,1400);
+                }catch(_e){}})();"##;
+                let cb_code = OwnedCefString::from_str(COOKIE_BANNER_BLOCK_JS);
+                let cb_src = OwnedCefString::from_str("aurora://cookie-banner-block");
+                exec_js(frame, &cb_code.raw, &cb_src.raw, 0);
+            }
+            if privacy.fingerprint_protection {
+                const FINGERPRINT_GUARD_JS: &str = r##"(function(){try{
+                    if(window.__aurora_fp_guard__)return;
+                    window.__aurora_fp_guard__=true;
+                    var seed=(location.hostname||'').split('').reduce(function(a,c){return((a<<5)-a+c.charCodeAt(0))|0;},17);
+                    var defProp=function(obj,k,val){try{Object.defineProperty(obj,k,{get:function(){return val;},configurable:true});}catch(_e){}};
+                    if(navigator.hardwareConcurrency&&navigator.hardwareConcurrency>4){defProp(navigator,'hardwareConcurrency',4);}
+                    if(typeof navigator.deviceMemory==='number'&&navigator.deviceMemory!==8){defProp(navigator,'deviceMemory',8);}
+                    if(window.CanvasRenderingContext2D&&CanvasRenderingContext2D.prototype.getImageData){
+                        var origGID=CanvasRenderingContext2D.prototype.getImageData;
+                        CanvasRenderingContext2D.prototype.getImageData=function(){
+                            var d=origGID.apply(this,arguments);
+                            try{
+                                var arr=d.data;
+                                if(arr&&arr.length>=16){
+                                    var step=Math.max(4,Math.floor(arr.length/32)&~3);
+                                    for(var i=0;i<arr.length;i+=step){
+                                        arr[i]=arr[i]^((seed+i)&1);
+                                    }
+                                }
+                            }catch(_e){}
+                            return d;
+                        };
+                    }
+                    if(window.WebGLRenderingContext&&WebGLRenderingContext.prototype.getParameter){
+                        var origGP=WebGLRenderingContext.prototype.getParameter;
+                        WebGLRenderingContext.prototype.getParameter=function(p){
+                            if(p===37445)return 'Generic Vendor';
+                            if(p===37446)return 'Generic Renderer';
+                            return origGP.apply(this,arguments);
+                        };
+                    }
+                    if(window.WebGL2RenderingContext&&WebGL2RenderingContext.prototype.getParameter){
+                        var origGP2=WebGL2RenderingContext.prototype.getParameter;
+                        WebGL2RenderingContext.prototype.getParameter=function(p){
+                            if(p===37445)return 'Generic Vendor';
+                            if(p===37446)return 'Generic Renderer';
+                            return origGP2.apply(this,arguments);
+                        };
+                    }
+                }catch(_e){}})();"##;
+                let fp_code = OwnedCefString::from_str(FINGERPRINT_GUARD_JS);
+                let fp_src = OwnedCefString::from_str("aurora://fingerprint-guard");
+                exec_js(frame, &fp_code.raw, &fp_src.raw, 0);
+            }
+            if privacy.force_dark_mode {
+                let dark_code = OwnedCefString::from_str(FORCE_DARK_MODE_ENABLE_JS);
+                let dark_src = OwnedCefString::from_str("aurora://force-dark-mode");
+                exec_js(frame, &dark_code.raw, &dark_src.raw, 0);
+            }
+            if privacy.password_generator_enabled && !is_incog {
+                let pg_code = OwnedCefString::from_str(PASSWORD_GENERATOR_PILL_JS);
+                let pg_src = OwnedCefString::from_str("aurora://password-generator");
+                exec_js(frame, &pg_code.raw, &pg_src.raw, 0);
+            }
+        }
     }
 
     if is_http && is_main && is_webstore_page(&frame_url) {
@@ -3549,8 +3676,9 @@ unsafe extern "system" fn lh_on_load_end(
         exec_js(frame, &code_s.raw, &src_s.raw, 0);
     }
 
-    // Built-in Password Manager Autofill & Save-Login Capture (main frame only, never on WebUI/extension hosts)
-    if is_main
+    // Built-in Password Manager Autofill (main frame only) & Save-Login Capture (http(s) main frame + iframes, never WebUI/extension hosts)
+    let is_http_frame = frame_url.starts_with("http://") || frame_url.starts_with("https://");
+    if is_http_frame
         && tab_id != "__ext_popup__"
         && tab_id != "__ext_side_panel__"
         && tab_id != "__ext_bg__"
@@ -3563,8 +3691,14 @@ unsafe extern "system" fn lh_on_load_end(
             .unwrap_or((None, false));
         if let Some(pm) = pm_opt {
             let settings = pm.settings();
-            let never_save = pm.is_origin_never_saved(&frame_url);
-            let matches = if settings.autofill_enabled {
+            let policy_url = if is_main || active_url.is_empty() {
+                frame_url.as_str()
+            } else {
+                active_url.as_str()
+            };
+            let never_save = pm.is_origin_never_saved(policy_url);
+            // Only autofill in the main frame so third-party iframes never silently receive credentials.
+            let matches = if is_main && settings.autofill_enabled {
                 pm.matches_for_autofill(&frame_url)
             } else {
                 Vec::new()
@@ -3575,7 +3709,7 @@ unsafe extern "system" fn lh_on_load_end(
                     &matches,
                     pm_bridge_prefix(),
                     false,
-                    settings.autofill_enabled,
+                    is_main && settings.autofill_enabled,
                     should_capture,
                 );
                 let code_s = OwnedCefString::from_str(&js);
@@ -5425,11 +5559,52 @@ fn build_autofill_script(
     return false;
   }}
 
-  function findPasswordInputs(root) {{
-    var all = (root || document).querySelectorAll('input[type="password"], input[autocomplete="current-password"]');
+  function queryAllDeep(root, selector) {{
+    var results = [];
+    var scope = root || document;
+    try {{
+      var found = scope.querySelectorAll(selector);
+      for (var i = 0; i < found.length; i++) results.push(found[i]);
+    }} catch (_e) {{}}
+    // Shallow traversal into open Shadow DOM hosts (depth-capped to avoid runaway walks)
+    try {{
+      var stack = [scope];
+      var visited = 0;
+      while (stack.length > 0 && visited < 4000) {{
+        var cur = stack.pop();
+        var nodes = cur.querySelectorAll ? cur.querySelectorAll('*') : [];
+        for (var j = 0; j < nodes.length && visited < 4000; j++) {{
+          visited++;
+          var sr = nodes[j].shadowRoot;
+          if (sr) {{
+            try {{
+              var inner = sr.querySelectorAll(selector);
+              for (var k = 0; k < inner.length; k++) results.push(inner[k]);
+            }} catch (_e) {{}}
+            stack.push(sr);
+          }}
+        }}
+      }}
+    }} catch (_e) {{}}
+    return results;
+  }}
+
+  function isPasswordField(el) {{
+    if (!el || el.tagName !== 'INPUT') return false;
+    var t = (el.type || '').toLowerCase();
+    var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    return t === 'password' || ac === 'current-password' || ac === 'new-password';
+  }}
+
+  function findPasswordInputs(root, includeHidden) {{
+    var all = queryAllDeep(root || document, 'input[type="password"], input[autocomplete="current-password"], input[autocomplete="new-password"]');
     var out = [];
+    var seen = [];
     for (var i = 0; i < all.length; i++) {{
-      if (isVisible(all[i]) && !isCreditCardOrNoise(all[i])) out.push(all[i]);
+      var el = all[i];
+      if (seen.indexOf(el) !== -1) continue;
+      seen.push(el);
+      if ((includeHidden || isVisible(el)) && !isCreditCardOrNoise(el)) out.push(el);
     }}
     return out;
   }}
@@ -5555,55 +5730,152 @@ fn build_autofill_script(
 
   if (CAPTURE && !window.__auroraPmCaptureReady) {{
     window.__auroraPmCaptureReady = true;
+    var origDebug = (typeof console !== 'undefined' && typeof console.debug === 'function')
+      ? console.debug.bind(console)
+      : null;
+    var USER_STORE_KEY = '__aurora_pm_last_user';
+    var USER_TTL_MS = 5 * 60 * 1000;
     var lastUser = '';
+    var lastPassword = '';
+    var lastPasswordEl = null;
     var lastSentKey = '';
     var lastSentAt = 0;
 
-    function rememberUser(el) {{
+    try {{
+      var stored = sessionStorage.getItem(USER_STORE_KEY);
+      if (stored) {{
+        var parsed = JSON.parse(stored);
+        if (parsed && parsed.u && (Date.now() - (parsed.t || 0)) < USER_TTL_MS) {{
+          lastUser = String(parsed.u);
+        }} else {{
+          sessionStorage.removeItem(USER_STORE_KEY);
+        }}
+      }}
+    }} catch (_e) {{}}
+
+    function persistUser(u) {{
+      lastUser = u;
+      try {{
+        if (u) {{
+          sessionStorage.setItem(USER_STORE_KEY, JSON.stringify({{ u: u, t: Date.now() }}));
+        }} else {{
+          sessionStorage.removeItem(USER_STORE_KEY);
+        }}
+      }} catch (_e) {{}}
+    }}
+
+    function deepEventTarget(e) {{
+      try {{
+        if (e && typeof e.composedPath === 'function') {{
+          var p = e.composedPath();
+          if (p && p.length > 0) return p[0];
+        }}
+      }} catch (_e) {{}}
+      return e ? e.target : null;
+    }}
+
+    function rememberField(el, isTrustedEvent) {{
       if (!el || el.tagName !== 'INPUT') return;
+      if (isPasswordField(el)) {{
+        if (el.value && el.value.length > 0 && el.value.length <= 512) {{
+          if (isTrustedEvent || el.getAttribute('data-aurora-filled') !== '1') {{
+            lastPassword = el.value;
+            lastPasswordEl = el;
+          }}
+        }}
+        return;
+      }}
       if (scoreUsernameCandidate(el) >= 20 && el.value && el.value.trim().length > 0 && el.value.trim().length <= 200) {{
-        lastUser = el.value.trim();
+        persistUser(el.value.trim());
       }}
     }}
 
-    document.addEventListener('input', function(e){{ rememberUser(e.target); }}, true);
-    document.addEventListener('change', function(e){{ rememberUser(e.target); }}, true);
+    document.addEventListener('input', function(e){{ rememberField(deepEventTarget(e), e.isTrusted !== false); }}, true);
+    document.addEventListener('change', function(e){{ rememberField(deepEventTarget(e), e.isTrusted !== false); }}, true);
+    document.addEventListener('blur', function(e){{ rememberField(deepEventTarget(e), e.isTrusted !== false); }}, true);
 
-    function emitCapture(pwEl) {{
-      if (!pwEl || !pwEl.value) return;
-      var pw = pwEl.value;
-      var uEl = findUsernameForPassword(pwEl);
-      var user = (uEl && uEl.value ? uEl.value.trim() : '') || lastUser;
-      var key = user + '\n' + pw;
+    function sendBridge(user, pw) {{
+      if (!pw || pw.length > 512) return;
+      var cleanUser = (user || '').trim();
+      var key = cleanUser + '\n' + pw;
       var now = Date.now();
       if (key === lastSentKey && now - lastSentAt < 2500) return;
       lastSentKey = key;
       lastSentAt = now;
+      lastPassword = '';
+      lastPasswordEl = null;
+      try {{ sessionStorage.removeItem(USER_STORE_KEY); }} catch (_e) {{}}
+      var payload = PREFIX + JSON.stringify({{ type: 'submit', username: cleanUser, password: pw }});
       try {{
-        console.debug(PREFIX + JSON.stringify({{ type: 'submit', username: user, password: pw }}));
+        if (origDebug) {{
+          origDebug(payload);
+        }} else if (typeof console !== 'undefined' && typeof console.debug === 'function') {{
+          console.debug(payload);
+        }}
       }} catch (_e) {{}}
     }}
 
+    function emitCapture(pwEl) {{
+      var livePw = (pwEl && pwEl.value) ? pwEl.value : lastPassword;
+      if (!livePw) return;
+      var refEl = (pwEl && pwEl.tagName === 'INPUT') ? pwEl : lastPasswordEl;
+      var uEl = null;
+      try {{
+        if (refEl) uEl = findUsernameForPassword(refEl);
+      }} catch (_e) {{}}
+      var user = (uEl && uEl.value ? uEl.value.trim() : '') || lastUser;
+      sendBridge(user, livePw);
+    }}
+
+    function emitFromScope(scope) {{
+      var pws = findPasswordInputs(scope || document, false);
+      if (pws.length === 0) pws = findPasswordInputs(scope || document, true);
+      var withVal = null;
+      for (var i = 0; i < pws.length; i++) {{
+        if (pws[i].value) {{ withVal = pws[i]; break; }}
+      }}
+      if (withVal) {{
+        emitCapture(withVal);
+      }} else if (lastPassword) {{
+        emitCapture(lastPasswordEl);
+      }}
+    }}
+
     document.addEventListener('submit', function(e){{
-      var form = e.target;
-      var pws = findPasswordInputs(form && form.querySelectorAll ? form : document);
-      if (pws.length > 0) emitCapture(pws[0]);
+      var form = deepEventTarget(e);
+      emitFromScope(form && form.querySelectorAll ? form : document);
     }}, true);
 
     document.addEventListener('keydown', function(e){{
-      if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && (e.target.type || '').toLowerCase() === 'password') {{
-        emitCapture(e.target);
+      if (e.key !== 'Enter') return;
+      var target = deepEventTarget(e);
+      if (!target || target.tagName !== 'INPUT') return;
+      if (isPasswordField(target)) {{
+        emitCapture(target);
+      }} else if (lastPassword) {{
+        emitCapture(lastPasswordEl);
+      }} else {{
+        emitFromScope(target.form || document);
       }}
     }}, true);
 
     document.addEventListener('click', function(e){{
-      var btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"], [role="button"]') : null;
+      var target = deepEventTarget(e);
+      var btn = target && target.closest ? target.closest('button, input[type="submit"], [role="button"]') : null;
       if (!btn) return;
       var txt = (btn.innerText || btn.value || btn.getAttribute('aria-label') || '').toLowerCase();
-      if ((btn.type || '').toLowerCase() === 'submit' || /(sign\s*in|log\s*in|login|submit|continue|next|verify)/.test(txt)) {{
-        var pws = findPasswordInputs(btn.form || document);
-        if (pws.length > 0 && pws[0].value) emitCapture(pws[0]);
+      var btnType = (btn.type || '').toLowerCase();
+      if (btnType === 'submit' || /(sign\s*in|log\s*in|login|sign\s*up|signup|register|create\s*account|join|submit|continue|next|verify|confirm|done|save|enter)/.test(txt)) {{
+        emitFromScope(btn.form || document);
       }}
+    }}, true);
+
+    window.addEventListener('pagehide', function(){{
+      if (lastPassword) emitCapture(lastPasswordEl);
+    }}, true);
+
+    window.addEventListener('beforeunload', function(){{
+      if (lastPassword) emitCapture(lastPasswordEl);
     }}, true);
   }}
 }})();"#,
@@ -6526,6 +6798,8 @@ unsafe extern "system" fn kh_on_pre_key_event(
     let action: Option<&'static str> = if ctrl && shift && !alt {
         match vk {
             0x41 => Some("tab-manager"),
+            0x42 => Some("toggle-bookmarks-bar"),
+            0x56 => Some("toggle-vertical-tabs"),
             0x54 => Some("reopen-closed"),
             0x4F => Some("bookmarks"),
             0x4C => Some("autofill-login"),
@@ -6536,8 +6810,19 @@ unsafe extern "system" fn kh_on_pre_key_event(
             0xBB => Some("zoom-in"),
             _ => None,
         }
+    } else if alt && shift && !ctrl {
+        match vk {
+            0x51 => Some("share-qr"),
+            _ => None,
+        }
+    } else if shift && !ctrl && !alt {
+        match vk {
+            0x1B => Some("task-manager"),
+            _ => None,
+        }
     } else if ctrl && !shift && !alt {
         match vk {
+            0x4B => Some("command-palette"),
             0x4C => Some("focus-address"),
             0x54 => Some("new-tab"),
             0x57 => Some("close-tab"),
@@ -6558,6 +6843,7 @@ unsafe extern "system" fn kh_on_pre_key_event(
     } else if alt && !ctrl && !shift {
         match vk {
             0x44 => Some("focus-address"),
+            0x54 => Some("translate-page"),
             0x25 => Some("back"),
             0x27 => Some("forward"),
             _ => None,
@@ -6754,11 +7040,110 @@ unsafe extern "system" fn fch_on_got_focus(
     }
 }
 
+const FORCE_DARK_MODE_ENABLE_JS: &str = r##"(function(){try{
+    var id='__aurora_force_dark__';
+    if(document.getElementById(id))return;
+    var parseRgb=function(s){
+        var m=(s||'').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+        if(!m)return null;
+        var a=m[4]!==undefined?parseFloat(m[4]):1;
+        if(a<0.15)return null;
+        return [parseInt(m[1],10),parseInt(m[2],10),parseInt(m[3],10)];
+    };
+    var lum=function(c){return 0.2126*c[0]+0.7152*c[1]+0.0722*c[2];};
+    var cs=getComputedStyle(document.documentElement);
+    var bs=document.body?getComputedStyle(document.body):null;
+    var bg=parseRgb(bs&&bs.backgroundColor)||parseRgb(cs.backgroundColor);
+    var isAlreadyDark=(bg&&lum(bg)<96)||(cs.colorScheme==='dark');
+    if(isAlreadyDark)return;
+    var st=document.createElement('style');
+    st.id=id;
+    st.textContent='html{filter:invert(0.92) hue-rotate(180deg)!important;background:#fff!important;min-height:100%!important;}'+
+        'img,video,picture,canvas,svg image,iframe{filter:invert(1) hue-rotate(180deg)!important;}'+
+        'body{background:#fff!important;min-height:100vh!important;}';
+    (document.head||document.documentElement).appendChild(st);
+}catch(_e){}})();"##;
+
+const FORCE_DARK_MODE_DISABLE_JS: &str = r##"(function(){try{var el=document.getElementById('__aurora_force_dark__');if(el)el.remove();}catch(_e){}})();"##;
+
+const PASSWORD_GENERATOR_PILL_JS: &str = r##"(function(){try{
+    if(window.__aurora_pw_gen__)return;
+    window.__aurora_pw_gen__=true;
+    var pill=null,activeInput=null;
+    function genPassword(){
+        var sets=['abcdefghjkmnpqrstuvwxyz','ABCDEFGHJKMNPQRSTUVWXYZ','23456789','!@#$%&*_-+='];
+        var all=sets.join('');
+        var arr=new Uint32Array(20);
+        crypto.getRandomValues(arr);
+        var out=[];
+        for(var s=0;s<sets.length;s++){out.push(sets[s][arr[s]%sets[s].length]);}
+        for(var i=sets.length;i<20;i++){out.push(all[arr[i]%all.length]);}
+        for(var j=out.length-1;j>0;j--){var k=arr[j]%(j+1);var t=out[j];out[j]=out[k];out[k]=t;}
+        return out.join('');
+    }
+    function isSignupPw(el){
+        if(!el||el.tagName!=='INPUT'||el.type!=='password'||el.readOnly||el.disabled)return false;
+        var ac=(el.getAttribute('autocomplete')||'').toLowerCase();
+        if(ac.indexOf('new-password')>=0)return true;
+        var form=el.form;
+        if(form&&form.querySelectorAll('input[type="password"]').length>=2)return true;
+        var hint=((el.name||'')+' '+(el.id||'')+' '+(el.placeholder||'')).toLowerCase();
+        return /new|confirm|signup|register|create/.test(hint);
+    }
+    function hide(){if(pill){pill.remove();pill=null;}activeInput=null;}
+    function show(el){
+        hide();
+        activeInput=el;
+        var r=el.getBoundingClientRect();
+        if(r.width<60||r.height<18)return;
+        pill=document.createElement('button');
+        pill.type='button';
+        pill.textContent='Suggest strong password';
+        pill.style.cssText='position:fixed;z-index:2147483646;left:'+Math.max(8,Math.min(window.innerWidth-210,r.left))+'px;top:'+Math.min(window.innerHeight-40,r.bottom+6)+'px;padding:6px 12px;border-radius:999px;border:1px solid rgba(0,122,255,0.45);background:#1b1d24;color:#f5f5f7;font:600 12px/1 "Segoe UI",system-ui,sans-serif;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,0.28);';
+        pill.onmousedown=function(ev){
+            ev.preventDefault();
+            var pw=genPassword();
+            var setVal=function(inp){
+                var setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
+                if(setter)setter.call(inp,pw);else inp.value=pw;
+                inp.dispatchEvent(new Event('input',{bubbles:true}));
+                inp.dispatchEvent(new Event('change',{bubbles:true}));
+            };
+            setVal(el);
+            if(el.form){
+                var pws=el.form.querySelectorAll('input[type="password"]');
+                for(var i=0;i<pws.length;i++){if(pws[i]!==el&&!pws[i].value)setVal(pws[i]);}
+            }
+            if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(pw).catch(function(){});}
+            pill.textContent='Filled & copied!';
+            setTimeout(hide,1400);
+        };
+        document.body.appendChild(pill);
+    }
+    document.addEventListener('focusin',function(ev){
+        var el=ev.target;
+        if(isSignupPw(el)&&!el.value)show(el);
+    },true);
+    document.addEventListener('input',function(ev){
+        if(ev.target===activeInput&&ev.target.value)hide();
+    },true);
+    document.addEventListener('focusout',function(){setTimeout(function(){if(document.activeElement!==activeInput)hide();},120);},true);
+    window.addEventListener('scroll',hide,true);
+    window.addEventListener('resize',hide);
+    document.addEventListener('keydown',function(ev){if(ev.key==='Escape')hide();},true);
+}catch(_e){}})();"##;
+
 #[derive(Debug, Clone)]
 struct PrivacyPolicySnapshot {
     tracking_prevention: String,
     do_not_track: bool,
     block_third_party_cookies: bool,
+    https_only_mode: bool,
+    block_cookie_banners: bool,
+    webrtc_protection: bool,
+    fingerprint_protection: bool,
+    force_dark_mode: bool,
+    password_generator_enabled: bool,
 }
 
 fn current_privacy_policy() -> PrivacyPolicySnapshot {
@@ -6773,6 +7158,12 @@ fn current_privacy_policy() -> PrivacyPolicySnapshot {
                 tracking_prevention: normalized,
                 do_not_track: shared.do_not_track,
                 block_third_party_cookies: shared.block_third_party_cookies,
+                https_only_mode: shared.https_only_mode,
+                block_cookie_banners: shared.block_cookie_banners,
+                webrtc_protection: shared.webrtc_protection,
+                fingerprint_protection: shared.fingerprint_protection,
+                force_dark_mode: shared.force_dark_mode,
+                password_generator_enabled: shared.password_generator_enabled,
             };
         }
     }
@@ -6780,6 +7171,12 @@ fn current_privacy_policy() -> PrivacyPolicySnapshot {
         tracking_prevention: "balanced".to_string(),
         do_not_track: true,
         block_third_party_cookies: true,
+        https_only_mode: false,
+        block_cookie_banners: true,
+        webrtc_protection: true,
+        fingerprint_protection: false,
+        force_dark_mode: false,
+        password_generator_enabled: true,
     }
 }
 
@@ -8063,7 +8460,7 @@ unsafe extern "system" fn rh_on_before_browse(
     frame: *mut CefFrame,
     request: *mut CefRequest,
     _user_gesture: c_int,
-    _is_redirect: c_int,
+    is_redirect: c_int,
 ) -> c_int {
     if browser.is_null() || request.is_null() {
         return 0;
@@ -8075,6 +8472,28 @@ unsafe extern "system" fn rh_on_before_browse(
     };
     if url.trim().is_empty() {
         return 0;
+    }
+    // HTTPS-Only Mode: upgrade non-redirect main-frame http:// navigations to https://
+    // (skipping loopback, .local, raw IP addresses, and internal WebUI endpoints).
+    if is_redirect == 0
+        && !frame.is_null()
+        && url.len() >= 7
+        && url[..7].eq_ignore_ascii_case("http://")
+        && !crate::modules::webui_server::is_webui_http_url(&url)
+    {
+        let is_main = (*frame).is_main.map(|f| f(frame) != 0).unwrap_or(false);
+        if is_main && current_privacy_policy().https_only_mode {
+            let host = extract_host_from_url(&url);
+            let is_ip = host.starts_with('[') || host.parse::<std::net::IpAddr>().is_ok();
+            if !host.is_empty() && !is_ip && !is_loopback_or_local_host(&host) {
+                let upgraded = format!("https://{}", &url[7..]);
+                if let Some(load_url) = (*frame).load_url {
+                    let url_s = OwnedCefString::from_str(&upgraded);
+                    load_url(frame, &url_s.raw);
+                    return 1;
+                }
+            }
+        }
     }
     match classify_external_protocol_url(&url) {
         ExternalUrlAction::NotExternal => 0,
@@ -10240,6 +10659,55 @@ impl BrowserEngineModule {
         if !self.config.hardware_acceleration {
             args.push("--disable-gpu".to_string());
         }
+        // DNS-over-HTTPS (DoH) startup switches
+        match self.config.doh_mode.trim().to_ascii_lowercase().as_str() {
+            "secure" => {
+                let tpl =
+                    crate::modules::settings_store::sanitize_doh_template(&self.config.doh_template);
+                if !tpl.is_empty() {
+                    args.push("--dns-over-https-mode=secure".to_string());
+                    args.push(format!("--dns-over-https-templates={}", tpl));
+                } else {
+                    args.push("--dns-over-https-mode=automatic".to_string());
+                }
+            }
+            "automatic" => {
+                args.push("--dns-over-https-mode=automatic".to_string());
+                let tpl =
+                    crate::modules::settings_store::sanitize_doh_template(&self.config.doh_template);
+                if !tpl.is_empty() {
+                    args.push(format!("--dns-over-https-templates={}", tpl));
+                }
+            }
+            _ => {
+                args.push("--dns-over-https-mode=off".to_string());
+            }
+        }
+        // Custom Proxy startup switches
+        match self.config.proxy_mode.trim().to_ascii_lowercase().as_str() {
+            "direct" => {
+                args.push("--no-proxy-server".to_string());
+            }
+            "custom" => {
+                let server = crate::modules::settings_store::sanitize_proxy_value(
+                    &self.config.proxy_server,
+                );
+                if !server.is_empty() {
+                    args.push(format!("--proxy-server={}", server));
+                    let bypass = crate::modules::settings_store::sanitize_proxy_value(
+                        &self.config.proxy_bypass,
+                    );
+                    if !bypass.is_empty() {
+                        args.push(format!("--proxy-bypass-list={}", bypass));
+                    }
+                }
+            }
+            _ => {}
+        }
+        // WebRTC local IP leak protection
+        if self.config.webrtc_protection {
+            args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string());
+        }
         if let Ok(mut shared) = shared_state().lock() {
             if shared.spellcheck_enabled {
                 args.push("--enable-spellcheck".to_string());
@@ -10915,6 +11383,65 @@ impl BrowserEngineModule {
             shared.tracking_prevention = mode.to_string();
             shared.do_not_track = do_not_track;
             shared.block_third_party_cookies = block_third_party_cookies;
+        }
+    }
+
+    pub fn set_extended_privacy_preferences(
+        &self,
+        https_only_mode: bool,
+        block_cookie_banners: bool,
+        webrtc_protection: bool,
+        fingerprint_protection: bool,
+    ) {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.https_only_mode = https_only_mode;
+            shared.block_cookie_banners = block_cookie_banners;
+            shared.webrtc_protection = webrtc_protection;
+            shared.fingerprint_protection = fingerprint_protection;
+        }
+    }
+
+    pub fn set_page_ux_preferences(&self, force_dark_mode: bool, password_generator_enabled: bool) {
+        if let Ok(mut shared) = shared_state().lock() {
+            shared.force_dark_mode = force_dark_mode;
+            shared.password_generator_enabled = password_generator_enabled;
+        }
+    }
+
+    pub fn set_force_dark_mode_live(&self, tab_id: &str, enabled: bool) {
+        let js = if enabled {
+            FORCE_DARK_MODE_ENABLE_JS
+        } else {
+            FORCE_DARK_MODE_DISABLE_JS
+        };
+        self.execute_extension_js_on_tab(tab_id, "force-dark-mode", js);
+    }
+
+    pub fn set_force_dark_mode_live_all(&self, enabled: bool) {
+        let tab_ids: Vec<String> = shared_state()
+            .lock()
+            .map(|s| {
+                s.tabs
+                    .iter()
+                    .filter(|(id, entry)| {
+                        if id.starts_with("__ext_") {
+                            return false;
+                        }
+                        if let Some(ref u) = entry.url {
+                            if crate::modules::webui_server::is_webui_http_url(u)
+                                || u.starts_with("aurora://")
+                            {
+                                return false;
+                            }
+                        }
+                        true
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for tid in tab_ids {
+            self.set_force_dark_mode_live(&tid, enabled);
         }
     }
 
@@ -11842,17 +12369,34 @@ impl BrowserEngineModule {
                 localStorage.setItem('__aurora_reader_theme__',theme);
                 localStorage.setItem('__aurora_reader_size__',String(size));
             }
+            var stopSpeech=function(){try{if(window.speechSynthesis){window.speechSynthesis.cancel();}}catch(_e){}};
+            var speaking=false;
+            var bListen=mkBtn('Listen',function(){
+                try{
+                    if(!window.speechSynthesis)return;
+                    if(speaking){stopSpeech();speaking=false;bListen.textContent='Listen';return;}
+                    stopSpeech();
+                    var u=new SpeechSynthesisUtterance((pageTitle+'. '+rawText).slice(0,12000));
+                    u.rate=1.0;
+                    u.onend=function(){speaking=false;bListen.textContent='Listen';};
+                    u.onerror=function(){speaking=false;bListen.textContent='Listen';};
+                    speaking=true;
+                    bListen.textContent='Stop';
+                    window.speechSynthesis.speak(u);
+                }catch(_e){}
+            });
             var bMinus=mkBtn('A−',function(){size=Math.max(14,size-1);applyStyle();});
             var bPlus=mkBtn('A+',function(){size=Math.min(30,size+1);applyStyle();});
             var bLight=mkBtn('Light',function(){theme='light';applyStyle();});
             var bSepia=mkBtn('Sepia',function(){theme='sepia';applyStyle();});
             var bDark=mkBtn('Dark',function(){theme='dark';applyStyle();});
             var bClose=mkBtn('Close (Esc)',function(){
+                stopSpeech();
                 if(overlay.__krKey){window.removeEventListener('keydown',overlay.__krKey);}
                 overlay.remove();
                 document.documentElement.style.overflow='';
             });
-            buttons=[bMinus,bPlus,bLight,bSepia,bDark,bClose];
+            buttons=[bListen,bMinus,bPlus,bLight,bSepia,bDark,bClose];
             buttons.forEach(function(b){controls.appendChild(b);});
             bar.appendChild(meta);
             bar.appendChild(controls);
@@ -11861,6 +12405,7 @@ impl BrowserEngineModule {
             var onKey=function(ev){
                 if(ev.key==='Escape'){
                     ev.preventDefault();
+                    stopSpeech();
                     window.removeEventListener('keydown',onKey);
                     overlay.remove();
                     document.documentElement.style.overflow='';
@@ -12298,7 +12843,7 @@ impl BrowserEngineModule {
         };
         let mut browser_settings = CefBrowserSettings::default();
         let dark = shared_state().lock().map(|s| s.dark_mode).unwrap_or(false);
-        browser_settings.background_color = if dark { 0xFF16_1618 } else { 0xFFFF_FFFF };
+        browser_settings.background_color = if dark { 0xFF18_1823 } else { 0xFFFF_FFFF };
         let dt_client = if already_open {
             std::ptr::null_mut()
         } else {
@@ -12973,7 +13518,7 @@ impl BrowserEngineModule {
 
             let mut browser_settings = CefBrowserSettings::default();
             let dark = shared_state().lock().map(|s| s.dark_mode).unwrap_or(false);
-            browser_settings.background_color = if dark { 0xFF16_1618 } else { 0xFFFF_FFFF };
+            browser_settings.background_color = if dark { 0xFF18_1823 } else { 0xFFFF_FFFF };
             let client_ptr =
                 AuroraClient::new_raw_with_options(tab_id.to_string(), use_incognito, initially_visible);
             let created = unsafe {

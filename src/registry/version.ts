@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.11.0';
+export const APP_VERSION = '0.16.2';
 export const NEXT_BETA_VERSION = '1.0.0';
 export const APP_NAME = 'Aurora';
 export const APP_DISPLAY_NAME = 'Aurora Browser';

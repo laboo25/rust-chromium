@@ -2107,6 +2107,7 @@ pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String 
             "history" => internal_url("history"),
             "bookmarks" | "favorites" => internal_url("bookmarks"),
             "downloads" => internal_url("downloads"),
+            "tasks" | "task-manager" => internal_url("tasks"),
             "customize" => internal_url("customize"),
             "start" | "newtab" => internal_url("start"),
             _ => internal_url(slug),
@@ -2128,6 +2129,7 @@ pub fn normalize_omnibox_input_with_engine(input: &str, engine: &str) -> String 
             "history" => return internal_url("history"),
             "favorites" | "bookmarks" => return internal_url("bookmarks"),
             "downloads" => return internal_url("downloads"),
+            "tasks" | "task-manager" => return internal_url("tasks"),
             "customize" => return internal_url("customize"),
             "newtab" => return internal_url("start"),
             _ => {}
@@ -2197,6 +2199,7 @@ pub fn derive_tab_title(url: &str) -> String {
             "history" => return "History".to_string(),
             "bookmarks" => return "Bookmarks".to_string(),
             "downloads" => return "Downloads".to_string(),
+            "tasks" => return "Task Manager".to_string(),
             "customize" => return "Customize Home".to_string(),
             _ => {}
         }
