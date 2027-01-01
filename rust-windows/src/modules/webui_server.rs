@@ -3905,57 +3905,57 @@ fn handle_settings_api(
                 })
             })
             .collect();
-        serde_json::json!({
-            "appVersion": APP_VERSION,
-            "darkMode": resolve_effective_dark_mode(s),
-            "themeMode": s.theme_mode,
-            "systemDarkMode": detect_system_dark_mode(),
-            "accentColor": s.accent_color,
-            "themeSurface": s.theme_surface,
-            "uiDensity": s.ui_density,
-            "cornerStyle": s.corner_style,
-            "fontSize": s.font_size.clamp(12, 16),
-            "pageZoomDefault": s.page_zoom_default,
-            "reduceMotion": s.reduce_motion,
-            "highContrast": s.high_contrast,
-            "developerMode": s.developer_mode,
-            "defaultSearchEngine": s.default_search_engine,
-            "showHomeButton": s.show_home_button,
-            "showBookmarksBar": s.show_bookmarks_bar,
-            "verticalTabs": s.vertical_tabs,
-            "translateTargetLang": s.translate_target_lang,
-            "forceDarkMode": s.force_dark_mode,
-            "runInBackground": s.run_in_background,
-            "passwordGeneratorEnabled": s.password_generator_enabled,
-            "trackingPrevention": s.tracking_prevention,
-            "doNotTrack": s.do_not_track,
-            "blockThirdPartyCookies": s.block_third_party_cookies,
-            "httpsOnlyMode": s.https_only_mode,
-            "dohMode": s.doh_mode,
-            "dohTemplate": s.doh_template,
-            "proxyMode": s.proxy_mode,
-            "proxyServer": s.proxy_server,
-            "proxyBypass": s.proxy_bypass,
-            "blockCookieBanners": s.block_cookie_banners,
-            "webrtcProtection": s.webrtc_protection,
-            "fingerprintProtection": s.fingerprint_protection,
-            "hardwareAcceleration": s.hardware_acceleration,
-            "memorySaverEnabled": s.memory_saver_enabled,
-            "memorySaverTimeoutMinutes": s.memory_saver_timeout_minutes,
-            "newtabBgOverlay": s.newtab_bg_overlay,
-            "startupUrl": s.startup_url,
-            "restoreTabsOnStartup": s.restore_tabs_on_startup,
-            "downloadDir": effective_download_dir(s).to_string_lossy().to_string(),
-            "customDownloadDir": s.download_dir,
-            "askWhereToSave": s.ask_where_to_save,
-            "sitePermissionsCount": s.site_permissions.len(),
-            "externalProtocolsCount": s.external_protocol_allowlist.len(),
-            "spellcheckEnabled": s.spellcheck_enabled,
-            "spellcheckLanguage": s.spellcheck_language,
-            "updateRepo": s.update_repo,
-            "customShortcuts": s.custom_shortcuts,
-            "browserShortcuts": browser_shortcuts,
-        })
+        let mut obj = serde_json::Map::with_capacity(50);
+        obj.insert("appVersion".to_string(), serde_json::json!(APP_VERSION));
+        obj.insert("darkMode".to_string(), serde_json::json!(resolve_effective_dark_mode(s)));
+        obj.insert("themeMode".to_string(), serde_json::json!(s.theme_mode));
+        obj.insert("systemDarkMode".to_string(), serde_json::json!(detect_system_dark_mode()));
+        obj.insert("accentColor".to_string(), serde_json::json!(s.accent_color));
+        obj.insert("themeSurface".to_string(), serde_json::json!(s.theme_surface));
+        obj.insert("uiDensity".to_string(), serde_json::json!(s.ui_density));
+        obj.insert("cornerStyle".to_string(), serde_json::json!(s.corner_style));
+        obj.insert("fontSize".to_string(), serde_json::json!(s.font_size.clamp(12, 16)));
+        obj.insert("pageZoomDefault".to_string(), serde_json::json!(s.page_zoom_default));
+        obj.insert("reduceMotion".to_string(), serde_json::json!(s.reduce_motion));
+        obj.insert("highContrast".to_string(), serde_json::json!(s.high_contrast));
+        obj.insert("developerMode".to_string(), serde_json::json!(s.developer_mode));
+        obj.insert("defaultSearchEngine".to_string(), serde_json::json!(s.default_search_engine));
+        obj.insert("showHomeButton".to_string(), serde_json::json!(s.show_home_button));
+        obj.insert("showBookmarksBar".to_string(), serde_json::json!(s.show_bookmarks_bar));
+        obj.insert("verticalTabs".to_string(), serde_json::json!(s.vertical_tabs));
+        obj.insert("translateTargetLang".to_string(), serde_json::json!(s.translate_target_lang));
+        obj.insert("forceDarkMode".to_string(), serde_json::json!(s.force_dark_mode));
+        obj.insert("runInBackground".to_string(), serde_json::json!(s.run_in_background));
+        obj.insert("passwordGeneratorEnabled".to_string(), serde_json::json!(s.password_generator_enabled));
+        obj.insert("trackingPrevention".to_string(), serde_json::json!(s.tracking_prevention));
+        obj.insert("doNotTrack".to_string(), serde_json::json!(s.do_not_track));
+        obj.insert("blockThirdPartyCookies".to_string(), serde_json::json!(s.block_third_party_cookies));
+        obj.insert("httpsOnlyMode".to_string(), serde_json::json!(s.https_only_mode));
+        obj.insert("dohMode".to_string(), serde_json::json!(s.doh_mode));
+        obj.insert("dohTemplate".to_string(), serde_json::json!(s.doh_template));
+        obj.insert("proxyMode".to_string(), serde_json::json!(s.proxy_mode));
+        obj.insert("proxyServer".to_string(), serde_json::json!(s.proxy_server));
+        obj.insert("proxyBypass".to_string(), serde_json::json!(s.proxy_bypass));
+        obj.insert("blockCookieBanners".to_string(), serde_json::json!(s.block_cookie_banners));
+        obj.insert("webrtcProtection".to_string(), serde_json::json!(s.webrtc_protection));
+        obj.insert("fingerprintProtection".to_string(), serde_json::json!(s.fingerprint_protection));
+        obj.insert("hardwareAcceleration".to_string(), serde_json::json!(s.hardware_acceleration));
+        obj.insert("memorySaverEnabled".to_string(), serde_json::json!(s.memory_saver_enabled));
+        obj.insert("memorySaverTimeoutMinutes".to_string(), serde_json::json!(s.memory_saver_timeout_minutes));
+        obj.insert("newtabBgOverlay".to_string(), serde_json::json!(s.newtab_bg_overlay));
+        obj.insert("startupUrl".to_string(), serde_json::json!(s.startup_url));
+        obj.insert("restoreTabsOnStartup".to_string(), serde_json::json!(s.restore_tabs_on_startup));
+        obj.insert("downloadDir".to_string(), serde_json::json!(effective_download_dir(s).to_string_lossy().to_string()));
+        obj.insert("customDownloadDir".to_string(), serde_json::json!(s.download_dir));
+        obj.insert("askWhereToSave".to_string(), serde_json::json!(s.ask_where_to_save));
+        obj.insert("sitePermissionsCount".to_string(), serde_json::json!(s.site_permissions.len()));
+        obj.insert("externalProtocolsCount".to_string(), serde_json::json!(s.external_protocol_allowlist.len()));
+        obj.insert("spellcheckEnabled".to_string(), serde_json::json!(s.spellcheck_enabled));
+        obj.insert("spellcheckLanguage".to_string(), serde_json::json!(s.spellcheck_language));
+        obj.insert("updateRepo".to_string(), serde_json::json!(s.update_repo));
+        obj.insert("customShortcuts".to_string(), serde_json::json!(s.custom_shortcuts));
+        obj.insert("browserShortcuts".to_string(), serde_json::json!(browser_shortcuts));
+        serde_json::Value::Object(obj)
     };
 
     match (method, path) {

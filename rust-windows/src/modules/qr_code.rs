@@ -69,7 +69,7 @@ impl QrMatrix {
             }
         }
         format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {t} {t}" shape-rendering="crispEdges"><rect width="{t}" height="{t}" fill="#FFFFFF"/><path d="{p}" fill="#14161C"/></svg>"#,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {t} {t}" shape-rendering="crispEdges"><rect width="{t}" height="{t}" fill="#FFFFFF"/><path d="{p}" fill="#14161C"/></svg>"##,
             t = total,
             p = paths
         )
