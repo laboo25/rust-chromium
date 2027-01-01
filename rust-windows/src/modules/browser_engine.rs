@@ -3809,15 +3809,41 @@ fn glob_match_ascii(pattern: &str, text: &str) -> bool {
 
 fn url_matches_pattern(url: &str, pattern: &str) -> bool {
     let pat = pattern.trim();
+    let u = url.trim();
     if pat == "<all_urls>" || pat == "*://*/*" || pat == "*" {
-        return url.starts_with("http://") || url.starts_with("https://");
+        return u.starts_with("http://") || u.starts_with("https://");
     }
-    if let Some(rest) = pat.strip_prefix("*://") {
-        let http_pat = format!("http://{}", rest);
-        let https_pat = format!("https://{}", rest);
-        return glob_match_ascii(&http_pat, url) || glob_match_ascii(&https_pat, url);
+    let url_norm = if (u.starts_with("http://") || u.starts_with("https://"))
+        && u.find("://").and_then(|i| u[i + 3..].find('/')).is_none()
+    {
+        format!("{}/", u)
+    } else {
+        u.to_string()
+    };
+    let expand_scheme = |p: &str| -> Vec<String> {
+        if let Some(rest) = p.strip_prefix("*://") {
+            vec![format!("http://{}", rest), format!("https://{}", rest)]
+        } else {
+            vec![p.to_string()]
+        }
+    };
+    let expand_apex = |p: &str| -> Vec<String> {
+        if let Some(pos) = p.find("://*.") {
+            let scheme = &p[..pos + 3];
+            let rest = &p[pos + 5..];
+            vec![p.to_string(), format!("{}{}", scheme, rest)]
+        } else {
+            vec![p.to_string()]
+        }
+    };
+    for sp in expand_scheme(pat) {
+        for cand in expand_apex(&sp) {
+            if glob_match_ascii(&cand, &url_norm) {
+                return true;
+            }
+        }
     }
-    glob_match_ascii(pat, url)
+    false
 }
 
 fn rule_matches_url(rule: &LiveExtensionScript, url: &str) -> bool {
@@ -4124,7 +4150,8 @@ fn build_extension_inject_js(
 
   function isUrlPattern(p){{
     if (typeof p !== 'string') return false;
-    return p === '<all_urls>' || /^(https?|ftp|file|\*):\/\//i.test(p);
+    var t = p.trim();
+    return t === '<all_urls>' || /^(https?|ftp|file|wss?|\*):\/\//i.test(t);
   }}
   var manifestRawPerms = (MANIFEST_OBJ && Array.isArray(MANIFEST_OBJ.permissions)) ? MANIFEST_OBJ.permissions.filter(function(p){{ return typeof p === 'string'; }}) : [];
   var manifestPerms = manifestRawPerms.filter(function(p){{ return !isUrlPattern(p); }});
@@ -4137,29 +4164,116 @@ fn build_extension_inject_js(
     (a || []).concat(b || []).forEach(function(x){{ if (typeof x === 'string' && x && out.indexOf(x) === -1) out.push(x); }});
     return out;
   }}
+  function uniqueMergeOrigins(a, b){{
+    var out = [];
+    (a || []).concat(b || []).forEach(function(x){{
+      var s = typeof x === 'string' ? x.trim() : '';
+      if (!s) return;
+      if (!out.some(function(e){{ return e.toLowerCase() === s.toLowerCase(); }})) out.push(s);
+    }});
+    return out;
+  }}
+  function escapeRe(s){{
+    return String(s).replace(/[.+?^${{}}()|[\]\\]/g, '\\$&');
+  }}
+  function parseMatchPattern(raw){{
+    var p = String(raw || '').trim();
+    if (!p) return null;
+    if (p === '<all_urls>' || p === '*') return {{ all: true, scheme: '*', host: '*', path: '/*' }};
+    var m = p.match(/^(\*|https?|ftp|file|wss?):\/\/([^\/]*)(\/.*)?$/i);
+    if (!m) return null;
+    var scheme = m[1].toLowerCase();
+    var host = (m[2] || '').toLowerCase();
+    var path = m[3] || '/*';
+    if (scheme !== 'file' && !host) return null;
+    return {{ all: false, scheme: scheme, host: host, path: path }};
+  }}
+  function normalizeOriginKey(raw){{
+    var pp = parseMatchPattern(raw);
+    if (!pp) return String(raw || '').trim().toLowerCase();
+    if (pp.all) return '<all_urls>';
+    var normPath = (pp.path === '/' || pp.path === '') ? '/*' : pp.path;
+    return pp.scheme + '://' + pp.host + normPath;
+  }}
+  function originPatternsEquivalent(a, b){{
+    var sa = String(a || '').trim().toLowerCase();
+    var sb = String(b || '').trim().toLowerCase();
+    if (!sa || !sb) return false;
+    if (sa === sb) return true;
+    return normalizeOriginKey(sa) === normalizeOriginKey(sb);
+  }}
+  function schemeCovers(gScheme, tScheme){{
+    if (gScheme === '*') return tScheme === 'http' || tScheme === 'https' || tScheme === '*';
+    return gScheme === tScheme;
+  }}
+  function hostMatchesPattern(gHost, tHost){{
+    if (!gHost || gHost === '*') return true;
+    if (!tHost) return false;
+    if (gHost === tHost) return true;
+    var gNoPort = gHost.replace(/:\*$/, '');
+    var tNoPort = tHost.replace(/:\*$/, '');
+    if (gNoPort === tNoPort) return true;
+    var gParts = gNoPort.match(/^(\*\.)?([^:]+)(?::(\d+))?$/);
+    var tParts = tNoPort.match(/^(\*\.)?([^:]+)(?::(\d+))?$/);
+    if (!gParts || !tParts) {{
+      var re = new RegExp('^' + escapeRe(gHost).replace(/\*/g, '.*') + '$', 'i');
+      return re.test(tHost);
+    }}
+    if (gParts[3] && tParts[3] && gParts[3] !== tParts[3]) return false;
+    if (gParts[3] && !tParts[3] && !gHost.endsWith(':*')) return false;
+    var gWildSub = !!gParts[1];
+    var tWildSub = !!tParts[1];
+    var gDom = gParts[2];
+    var tDom = tParts[2];
+    if (gWildSub) return tDom === gDom || tDom.endsWith('.' + gDom);
+    if (tWildSub) return false;
+    return gDom === tDom;
+  }}
+  function pathMatchesPattern(gPath, tPath){{
+    var gp = (!gPath || gPath === '') ? '/' : gPath;
+    var tp = (!tPath || tPath === '') ? '/' : tPath;
+    if (gp === '/*' || gp === '*') return true;
+    if (gp === tp) return true;
+    var re = new RegExp('^' + escapeRe(gp).replace(/\*/g, '.*') + '$', 'i');
+    return re.test(tp);
+  }}
   function globPatternMatch(pat, url){{
     if (!pat || !url) return false;
     var p = String(pat).trim();
     var u = String(url).trim();
-    if (p === '<all_urls>' || p === '*://*/*' || p === '*') return /^(https?|ftp|file):/i.test(u);
-    if (p === u) return true;
-    var esc = p.replace(/[.+?^${{}}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-    if (p.indexOf('*://') === 0) esc = 'https?://' + esc.slice(4);
-    try {{ return new RegExp('^' + esc + '$', 'i').test(u); }} catch(_e) {{ return false; }}
+    if (p === '<all_urls>' || p === '*://*/*' || p === '*') return /^(https?|ftp|file|wss?):/i.test(u);
+    if (p.toLowerCase() === u.toLowerCase()) return true;
+    var pp = parseMatchPattern(p);
+    var up = parseMatchPattern(u);
+    if (!pp || !up) return false;
+    if (!schemeCovers(pp.scheme, up.scheme)) return false;
+    if (pp.scheme !== 'file' && !hostMatchesPattern(pp.host, up.host)) return false;
+    return pathMatchesPattern(pp.path, up.path);
   }}
   function hasOriginGrant(targetOrigin, originsList){{
     var t = String(targetOrigin || '').trim();
     if (!t) return true;
+    var tp = parseMatchPattern(t);
     for (var i = 0; i < originsList.length; i++) {{
       var g = String(originsList[i] || '').trim();
       if (!g) continue;
-      if (g === t || g === '<all_urls>' || g === '*://*/*') return true;
-      if (t !== '<all_urls>' && t !== '*://*/*' && globPatternMatch(g, t)) return true;
+      if (g.toLowerCase() === t.toLowerCase() || g === '<all_urls>' || g === '*') return true;
+      var gp = parseMatchPattern(g);
+      if (gp && tp) {{
+        if (gp.all) return true;
+        if (gp.scheme === '*' && gp.host === '*' && (gp.path === '/*' || gp.path === '*') && (tp.scheme === 'http' || tp.scheme === 'https' || tp.scheme === '*')) return true;
+        if (schemeCovers(gp.scheme, tp.scheme) && (gp.scheme === 'file' || hostMatchesPattern(gp.host, tp.host)) && pathMatchesPattern(gp.path, tp.path)) return true;
+      }} else if (globPatternMatch(g, t)) {{
+        return true;
+      }}
+    }}
+    if (tp && !tp.all && tp.scheme === '*') {{
+      return hasOriginGrant('http://' + tp.host + tp.path, originsList) && hasOriginGrant('https://' + tp.host + tp.path, originsList);
     }}
     return false;
   }}
   function currentPermissions(){{ return uniqueMerge(manifestPerms, GRANTED_PERMS); }}
-  function currentOrigins(){{ return uniqueMerge(manifestOrigins, GRANTED_ORIGINS); }}
+  function currentOrigins(){{ return uniqueMergeOrigins(manifestOrigins, GRANTED_ORIGINS); }}
 
   function markSeen(id){{
     if (!id) return false;
@@ -4440,15 +4554,18 @@ fn build_extension_inject_js(
       var a = storageAreas[ev.area];
       if (a && a._applyRemote) a._applyRemote(ev.changes || {{}});
     }} else if (ev.kind === 'permissions_change') {{
-      var addP = Array.isArray(ev.permissions) ? ev.permissions : [];
-      var addO = Array.isArray(ev.origins) ? ev.origins : [];
+      var rawP = Array.isArray(ev.permissions) ? ev.permissions : [];
+      var addP = rawP.filter(function(p){{ return !isUrlPattern(p); }});
+      var addO = (Array.isArray(ev.origins) ? ev.origins : []).concat(rawP.filter(isUrlPattern));
       if (ev.action === 'add' || ev.added === true) {{
         GRANTED_PERMS = uniqueMerge(GRANTED_PERMS, addP);
-        GRANTED_ORIGINS = uniqueMerge(GRANTED_ORIGINS, addO);
+        GRANTED_ORIGINS = uniqueMergeOrigins(GRANTED_ORIGINS, addO);
         permOnAdded.dispatch({{ permissions: addP.slice(), origins: addO.slice() }});
       }} else if (ev.action === 'remove' || ev.added === false) {{
         GRANTED_PERMS = GRANTED_PERMS.filter(function(x){{ return addP.indexOf(x) === -1; }});
-        GRANTED_ORIGINS = GRANTED_ORIGINS.filter(function(x){{ return addO.indexOf(x) === -1; }});
+        GRANTED_ORIGINS = GRANTED_ORIGINS.filter(function(x){{
+          return !addO.some(function(r){{ return originPatternsEquivalent(x, r); }});
+        }});
         permOnRemoved.dispatch({{ permissions: addP.slice(), origins: addO.slice() }});
       }}
     }} else if (ev.kind === 'tab_event') {{
@@ -4651,7 +4768,9 @@ fn build_extension_inject_js(
         var allO = currentOrigins();
         var ok = true;
         if (q && Array.isArray(q.permissions)) {{
-          ok = ok && q.permissions.every(function(p){{ return allP.indexOf(p) !== -1; }});
+          ok = ok && q.permissions.every(function(p){{
+            return isUrlPattern(p) ? hasOriginGrant(p, allO) : allP.indexOf(p) !== -1;
+          }});
         }}
         if (q && Array.isArray(q.origins)) {{
           ok = ok && q.origins.every(function(o){{ return hasOriginGrant(o, allO); }});
@@ -4659,32 +4778,50 @@ fn build_extension_inject_js(
         return makePromiseOrCb(ok, cb);
       }},
       request: function(q, cb){{
-        var reqP = (q && Array.isArray(q.permissions)) ? q.permissions.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
-        var reqO = (q && Array.isArray(q.origins)) ? q.origins.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+        var rawP = (q && Array.isArray(q.permissions)) ? q.permissions.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+        var reqP = rawP.filter(function(x){{ return !isUrlPattern(x); }});
+        var reqO = uniqueMergeOrigins(
+          (q && Array.isArray(q.origins)) ? q.origins.filter(function(x){{ return typeof x === 'string' && x; }}) : [],
+          rawP.filter(isUrlPattern)
+        );
         GRANTED_PERMS = uniqueMerge(GRANTED_PERMS, reqP);
-        GRANTED_ORIGINS = uniqueMerge(GRANTED_ORIGINS, reqO);
-        var emit = function(){{
+        GRANTED_ORIGINS = uniqueMergeOrigins(GRANTED_ORIGINS, reqO);
+        var emit = function(serverRes){{
+          if (serverRes && typeof serverRes === 'object') {{
+            if (Array.isArray(serverRes.permissions)) GRANTED_PERMS = uniqueMerge(GRANTED_PERMS, serverRes.permissions);
+            if (Array.isArray(serverRes.origins)) GRANTED_ORIGINS = uniqueMergeOrigins(GRANTED_ORIGINS, serverRes.origins);
+          }}
           permOnAdded.dispatch({{ permissions: reqP.slice(), origins: reqO.slice() }});
           busEmit({{ kind: 'permissions_change', action: 'add', permissions: reqP, origins: reqO }});
           if (typeof cb === 'function') {{ kChrome.runtime.lastError = null; try {{ cb(true); }} catch(_e) {{}} }}
           return true;
         }};
-        if (API_BASE) return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/permissions/request', {{ permissions: reqP, origins: reqO }}).then(emit, emit);
-        return Promise.resolve(emit());
+        if (API_BASE) return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/permissions/request', {{ permissions: reqP, origins: reqO }}).then(emit, function(){{ return emit(null); }});
+        return Promise.resolve(emit(null));
       }},
       remove: function(q, cb){{
-        var remP = (q && Array.isArray(q.permissions)) ? q.permissions.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
-        var remO = (q && Array.isArray(q.origins)) ? q.origins.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+        var rawP = (q && Array.isArray(q.permissions)) ? q.permissions.filter(function(x){{ return typeof x === 'string' && x; }}) : [];
+        var remP = rawP.filter(function(x){{ return !isUrlPattern(x); }});
+        var remO = uniqueMergeOrigins(
+          (q && Array.isArray(q.origins)) ? q.origins.filter(function(x){{ return typeof x === 'string' && x; }}) : [],
+          rawP.filter(isUrlPattern)
+        );
         GRANTED_PERMS = GRANTED_PERMS.filter(function(p){{ return remP.indexOf(p) === -1; }});
-        GRANTED_ORIGINS = GRANTED_ORIGINS.filter(function(o){{ return remO.indexOf(o) === -1; }});
-        var emit = function(){{
+        GRANTED_ORIGINS = GRANTED_ORIGINS.filter(function(o){{
+          return !remO.some(function(r){{ return originPatternsEquivalent(o, r); }});
+        }});
+        var emit = function(serverRes){{
+          if (serverRes && typeof serverRes === 'object') {{
+            if (Array.isArray(serverRes.permissions)) GRANTED_PERMS = serverRes.permissions.slice();
+            if (Array.isArray(serverRes.origins)) GRANTED_ORIGINS = serverRes.origins.slice();
+          }}
           permOnRemoved.dispatch({{ permissions: remP.slice(), origins: remO.slice() }});
           busEmit({{ kind: 'permissions_change', action: 'remove', permissions: remP, origins: remO }});
           if (typeof cb === 'function') {{ kChrome.runtime.lastError = null; try {{ cb(true); }} catch(_e) {{}} }}
           return true;
         }};
-        if (API_BASE) return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/permissions/remove', {{ permissions: remP, origins: remO }}).then(emit, emit);
-        return Promise.resolve(emit());
+        if (API_BASE) return postJson('/api/ext/' + encodeURIComponent(EXT_ID) + '/permissions/remove', {{ permissions: remP, origins: remO }}).then(emit, function(){{ return emit(null); }});
+        return Promise.resolve(emit(null));
       }},
       onAdded: permOnAdded,
       onRemoved: permOnRemoved

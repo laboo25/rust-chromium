@@ -99,8 +99,9 @@ export component AppWindow inherits Window {
     background: Theme.bg-canvas;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.16.2";
+    in-out property <string> app-version: "v0.16.5";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
+    private property <bool> cmd-palette-focus-pending: false;
     in-out property <bool> is-incognito-window: false;
     in-out property <bool> active-tab-incognito: false;
     in-out property <bool> active-tab-muted: false;
@@ -799,7 +800,7 @@ export component AppWindow inherits Window {
 
     public function focus-command-palette() {
         root.focus-parent-window-requested();
-        cmd-palette-input.focus-input();
+        root.cmd-palette-focus-pending = true;
     }
 
     public function clear-text-focus() {
@@ -7920,6 +7921,15 @@ export component AppWindow inherits Window {
                 // COMMAND PALETTE (Ctrl+K)
                 if root.active-panel == "command-palette" : VerticalLayout {
                     spacing: Theme.space-sm;
+
+                    Timer {
+                        interval: 16ms;
+                        running: root.cmd-palette-focus-pending;
+                        triggered => {
+                            root.cmd-palette-focus-pending = false;
+                            cmd-palette-input.focus-input();
+                        }
+                    }
 
                     Rectangle {
                         height: 38px;

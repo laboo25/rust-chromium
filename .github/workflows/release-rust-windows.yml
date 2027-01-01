@@ -52,6 +52,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+          components: clippy, rustfmt
 
       - name: Cache Cargo Dependencies
         uses: actions/cache@v4
@@ -139,6 +140,16 @@ jobs:
             throw "Required CEF 131 runtime files (libcef.dll / icudtl.dat) missing after extraction."
           }
           Write-Host "CEF 131 runtime extracted and verified successfully."
+
+      - name: Check Formatting (Advisory)
+        continue-on-error: true
+        run: cargo fmt --check
+
+      - name: Lint & Bug Check with Clippy
+        run: cargo clippy --all-targets -- -D clippy::correctness -W clippy::all
+
+      - name: Run Rust Tests
+        run: cargo test --no-fail-fast
 
       - name: Build Optimized Rust + Slint Release Binary
         run: cargo build --release

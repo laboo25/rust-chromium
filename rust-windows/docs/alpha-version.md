@@ -1,4 +1,4 @@
-# Aurora Browser — Alpha Version Roadmap (`v0.16.2`)
+# Aurora Browser — Alpha Version Roadmap (`v0.16.5`)
 
 Main Desktop Project: `rust-windows/` (Rust + Slint UI + Chromium Embedded Framework / CEF).
 React Simulator: `src/` (Interactive preview & architecture simulator only).
@@ -9,7 +9,7 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 - Central `ModuleRegistry` (`rust-windows/src/registry/mod.rs`) with dependency ordering, lifecycle hooks (`on_init`, `on_shutdown`), and central brand/internal URL scheme constants (`APP_NAME`, `APP_DISPLAY_NAME`, `INTERNAL_SCHEME`, `internal_url`).
 - Decoupled `CommandBusModule` for browser actions (`NewTab`, `Navigate`, `ToggleBookmark`, `TriggerExtensionAction`).
 - Persistent local stores: `BookmarkStoreModule`, `HistoryStoreModule` (`history.json` with range/filtered removal), `SettingsStoreModule` (`settings.json`), `DownloadStoreModule` (`downloads.json`, excluding incognito downloads), and `session.json` open/closed tab session snapshots under `%LOCALAPPDATA%\AuroraBrowser\`.
-- Version single source of truth via `rust-windows/VERSION` (`0.16.2`) injected at compile time via `build.rs`.
+- Version single source of truth via `rust-windows/VERSION` (`0.16.5`) injected at compile time via `build.rs`.
 
 ### Phase 2: Slint Global Styling, Tab Islands, Context Menus, System Pages & Window Chrome
 - Global design tokens & CSS variables in `rust-windows/ui/styles/theme.slint`, `rust-windows/assets/webui/theme.css`, and `src/styles/theme.css` (Light & Dark color palettes, typography scale, spacing, radii, borders, animation timings, start-page preset brushes, and `Theme.url-*` internal URL variables with zero hardcoded UI properties).
@@ -54,9 +54,9 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 
 ### Phase 5: Automated Windows Build & GitHub Release Pipeline
 - Free GitHub Actions workflow (`.github/workflows/release-rust-windows.yml`) targeting `windows-latest`.
-- Version-tagged Windows Setup Installer (`aurora-browser-setup-windows-x64-v0.16.2.exe`), single-file Portable EXE Bundle (`aurora-browser-portable-windows-x64-v0.16.2.exe`), Portable Folder ZIP (`aurora-browser-windows-x64-v0.16.2.zip`), and SHA-256 checksums (`aurora-browser-windows-x64-v0.16.2.sha256.txt`) automatically published to GitHub Releases under clean SemVer tag `v0.16.2`.
+- Version-tagged Windows Setup Installer (`aurora-browser-setup-windows-x64-v0.16.5.exe`), single-file Portable EXE Bundle (`aurora-browser-portable-windows-x64-v0.16.5.exe`), Portable Folder ZIP (`aurora-browser-windows-x64-v0.16.5.zip`), and SHA-256 checksums (`aurora-browser-windows-x64-v0.16.5.sha256.txt`) automatically published to GitHub Releases under clean SemVer tag `v0.16.5`.
 
 ---
 
 ## Transition Gate to Beta (`beta-version.md`)
-All 5 Alpha phases, all `alpha.42`–`alpha.112` features and fixes, `v0.3.0`–`v0.16.1` milestones, and **`v0.16.2` Full-Rounded Uniform Buttons & Borderless UI Polish** (consistent `24px`/`26px`/`28px`/`30px` pill buttons, borderless `options-panel`, `find-bar`, `split-pane` header, `ExtensionRow`, `VerticalTabsSidebar`, WebUI `.btn`/`.pill`, and simulator pill tokens) are complete. All Alpha phases are finished — ready to advance to **`beta-version.md` / `v1.0.0` Beta**. Going forward, follow `major.minor.patch` (`major-update.new-feature.fix-bug`): patch bumps for bug fixes, minor bumps for new features, and `v1.0.0` for major updates. See **`rust-windows/docs/beta-version.md`** for ongoing roadmap items.
+All 5 Alpha phases, all `alpha.42`–`alpha.112` features and fixes, `v0.3.0`–`v0.16.4` milestones, and **`v0.16.5` Slint Command Palette Focus Build Fix** (fixed Windows `slint-build` `Cannot access id 'cmd-palette-input'` error using a scoped `Timer` + `cmd-palette-focus-pending` flag) are complete. All Alpha phases are finished — ready to advance to **`beta-version.md` / `v1.0.0` Beta**. Going forward, follow `major.minor.patch` (`major-update.new-feature.fix-bug`): patch bumps for bug fixes, minor bumps for new features, and `v1.0.0` for major updates. See **`rust-windows/docs/beta-version.md`** for ongoing roadmap items.

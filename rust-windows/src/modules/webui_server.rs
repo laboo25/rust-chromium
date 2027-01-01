@@ -1678,16 +1678,45 @@ fn handle_connection(
                             }
                         }
                         for o in &add_origins {
-                            if !entry.granted_origins.iter().any(|x| x == o) {
-                                entry.granted_origins.push(o.clone());
+                            let ot = o.trim();
+                            if !ot.is_empty()
+                                && !entry
+                                    .granted_origins
+                                    .iter()
+                                    .any(|x| x.trim().eq_ignore_ascii_case(ot))
+                            {
+                                entry.granted_origins.push(ot.to_string());
                             }
                         }
                         if !add_origins.is_empty() {
                             entry.site_access = "On all sites".to_string();
                         }
                     } else {
-                        entry.granted_permissions.retain(|x| !add_perms.iter().any(|r| r == x));
-                        entry.granted_origins.retain(|x| !add_origins.iter().any(|r| r == x));
+                        let norm_key = |raw: &str| -> String {
+                            let s = raw.trim().to_ascii_lowercase();
+                            if s == "<all_urls>" || s == "*" {
+                                return "<all_urls>".to_string();
+                            }
+                            if let Some(scheme_end) = s.find("://") {
+                                let after = &s[scheme_end + 3..];
+                                if !after.contains('/') {
+                                    return format!("{}/*", s);
+                                }
+                                if after.find('/') == Some(after.len() - 1) {
+                                    return format!("{}*", s);
+                                }
+                            }
+                            s
+                        };
+                        entry
+                            .granted_permissions
+                            .retain(|x| !add_perms.iter().any(|r| r == x));
+                        entry.granted_origins.retain(|x| {
+                            let xk = norm_key(x);
+                            !add_origins.iter().any(|r| {
+                                x.trim().eq_ignore_ascii_case(r.trim()) || xk == norm_key(r)
+                            })
+                        });
                     }
                     out_p = entry.granted_permissions.clone();
                     out_o = entry.granted_origins.clone();
