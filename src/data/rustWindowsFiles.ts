@@ -43,7 +43,7 @@ export const INITIAL_EXTENSIONS: ChromiumExtension[] = [
     manifest: {
       manifest_version: 3,
       name: 'JSON Tree Inspector',
-      version: '0.16.12',
+      version: '0.16.13',
       description: 'Formats raw application/json responses into collapsible, syntax-highlighted trees.',
       permissions: ['activeTab'],
       host_permissions: ['<all_urls>'],

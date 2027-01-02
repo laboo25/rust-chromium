@@ -2,6 +2,24 @@ import type { ReactNode } from 'react';
 
 export type WorkspaceViewId = 'simulator' | 'extensions' | 'codebase' | 'roadmap';
 
+export type IslandColor =
+  | 'blue'
+  | 'purple'
+  | 'green'
+  | 'amber'
+  | 'rose'
+  | 'teal'
+  | 'slate';
+
+export const UNGROUPED_FILTER_ID = '__ungrouped__';
+
+export interface TabGroup {
+  id: string;
+  title: string;
+  color: IslandColor;
+  collapsed: boolean;
+}
+
 export interface BrowserTab {
   id: string;
   title: string;
@@ -10,6 +28,7 @@ export interface BrowserTab {
   loading: boolean;
   history: string[];
   historyIndex: number;
+  groupId?: string | null;
 }
 
 export interface ExtensionManifest {

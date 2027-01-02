@@ -50,6 +50,8 @@ pub struct TabSessionSnapshot {
     pub groups: Vec<TabGroup>,
     pub active_tab_id: Option<String>,
     #[serde(default)]
+    pub active_group_id: Option<String>,
+    #[serde(default)]
     pub closed_tabs: Vec<ClosedTabEntry>,
 }
 
@@ -109,12 +111,16 @@ pub struct TabManagerModule {
     tabs: RwLock<Vec<BrowserTab>>,
     groups: RwLock<Vec<TabGroup>>,
     active_tab_id: RwLock<Option<String>>,
+    active_group_id: RwLock<Option<String>>,
+    per_group_last_tab: RwLock<HashMap<String, String>>,
     closed_tabs: RwLock<Vec<ClosedTabEntry>>,
     default_search_engine: RwLock<String>,
     next_color_idx: RwLock<usize>,
     is_incognito_window: RwLock<bool>,
     change_epoch: AtomicU64,
 }
+
+pub const UNGROUPED_FILTER_ID: &str = "__ungrouped__";
 
 fn unix_now_secs() -> u64 {
     SystemTime::now()
@@ -225,6 +231,8 @@ impl TabManagerModule {
             tabs: RwLock::new(vec![initial_tab]),
             groups: RwLock::new(Vec::new()),
             active_tab_id: RwLock::new(Some(initial_id)),
+            active_group_id: RwLock::new(None),
+            per_group_last_tab: RwLock::new(HashMap::new()),
             closed_tabs: RwLock::new(Vec::new()),
             default_search_engine: RwLock::new("duckduckgo".to_string()),
             next_color_idx: RwLock::new(0),
@@ -286,11 +294,20 @@ impl TabManagerModule {
             .and_then(|a| a.clone())
             .filter(|aid| tabs.iter().any(|t| &t.id == aid))
             .or_else(|| tabs.first().map(|t| t.id.clone()));
+        let active_group_id = self
+            .active_group_id
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|gid| {
+                gid == UNGROUPED_FILTER_ID || groups.iter().any(|g| &g.id == gid)
+            });
         let closed_tabs = self.closed_tabs.read().map(|c| c.clone()).unwrap_or_default();
         TabSessionSnapshot {
             tabs,
             groups,
             active_tab_id,
+            active_group_id,
             closed_tabs,
         }
     }
@@ -344,12 +361,18 @@ impl TabManagerModule {
             .filter(|aid| snap.tabs.iter().any(|t| &t.id == aid))
             .or(fallback_active);
 
+        let valid_active_group = snap.active_group_id.filter(|gid| {
+            gid == UNGROUPED_FILTER_ID || snap.groups.iter().any(|g| &g.id == gid)
+        });
         if let (Ok(mut t), Ok(mut g)) = (self.tabs.write(), self.groups.write()) {
             *t = snap.tabs;
             *g = snap.groups;
         }
         if let Ok(mut a) = self.active_tab_id.write() {
             *a = next_active;
+        }
+        if let Ok(mut ag) = self.active_group_id.write() {
+            *ag = valid_active_group;
         }
         self.bump_epoch();
         true
@@ -819,8 +842,16 @@ impl TabManagerModule {
                 let removed = list.remove(pos);
                 closed_tab_snap = Some((removed, groups_snap));
                 normalize_island_layout(&mut list, &mut groups);
+                let active_filter = self.active_group_id.read().ok().and_then(|g| g.clone());
                 let next_id = list
                     .get(pos.min(list.len().saturating_sub(1)))
+                    .filter(|t| Self::tab_matches_group_filter(t, active_filter.as_deref()))
+                    .or_else(|| {
+                        list.iter()
+                            .rev()
+                            .find(|t| !t.is_pinned && Self::tab_matches_group_filter(t, active_filter.as_deref()))
+                    })
+                    .or_else(|| list.get(pos.min(list.len().saturating_sub(1))))
                     .map(|t| t.id.clone());
                 if let Ok(mut active) = self.active_tab_id.write() {
                     if active.as_deref() == Some(tab_id) {
@@ -834,6 +865,7 @@ impl TabManagerModule {
             self.record_closed_tab(&tab, &groups_snap);
         }
         if closed_ok {
+            self.normalize_active_group();
             self.bump_epoch();
         }
         closed_ok
@@ -1040,6 +1072,326 @@ impl TabManagerModule {
         Some(group)
     }
 
+    // =========================================================================
+    // SAFARI-STYLE ACTIVE GROUP FILTER & ATOMIC VISIBLE STRIP REORDER
+    // =========================================================================
+
+    pub fn active_group_id(&self) -> Option<String> {
+        let ag = self.active_group_id.read().ok()?.clone()?;
+        if ag == UNGROUPED_FILTER_ID {
+            return Some(ag);
+        }
+        let exists = self
+            .groups
+            .read()
+            .map(|gs| gs.iter().any(|g| g.id == ag))
+            .unwrap_or(false);
+        if exists { Some(ag) } else { None }
+    }
+
+    pub fn ungrouped_tab_count(&self) -> usize {
+        self.tabs
+            .read()
+            .map(|list| {
+                list.iter()
+                    .filter(|t| !t.is_pinned && t.group_id.is_none())
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    fn normalize_active_group(&self) {
+        let maybe_reset = {
+            let Ok(ag_guard) = self.active_group_id.read() else {
+                return;
+            };
+            let Some(ref ag) = *ag_guard else {
+                return;
+            };
+            if ag == UNGROUPED_FILTER_ID {
+                self.tabs
+                    .read()
+                    .map(|list| !list.iter().any(|t| !t.is_pinned && t.group_id.is_none()))
+                    .unwrap_or(false)
+            } else {
+                self.groups
+                    .read()
+                    .map(|gs| !gs.iter().any(|g| g.id == *ag))
+                    .unwrap_or(false)
+            }
+        };
+        if maybe_reset {
+            if let Ok(mut ag) = self.active_group_id.write() {
+                *ag = None;
+            }
+        }
+    }
+
+    fn tab_matches_group_filter(tab: &BrowserTab, filter: Option<&str>) -> bool {
+        if tab.is_pinned {
+            return true;
+        }
+        match filter {
+            None | Some("") => true,
+            Some(UNGROUPED_FILTER_ID) => tab.group_id.is_none(),
+            Some(gid) => tab.group_id.as_deref() == Some(gid),
+        }
+    }
+
+    pub fn list_visible_tabs(&self) -> Vec<BrowserTab> {
+        let filter = self.active_group_id();
+        self.tabs
+            .read()
+            .map(|list| {
+                list.iter()
+                    .filter(|t| Self::tab_matches_group_filter(t, filter.as_deref()))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Switches the focused Safari-style Tab Group without closing, sleeping, or reloading
+    /// any hidden tab (warm instant switching). Returns the newly active tab id, if changed.
+    pub fn set_active_group(&self, group_id: Option<&str>) -> Option<String> {
+        let next_filter: Option<String> = match group_id.map(|s| s.trim()) {
+            None | Some("") => None,
+            Some(UNGROUPED_FILTER_ID) => {
+                if self.ungrouped_tab_count() == 0 {
+                    None
+                } else {
+                    Some(UNGROUPED_FILTER_ID.to_string())
+                }
+            }
+            Some(gid) => {
+                let exists = self
+                    .groups
+                    .read()
+                    .map(|gs| gs.iter().any(|g| g.id == gid))
+                    .unwrap_or(false);
+                if exists {
+                    if let Ok(mut groups) = self.groups.write() {
+                        if let Some(g) = groups.iter_mut().find(|g| g.id == gid) {
+                            g.collapsed = false;
+                        }
+                    }
+                    Some(gid.to_string())
+                } else {
+                    None
+                }
+            }
+        };
+
+        // Remember current tab for its own group before switching away.
+        if let Some(cur_id) = self.active_tab_id.read().ok().and_then(|a| a.clone()) {
+            if let Ok(list) = self.tabs.read() {
+                if let Some(cur) = list.iter().find(|t| t.id == cur_id) {
+                    let key = cur
+                        .group_id
+                        .clone()
+                        .unwrap_or_else(|| UNGROUPED_FILTER_ID.to_string());
+                    if let Ok(mut map) = self.per_group_last_tab.write() {
+                        map.insert(key, cur_id);
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut ag) = self.active_group_id.write() {
+            *ag = next_filter.clone();
+        }
+
+        // If the current active tab is hidden by the new filter, focus the last-used tab in the target group.
+        let cur_active = self.active_tab_id.read().ok().and_then(|a| a.clone());
+        let mut chosen_active: Option<String> = None;
+        if let Ok(list) = self.tabs.read() {
+            let cur_visible = cur_active
+                .as_deref()
+                .and_then(|aid| list.iter().find(|t| t.id == aid))
+                .map(|t| Self::tab_matches_group_filter(t, next_filter.as_deref()))
+                .unwrap_or(false);
+            if !cur_visible {
+                let remembered = next_filter.as_deref().and_then(|f| {
+                    self.per_group_last_tab
+                        .read()
+                        .ok()
+                        .and_then(|m| m.get(f).cloned())
+                });
+                let picked = remembered
+                    .filter(|rid| {
+                        list.iter()
+                            .any(|t| &t.id == rid && !t.is_pinned && Self::tab_matches_group_filter(t, next_filter.as_deref()))
+                    })
+                    .or_else(|| {
+                        list.iter()
+                            .find(|t| !t.is_pinned && Self::tab_matches_group_filter(t, next_filter.as_deref()))
+                            .map(|t| t.id.clone())
+                    })
+                    .or_else(|| {
+                        list.iter()
+                            .find(|t| Self::tab_matches_group_filter(t, next_filter.as_deref()))
+                            .map(|t| t.id.clone())
+                    });
+                chosen_active = picked;
+            }
+        }
+
+        if let Some(ref next_id) = chosen_active {
+            if let Ok(mut active) = self.active_tab_id.write() {
+                *active = Some(next_id.clone());
+            }
+            if let Ok(mut list) = self.tabs.write() {
+                if let Some(t) = list.iter_mut().find(|t| &t.id == next_id) {
+                    t.last_active_unix = unix_now_secs();
+                }
+            }
+        }
+
+        self.bump_epoch();
+        chosen_active
+    }
+
+    /// Creates a named Safari-style Tab Group. Either promotes an existing tab (or active tab)
+    /// into the group, or opens a fresh starter New Tab inside it so no dead empty group exists.
+    pub fn create_named_group(
+        &self,
+        title: &str,
+        color: Option<&str>,
+        use_tab_id: Option<&str>,
+    ) -> Option<TabGroup> {
+        let trimmed = title.trim();
+        let chosen_color = color
+            .filter(|c| ISLAND_COLORS.contains(c))
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| self.pick_next_island_color());
+        let label = if trimmed.is_empty() {
+            let count = self.groups.read().map(|gs| gs.len()).unwrap_or(0);
+            format!("Group {}", count + 1)
+        } else {
+            trimmed.to_string()
+        };
+
+        if let Some(tid) = use_tab_id {
+            let created = self.create_group_from_tab(tid, Some(&label), Some(&chosen_color))?;
+            if let Ok(mut ag) = self.active_group_id.write() {
+                *ag = Some(created.id.clone());
+            }
+            if let Ok(mut active) = self.active_tab_id.write() {
+                *active = Some(tid.to_string());
+            }
+            self.bump_epoch();
+            return Some(created);
+        }
+
+        let is_incog_win = self.is_incognito_window.read().map(|v| *v).unwrap_or(false);
+        let gid = Uuid::new_v4().to_string();
+        let tab_id = Uuid::new_v4().to_string();
+        let group = TabGroup {
+            id: gid.clone(),
+            title: label,
+            color: chosen_color,
+            collapsed: false,
+        };
+        let starter_tab = BrowserTab {
+            id: tab_id.clone(),
+            title: if is_incog_win { "Incognito Tab" } else { "New Tab" }.to_string(),
+            url: "aurora://start".to_string(),
+            favicon_url: None,
+            is_loading: false,
+            loading_progress: 0.0,
+            is_pinned: false,
+            can_go_back: false,
+            can_go_forward: false,
+            blocked_requests: 0,
+            history: vec!["aurora://start".to_string()],
+            history_index: 0,
+            group_id: Some(gid.clone()),
+            is_incognito: is_incog_win,
+            is_muted: false,
+            has_media: false,
+            is_media_playing: false,
+            is_pip: false,
+            zoom_percent: 100,
+            cef_history_anchor: None,
+            cef_history_len: 0,
+            is_sleeping: false,
+            last_active_unix: unix_now_secs(),
+        };
+        if let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) {
+            groups.push(group.clone());
+            list.push(starter_tab);
+            normalize_island_layout(&mut list, &mut groups);
+        }
+        if let Ok(mut active) = self.active_tab_id.write() {
+            *active = Some(tab_id);
+        }
+        if let Ok(mut ag) = self.active_group_id.write() {
+            *ag = Some(gid);
+        }
+        self.bump_epoch();
+        Some(group)
+    }
+
+    /// Atomically reorders `tab_id` to `target_visible_index` inside the currently visible
+    /// tab strip without leaking into hidden groups or misbehaving across collapsed islands.
+    pub fn reorder_tab_in_visible_strip(&self, tab_id: &str, target_visible_index: usize) -> bool {
+        let filter = self.active_group_id();
+        let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) else {
+            return false;
+        };
+        let visible_indices: Vec<usize> = list
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| Self::tab_matches_group_filter(t, filter.as_deref()))
+            .map(|(i, _)| i)
+            .collect();
+        if visible_indices.len() <= 1 {
+            return false;
+        }
+        let Some(src_vis_pos) = visible_indices.iter().position(|&i| list[i].id == tab_id) else {
+            return false;
+        };
+        let src_real_idx = visible_indices[src_vis_pos];
+        let is_pinned = list[src_real_idx].is_pinned;
+
+        let pinned_vis_count = visible_indices.iter().filter(|&&i| list[i].is_pinned).count();
+        let clamped_vis_target = if is_pinned {
+            target_visible_index.min(pinned_vis_count.saturating_sub(1))
+        } else {
+            target_visible_index
+                .max(pinned_vis_count)
+                .min(visible_indices.len().saturating_sub(1))
+        };
+        if clamped_vis_target == src_vis_pos {
+            return false;
+        }
+
+        // In All Tabs view, dropping an unpinned tab onto a tab belonging to a group inherits
+        // that target group seamlessly; in focused group view, keep the group unchanged.
+        let target_real_idx = visible_indices[clamped_vis_target];
+        let mut item = list.remove(src_real_idx);
+        let adjusted_target = if src_real_idx < target_real_idx {
+            target_real_idx - 1
+        } else {
+            target_real_idx
+        };
+        if !is_pinned && filter.is_none() {
+            let neighbor_gid = list
+                .get(adjusted_target)
+                .and_then(|t| t.group_id.clone());
+            item.group_id = neighbor_gid;
+        }
+        let insert_idx = if src_real_idx < target_real_idx {
+            (adjusted_target + 1).min(list.len())
+        } else {
+            adjusted_target.min(list.len())
+        };
+        list.insert(insert_idx, item);
+        normalize_island_layout(&mut list, &mut groups);
+        self.bump_epoch();
+        true
+    }
+
     pub fn add_tab_to_group(&self, tab_id: &str, group_id: &str) -> bool {
         let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) else {
             return false;
@@ -1081,6 +1433,9 @@ impl TabManagerModule {
             .min(list.len());
         list.insert(after_island, tab);
         normalize_island_layout(&mut list, &mut groups);
+        drop(list);
+        drop(groups);
+        self.normalize_active_group();
         self.bump_epoch();
         true
     }
@@ -1180,6 +1535,9 @@ impl TabManagerModule {
         }
         groups.retain(|g| g.id != group_id);
         normalize_island_layout(&mut list, &mut groups);
+        drop(list);
+        drop(groups);
+        self.normalize_active_group();
         if changed {
             self.bump_epoch();
         }
@@ -1262,6 +1620,7 @@ impl TabManagerModule {
         for t in closed_snaps {
             self.record_closed_tab(&t, &groups_snap);
         }
+        self.normalize_active_group();
         if !closed_ids.is_empty() {
             self.bump_epoch();
         }
@@ -1281,8 +1640,12 @@ impl TabManagerModule {
     }
 
     pub fn auto_group_by_domain(&self) -> usize {
+        self.auto_group_by_domain_detailed().0
+    }
+
+    pub fn auto_group_by_domain_detailed(&self) -> (usize, usize) {
         let (Ok(mut list), Ok(mut groups)) = (self.tabs.write(), self.groups.write()) else {
-            return 0;
+            return (0, 0);
         };
         let mut by_host: HashMap<String, Vec<usize>> = HashMap::new();
         for (idx, t) in list.iter().enumerate() {
@@ -1334,7 +1697,7 @@ impl TabManagerModule {
             normalize_island_layout(&mut list, &mut groups);
             self.bump_epoch();
         }
-        created_groups
+        (created_groups, grouped_tabs)
     }
 
     pub fn can_move_left(&self, tab_id: &str) -> bool {
@@ -1679,12 +2042,18 @@ impl TabManagerModule {
                 return;
             }
         }
-        if let Some(gid) = target_gid {
+        if let Some(ref gid) = target_gid {
             if let Ok(mut groups) = self.groups.write() {
-                if let Some(g) = groups.iter_mut().find(|g| g.id == gid) {
+                if let Some(g) = groups.iter_mut().find(|g| g.id == *gid) {
                     g.collapsed = false;
                 }
             }
+        }
+        if let Ok(mut map) = self.per_group_last_tab.write() {
+            let key = target_gid
+                .clone()
+                .unwrap_or_else(|| UNGROUPED_FILTER_ID.to_string());
+            map.insert(key, tab_id.to_string());
         }
         if let Ok(mut list) = self.tabs.write() {
             if let Some(t) = list.iter_mut().find(|t| t.id == tab_id) {

@@ -29,11 +29,18 @@ import {
   SurfacePanel,
   ToggleSwitch,
 } from '../components/ReusablePrimitives';
-import type {
-  BookmarkEntry,
-  BrowserTab,
-  ChromiumExtension,
-  HistoryEntry,
+import {
+  TabGroupSwitcher,
+  islandColorVar,
+} from '../components/TabGroupSwitcher';
+import {
+  type BookmarkEntry,
+  type BrowserTab,
+  type ChromiumExtension,
+  type HistoryEntry,
+  type IslandColor,
+  type TabGroup,
+  UNGROUPED_FILTER_ID,
 } from '../registry/types';
 import {
   APP_NAME,
@@ -51,6 +58,10 @@ import { SiteDataViewModule } from './SiteDataViewModule';
 
 interface BrowserSimulatorModuleProps {
   tabs: BrowserTab[];
+  tabGroups: TabGroup[];
+  activeGroupId: string;
+  groupStatus: string;
+  toastMessage: string;
   activeTabId: string;
   extensions: ChromiumExtension[];
   bookmarks: BookmarkEntry[];
@@ -58,9 +69,18 @@ interface BrowserSimulatorModuleProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   onSelectTab: (id: string) => void;
-  onNewTab: (url?: string, title?: string) => void;
+  onNewTab: (url?: string, title?: string, explicitGroupId?: string | null) => void;
   onCloseTab: (id: string) => void;
   onTogglePinTab: (id: string) => void;
+  onSelectActiveGroup: (groupId: string) => void;
+  onCreateGroup: (title: string, color: IslandColor, includeCurrent: boolean) => void;
+  onRenameGroup: (groupId: string, title: string) => void;
+  onSetGroupColor: (groupId: string, color: IslandColor) => void;
+  onMoveTabToGroup: (tabId: string, groupId: string | null) => void;
+  onUngroup: (groupId: string) => void;
+  onCloseGroup: (groupId: string) => void;
+  onAutoGroup: () => void;
+  onReorderTabInVisibleStrip: (tabId: string, targetVisibleIndex: number) => void;
   onNavigate: (url: string) => void;
   onGoBack: () => void;
   onGoForward: () => void;
@@ -255,6 +275,10 @@ function normalizeUrl(input: string): string {
 
 export function BrowserSimulatorModule({
   tabs,
+  tabGroups,
+  activeGroupId,
+  groupStatus,
+  toastMessage,
   activeTabId,
   extensions,
   bookmarks,
@@ -265,6 +289,15 @@ export function BrowserSimulatorModule({
   onNewTab,
   onCloseTab,
   onTogglePinTab,
+  onSelectActiveGroup,
+  onCreateGroup,
+  onRenameGroup,
+  onSetGroupColor,
+  onMoveTabToGroup,
+  onUngroup,
+  onCloseGroup,
+  onAutoGroup,
+  onReorderTabInVisibleStrip,
   onNavigate,
   onGoBack,
   onGoForward,
@@ -279,6 +312,27 @@ export function BrowserSimulatorModule({
   onRemoveBookmarksByHosts,
 }: BrowserSimulatorModuleProps) {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+  const visibleTabs = React.useMemo(
+    () =>
+      tabs.filter((t) => {
+        if (t.pinned) return true;
+        if (!activeGroupId) return true;
+        if (activeGroupId === UNGROUPED_FILTER_ID) return !t.groupId;
+        return t.groupId === activeGroupId;
+      }),
+    [tabs, activeGroupId],
+  );
+  const ungroupedCount = React.useMemo(
+    () => tabs.filter((t) => !t.pinned && !t.groupId).length,
+    [tabs],
+  );
+  const isFocusedGroupMode = Boolean(activeGroupId && activeGroupId !== UNGROUPED_FILTER_ID);
+  const groupById = React.useMemo(() => {
+    const map = new Map<string, TabGroup>();
+    for (const grp of tabGroups) map.set(grp.id, grp);
+    return map;
+  }, [tabGroups]);
+
   const [addressDraft, setAddressDraft] = useState(activeTab?.url ?? internalUrl('start'));
   const [homeQuery, setHomeQuery] = useState('');
   const [omniboxFocused, setOmniboxFocused] = useState(false);
@@ -286,12 +340,42 @@ export function BrowserSimulatorModule({
   const [openPopupExtId, setOpenPopupExtId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [tabGroupsOpen, setTabGroupsOpen] = useState(false);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<{
+    tabId: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [addShortcutOpen, setAddShortcutOpen] = useState(false);
   const [devToolsOpen, setDevToolsOpen] = useState(false);
   const [windowPreset, setWindowPreset] = useState<'compact' | 'default' | 'max'>('default');
   const [bgPreset, setBgPreset] = useState<HomeBgPreset>('default');
   const [customBgUrl, setCustomBgUrl] = useState<string>('');
+
+  React.useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab' && e.ctrlKey && visibleTabs.length > 1) {
+        e.preventDefault();
+        const currIdx = visibleTabs.findIndex((t) => t.id === activeTabId);
+        const step = e.shiftKey ? -1 : 1;
+        const nextIdx =
+          currIdx === -1 ? 0 : (currIdx + step + visibleTabs.length) % visibleTabs.length;
+        onSelectTab(visibleTabs[nextIdx].id);
+      } else if (e.key === 'Escape') {
+        setTabGroupsOpen(false);
+        setTabContextMenu(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [visibleTabs, activeTabId, onSelectTab]);
+
+  React.useEffect(() => {
+    setAddressDraft(activeTab?.url ?? internalUrl('start'));
+  }, [activeTab?.id, activeTab?.url]);
   const bgFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [shortcuts, setShortcuts] = useState<SimulatorShortcut[]>(DEFAULT_SIM_SHORTCUTS);
   const [editingShortcutIndex, setEditingShortcutIndex] = useState<number | null>(null);
@@ -790,6 +874,7 @@ export function BrowserSimulatorModule({
             onClick={() => {
               setHistoryOpen(false);
               setMenuOpen(false);
+              setTabGroupsOpen(false);
               setOpenPopupExtId(null);
               setAddShortcutOpen(false);
               setCustomizeOpen((prev) => !prev);
@@ -1045,80 +1130,283 @@ export function BrowserSimulatorModule({
         }`}
       >
         {/* Simulated Window Tab Strip (mirrors rust-windows/ui/app.slint) */}
-        <div className="flex items-center justify-between gap-2 bg-chrome px-3 pt-2 pb-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-            {tabs.map((tab) => {
-              const active = tab.id === activeTab?.id;
-              return (
-                <div
-                  key={tab.id}
-                  className={`group flex h-8 items-center gap-2 rounded-full px-3 text-xs transition-colors shrink-0 ${
-                    tab.pinned ? 'w-11 justify-center' : 'max-w-[200px] min-w-[132px]'
-                  } ${
-                    active
-                      ? 'bg-surface text-ink font-semibold'
-                      : 'text-ink-secondary hover:bg-surface/60 hover:text-ink'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelectTab(tab.id)}
-                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                  >
-                    <Globe className="h-3.5 w-3.5 shrink-0 text-accent" />
-                    {!tab.pinned && <span className="truncate">{tab.title}</span>}
-                  </button>
+        <div className="relative flex items-center justify-between gap-2 bg-chrome px-3 pt-2 pb-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <TabGroupSwitcher
+              tabs={tabs}
+              groups={tabGroups}
+              activeGroupId={activeGroupId}
+              activeTab={activeTab}
+              visibleTabCount={visibleTabs.length}
+              ungroupedCount={ungroupedCount}
+              isOpen={tabGroupsOpen}
+              dragTabId={draggingTabId}
+              statusMessage={groupStatus}
+              onToggleOpen={() => {
+                setOpenPopupExtId(null);
+                setHistoryOpen(false);
+                setMenuOpen(false);
+                setCustomizeOpen(false);
+                setTabContextMenu(null);
+                setTabGroupsOpen((prev) => !prev);
+              }}
+              onClose={() => setTabGroupsOpen(false)}
+              onSelectGroup={onSelectActiveGroup}
+              onCreateGroup={onCreateGroup}
+              onRenameGroup={onRenameGroup}
+              onSetGroupColor={onSetGroupColor}
+              onMoveTabToGroup={onMoveTabToGroup}
+              onNewTabInGroup={(gid) => onNewTab('aurora://start', 'New Tab', gid)}
+              onUngroup={onUngroup}
+              onCloseGroup={onCloseGroup}
+              onAutoGroup={onAutoGroup}
+              onDropTabOnGroup={(tid, gid) => {
+                onMoveTabToGroup(tid, gid);
+                setDraggingTabId(null);
+                setDragOverTabId(null);
+              }}
+            />
 
-                  {tab.pinned ? (
+            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+              {visibleTabs.map((tab, visIdx) => {
+                const active = tab.id === activeTab?.id;
+                const grp = tab.groupId ? groupById.get(tab.groupId) : undefined;
+                const showGroupDot = !isFocusedGroupMode && Boolean(grp);
+                const isDragOver = dragOverTabId === tab.id && draggingTabId !== tab.id;
+                return (
+                  <div
+                    key={tab.id}
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggingTabId(tab.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/aurora-tab-id', tab.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggingTabId || draggingTabId === tab.id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      setDragOverTabId(tab.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverTabId === tab.id) setDragOverTabId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const srcId = e.dataTransfer.getData('text/aurora-tab-id') || draggingTabId;
+                      setDragOverTabId(null);
+                      setDraggingTabId(null);
+                      if (srcId && srcId !== tab.id) {
+                        onReorderTabInVisibleStrip(srcId, visIdx);
+                      }
+                    }}
+                    onDragEnd={() => {
+                      setDraggingTabId(null);
+                      setDragOverTabId(null);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setTabGroupsOpen(false);
+                      setMenuOpen(false);
+                      setHistoryOpen(false);
+                      setOpenPopupExtId(null);
+                      setTabContextMenu({ tabId: tab.id, x: e.clientX, y: e.clientY });
+                    }}
+                    className={`group flex h-8 items-center gap-2 rounded-full px-3 text-xs transition-colors shrink-0 select-none ${
+                      tab.pinned ? 'w-11 justify-center' : 'max-w-[200px] min-w-[132px]'
+                    } ${
+                      active
+                        ? 'bg-surface text-ink font-semibold'
+                        : 'text-ink-secondary hover:bg-surface/60 hover:text-ink'
+                    } ${
+                      isDragOver ? 'ring-1 ring-[var(--accent-primary)]' : ''
+                    } ${
+                      draggingTabId === tab.id ? 'opacity-60' : ''
+                    }`}
+                  >
                     <button
                       type="button"
-                      title="Unpin tab"
-                      aria-label={`Unpin ${tab.title}`}
-                      onClick={() => onTogglePinTab(tab.id)}
-                      className="rounded p-0.5 text-accent hover:bg-subtle transition-colors shrink-0"
+                      onClick={() => onSelectTab(tab.id)}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                     >
-                      <Pin className="h-3 w-3 fill-current" />
+                      {showGroupDot && grp ? (
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          title={grp.title}
+                          style={{ backgroundColor: islandColorVar(grp.color) }}
+                        />
+                      ) : (
+                        <Globe className="h-3.5 w-3.5 shrink-0 text-accent" />
+                      )}
+                      {!tab.pinned && <span className="truncate">{tab.title}</span>}
                     </button>
-                  ) : (
-                    <div className="flex items-center gap-0.5 shrink-0">
+
+                    {tab.pinned ? (
                       <button
                         type="button"
-                        title="Pin tab"
-                        aria-label={`Pin ${tab.title}`}
+                        title="Unpin tab"
+                        aria-label={`Unpin ${tab.title}`}
                         onClick={() => onTogglePinTab(tab.id)}
-                        className="rounded p-0.5 text-ink-muted opacity-0 group-hover:opacity-100 hover:text-ink transition-opacity"
+                        className="rounded p-0.5 text-accent hover:bg-subtle transition-colors shrink-0"
                       >
-                        <Pin className="h-3 w-3" />
+                        <Pin className="h-3 w-3 fill-current" />
                       </button>
-                      {tabs.length > 1 && (
+                    ) : (
+                      <div className="flex items-center gap-0.5 shrink-0">
                         <button
                           type="button"
-                          title="Close tab"
-                          aria-label={`Close ${tab.title}`}
-                          onClick={() => onCloseTab(tab.id)}
-                          className="rounded p-0.5 text-ink-muted hover:bg-subtle hover:text-ink"
+                          title="Pin tab"
+                          aria-label={`Pin ${tab.title}`}
+                          onClick={() => onTogglePinTab(tab.id)}
+                          className="rounded p-0.5 text-ink-muted opacity-0 group-hover:opacity-100 hover:text-ink transition-opacity"
                         >
-                          <X className="h-3 w-3" />
+                          <Pin className="h-3 w-3" />
                         </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                        {tabs.length > 1 && (
+                          <button
+                            type="button"
+                            title="Close tab"
+                            aria-label={`Close ${tab.title}`}
+                            onClick={() => onCloseTab(tab.id)}
+                            className="rounded p-0.5 text-ink-muted hover:bg-subtle hover:text-ink"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
 
-            <IconActionButton
-              label="New Tab"
-              onClick={() => onNewTab('aurora://start', 'New Tab')}
-            >
-              <Plus className="h-4 w-4" />
-            </IconActionButton>
+              <IconActionButton
+                label="New Tab"
+                onClick={() => onNewTab('aurora://start', 'New Tab')}
+              >
+                <Plus className="h-4 w-4" />
+              </IconActionButton>
+            </div>
           </div>
 
-          <span className="hidden sm:inline text-token-xs font-mono text-ink-muted tabular-nums shrink-0 pr-1">
-            Slint Window · v{APP_VERSION}
-          </span>
+          <div className="flex items-center gap-2 shrink-0 pr-1">
+            {toastMessage && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="hidden md:inline-flex items-center rounded-md border border-hairline bg-surface px-2.5 py-1 text-token-xs font-medium text-ink max-w-[260px] truncate"
+              >
+                {toastMessage}
+              </div>
+            )}
+            <span className="hidden sm:inline text-token-xs font-mono text-ink-muted tabular-nums shrink-0">
+              Slint Window · v{APP_VERSION}
+            </span>
+          </div>
         </div>
+
+        {/* Tab Context Menu */}
+        {tabContextMenu && (() => {
+          const ctxTab = tabs.find((t) => t.id === tabContextMenu.tabId);
+          if (!ctxTab) return null;
+          return (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setTabContextMenu(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setTabContextMenu(null);
+                }}
+              />
+              <div
+                role="menu"
+                style={{
+                  position: 'fixed',
+                  left: Math.min(tabContextMenu.x, window.innerWidth - 220),
+                  top: Math.min(tabContextMenu.y, window.innerHeight - 260),
+                }}
+                className="z-50 w-52 rounded-xl border border-hairline bg-surface p-1.5 shadow-token-popup space-y-0.5 text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onTogglePinTab(ctxTab.id);
+                    setTabContextMenu(null);
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-ink hover:bg-subtle"
+                >
+                  <span>{ctxTab.pinned ? 'Unpin Tab' : 'Pin Tab'}</span>
+                </button>
+                {!ctxTab.pinned && (
+                  <>
+                    <div className="my-1 border-t border-hairline" />
+                    <p className="px-2.5 py-0.5 text-token-2xs font-semibold text-ink-muted">
+                      Move to Group
+                    </p>
+                    {tabGroups.length === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTabContextMenu(null);
+                          setTabGroupsOpen(true);
+                        }}
+                        className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-ink-secondary hover:bg-subtle hover:text-ink"
+                      >
+                        Create New Group...
+                      </button>
+                    ) : (
+                      tabGroups.map((grp) => (
+                        <button
+                          key={grp.id}
+                          type="button"
+                          onClick={() => {
+                            onMoveTabToGroup(ctxTab.id, grp.id);
+                            setTabContextMenu(null);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-ink hover:bg-subtle"
+                        >
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: islandColorVar(grp.color) }}
+                          />
+                          <span className="min-w-0 flex-1 truncate text-left">{grp.title}</span>
+                          {ctxTab.groupId === grp.id && <Check className="h-3 w-3 text-accent" />}
+                        </button>
+                      ))
+                    )}
+                    {ctxTab.groupId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onMoveTabToGroup(ctxTab.id, null);
+                          setTabContextMenu(null);
+                        }}
+                        className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-ink-secondary hover:bg-subtle hover:text-ink"
+                      >
+                        Remove from Group
+                      </button>
+                    )}
+                  </>
+                )}
+                {tabs.length > 1 && (
+                  <>
+                    <div className="my-1 border-t border-hairline" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCloseTab(ctxTab.id);
+                        setTabContextMenu(null);
+                      }}
+                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-danger hover:bg-[var(--danger-soft)]"
+                    >
+                      Close Tab
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
+          );
+        })()}
 
         {/* Navigation & Omnibox Toolbar */}
         <div className="relative flex flex-wrap items-center gap-2 border-b border-hairline bg-surface px-3 py-2">
@@ -1235,6 +1523,7 @@ export function BrowserSimulatorModule({
                     setHistoryOpen(false);
                     setCustomizeOpen(false);
                     setMenuOpen(false);
+                    setTabGroupsOpen(false);
                     setOpenPopupExtId((curr) => (curr === ext.id ? null : ext.id));
                   }}
                 >
@@ -1259,6 +1548,7 @@ export function BrowserSimulatorModule({
                 setOpenPopupExtId(null);
                 setCustomizeOpen(false);
                 setMenuOpen(false);
+                setTabGroupsOpen(false);
                 setHistoryOpen((prev) => !prev);
               }}
             >
@@ -1272,6 +1562,7 @@ export function BrowserSimulatorModule({
                 setHistoryOpen(false);
                 setCustomizeOpen(false);
                 setAddShortcutOpen(false);
+                setTabGroupsOpen(false);
                 setMenuOpen((prev) => !prev);
               }}
             >
@@ -1280,7 +1571,7 @@ export function BrowserSimulatorModule({
           </div>
 
           {/* Click-outside backdrop to dismiss open popovers */}
-          {(customizeOpen || addShortcutOpen || historyOpen || menuOpen || openPopupExtId !== null) && (
+          {(customizeOpen || addShortcutOpen || historyOpen || menuOpen || tabGroupsOpen || openPopupExtId !== null) && (
             <div
               className="fixed inset-0 z-10"
               onClick={() => {
@@ -1288,6 +1579,7 @@ export function BrowserSimulatorModule({
                 setAddShortcutOpen(false);
                 setHistoryOpen(false);
                 setMenuOpen(false);
+                setTabGroupsOpen(false);
                 setOpenPopupExtId(null);
               }}
             />

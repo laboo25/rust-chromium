@@ -14,6 +14,7 @@ export component BrowserTabItem inherits HorizontalLayout {
     in property <int> drag-target-index: -1;
     in property <length> drag-slot-width: 154px;
     in property <length> target-tab-width: 154px;
+    in property <bool> focused-group-mode: false;
 
     callback select-tab(string);
     callback close-tab(string);
@@ -24,13 +25,14 @@ export component BrowserTabItem inherits HorizontalLayout {
     callback drag-started(TabItemData, int, length, length);
     callback drag-updated(int, length);
     callback drag-ended(string, int);
+    callback drag-dropped-at(string, int);
     callback drag-canceled();
     callback detach-tab(string);
 
     private property <bool> in-group: tab.group_id != "";
-    private property <bool> show-island-chip: root.in-group && tab.is_group_start;
-    private property <bool> show-tab-body: !root.in-group || !tab.group_collapsed || tab.active;
-    private property <bool> expanded-in-group: root.in-group && !tab.group_collapsed;
+    private property <bool> show-island-chip: !root.focused-group-mode && root.in-group && tab.is_group_start;
+    private property <bool> show-tab-body: root.focused-group-mode || !root.in-group || !tab.group_collapsed || tab.active;
+    private property <bool> expanded-in-group: !root.focused-group-mode && root.in-group && !tab.group_collapsed;
     private property <color> island-color: Theme.island-accent(tab.group_color);
     private property <color> island-bg: Theme.island-tint(tab.group_color);
     private property <color> island-rail-bg: Theme.island-rail(tab.group_color);
@@ -282,7 +284,11 @@ export component BrowserTabItem inherits HorizontalLayout {
                             root.drag-canceled();
                             root.detach-tab(tid);
                         } else if (was-dragging) {
+                            let target-idx = root.drag-target-index;
                             root.drag-ended(tid, final-delta);
+                            if (target-idx != root.tab-index && target-idx >= 0) {
+                                root.drag-dropped-at(tid, target-idx);
+                            }
                         } else {
                             root.drag-canceled();
                             root.select-tab(tid);
@@ -1031,14 +1037,127 @@ export component BookmarksBar inherits Rectangle {
     }
 }
 
+export component TabGroupSwitcherButton inherits Rectangle {
+    in property <string> active-group-id: "";
+    in property <string> active-group-title: "All Tabs";
+    in property <string> active-group-color: "blue";
+    in property <int> tab-count: 1;
+    in property <bool> is-open: false;
+    in property <bool> drag-active: false;
+    in property <bool> compact: false;
+
+    callback clicked();
+
+    private property <bool> is-named-group: root.active-group-id != "" && root.active-group-id != "__ungrouped__";
+    private property <bool> is-ungrouped: root.active-group-id == "__ungrouped__";
+    private property <color> dot-color: Theme.island-accent(root.active-group-color);
+
+    height: root.compact ? 28px : Theme.tab-item-height;
+    width: root.compact ? 100% : min(168px, max(78px, inner-row.preferred-width));
+    border-radius: Theme.tab-item-radius;
+    background: root.is-open
+        ? (root.is-named-group ? Theme.island-tint(root.active-group-color) : Theme.bg-surface)
+        : (sw-touch.has-hover
+            ? Theme.tab-inactive-hover-bg
+            : (root.drag-active ? Theme.accent-subtle : transparent));
+    border-width: (root.is-open || root.drag-active || sw-touch.has-hover) ? Theme.border-thin : 0px;
+    border-color: root.drag-active
+        ? Theme.accent-primary
+        : (root.is-open
+            ? (root.is-named-group ? root.dot-color.with-alpha(0.45) : Theme.border-hairline)
+            : Theme.border-hairline.with-alpha(0.75));
+    animate background, border-color { duration: Theme.anim-fast; }
+
+    sw-touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    inner-row := HorizontalLayout {
+        height: parent.height;
+        padding-left: 8px;
+        padding-right: 6px;
+        spacing: 5px;
+        alignment: start;
+
+        if root.is-named-group : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.dot-color;
+            }
+        }
+
+        if !root.is-named-group : VerticalLayout {
+            alignment: center;
+            Path {
+                width: 13px;
+                height: 13px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.is-ungrouped ? RemixIcons.window-line : RemixIcons.stack-line;
+                fill: root.is-open ? Theme.accent-primary : Theme.text-secondary;
+                stroke: transparent;
+            }
+        }
+
+        Text {
+            horizontal-stretch: root.compact ? 1 : 0;
+            max-width: root.compact ? 999px : 96px;
+            text: root.is-named-group
+                ? (root.active-group-title == "" ? "Group" : root.active-group-title)
+                : (root.is-ungrouped ? "Ungrouped" : "Tabs");
+            color: root.is-open ? Theme.text-primary : Theme.text-primary.with-alpha(0.90);
+            font-size: Theme.font-sm;
+            font-weight: root.is-named-group || root.is-open ? Theme.weight-semibold : Theme.weight-medium;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Text {
+            text: root.tab-count;
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            font-weight: Theme.weight-medium;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 11px;
+                height: 11px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.is-open ? RemixIcons.arrow-up-s-line : RemixIcons.arrow-down-s-line;
+                fill: Theme.text-muted;
+                stroke: transparent;
+            }
+        }
+    }
+}
+
 // Reusable docked vertical tabs sidebar (toggled via Ctrl+Shift+V or Settings)
 export component VerticalTabsSidebar inherits Rectangle {
     in property <[TabItemData]> tabs: [];
     in property <bool> shown: false;
+    in property <string> active-group-id: "";
+    in property <string> active-group-title: "All Tabs";
+    in property <string> active-group-color: "blue";
+    in property <bool> group-panel-open: false;
 
     callback select-tab(string);
     callback close-tab(string);
     callback new-tab();
+    callback open-tab-groups();
     callback open-tab-manager();
     callback toggle-horizontal();
     callback tab-context-menu(string, string, bool, length);
@@ -1067,13 +1186,17 @@ export component VerticalTabsSidebar inherits Rectangle {
             spacing: 4px;
             alignment: start;
 
-            Text {
+            HorizontalLayout {
                 horizontal-stretch: 1;
-                text: "Tabs (" + root.tabs.length + ")";
-                color: Theme.text-secondary;
-                font-size: Theme.font-sm;
-                font-weight: Theme.weight-semibold;
-                vertical-alignment: center;
+                TabGroupSwitcherButton {
+                    compact: true;
+                    active-group-id: root.active-group-id;
+                    active-group-title: root.active-group-title;
+                    active-group-color: root.active-group-color;
+                    tab-count: root.tabs.length;
+                    is-open: root.group-panel-open;
+                    clicked => { root.open-tab-groups(); }
+                }
             }
 
             SvgIconButton {

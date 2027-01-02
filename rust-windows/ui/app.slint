@@ -35,6 +35,7 @@ import {
     DownloadProgressBar,
     WindowControlButton,
     BrowserTabItem,
+    TabGroupSwitcherButton,
     BookmarksBar,
     VerticalTabsSidebar,
     FloatingTabGhost,
@@ -99,7 +100,7 @@ export component AppWindow inherits Window {
     background: Theme.bg-chrome;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.16.12";
+    in-out property <string> app-version: "v0.16.13";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     private property <bool> cmd-palette-focus-pending: false;
     in-out property <bool> is-incognito-window: false;
@@ -116,6 +117,17 @@ export component AppWindow inherits Window {
     in-out property <[TabItemData]> manager-tabs: [];
     in-out property <[TabGroupData]> tab-groups: [];
     in-out property <[ClosedTabData]> closed-tabs: [];
+    in-out property <string> selected-group-filter-id: "";
+    in-out property <string> selected-group-filter-title: "Tabs";
+    in-out property <string> selected-group-filter-color: "blue";
+    in-out property <int> all-tab-count: 0;
+    in-out property <int> ungrouped-tab-count: 0;
+    in-out property <string> tab-group-status: "";
+    in-out property <bool> new-group-draft-open: false;
+    in-out property <string> new-group-draft-name: "";
+    in-out property <string> new-group-draft-color: "blue";
+    in-out property <bool> new-group-include-current: true;
+    in-out property <bool> active-tab-can-group: true;
     in-out property <string> tab-manager-search: "";
     in-out property <TabItemData> dragging-tab;
     in-out property <string> dragging-tab-id: "";
@@ -126,7 +138,8 @@ export component AppWindow inherits Window {
     in-out property <length> dragging-origin-x: 0px;
     in-out property <int> pinned-tab-count: 0;
     in-out property <length> tab-scroll-offset: 0px;
-    private property <length> tab-strip-max-width: max(200px, root.width - (root.is-incognito-window ? 402px : 304px));
+    private property <bool> is-focused-group-mode: root.selected-group-filter-id != "" && root.selected-group-filter-id != "__ungrouped__";
+    private property <length> tab-strip-max-width: max(160px, root.width - (root.is-incognito-window ? 410px : 312px) - (root.vertical-tabs ? 0px : (group-switcher-slot.width + 8px)));
     private property <int> unpinned-tab-count: max(1, root.tabs.length - root.pinned-tab-count);
     private property <length> dynamic-unpinned-tab-w: max(
         Theme.tab-min-width,
@@ -295,7 +308,7 @@ export component AppWindow inherits Window {
     private property <string> customize-shortcut-url: "";
     private property <string> customize-shortcut-edit-id: "";
 
-    // Active relative popup: "", "omnibox", "site-info", "history", "clear-history", "extensions", "ext-popup", "ext-installed", "downloads", "media-hub", "customize", "add-shortcut", "users", "menu", "tab-menu", "tab-group-menu", "tab-manager", "url-menu", "reload-menu", "page-menu", "cert-warning", "js-dialog", "site-permission", "external-protocol", "crash-report"
+    // Active relative popup: "", "omnibox", "site-info", "history", "clear-history", "extensions", "ext-popup", "ext-installed", "downloads", "media-hub", "customize", "add-shortcut", "users", "menu", "tab-menu", "tab-group-menu", "tab-groups", "tab-manager", "url-menu", "reload-menu", "page-menu", "cert-warning", "js-dialog", "site-permission", "external-protocol", "crash-report"
     in-out property <string> active-panel: "";
     in-out property <string> ssl-warning-prompt-id: "";
     in-out property <string> ssl-warning-host: "";
@@ -520,9 +533,13 @@ export component AppWindow inherits Window {
     callback close-tab-group-requested(string);
     callback new-tab-in-group-requested(string);
     callback auto-group-tabs-requested();
+    callback select-active-group-requested(string);
+    callback create-named-group-requested(string, string, bool);
+    callback move-active-tab-to-group-requested(string);
     callback move-tab-left-requested(string);
     callback move-tab-right-requested(string);
     callback drag-move-tab-requested(string, int);
+    callback drag-reorder-visible-tab-requested(string, int);
     callback move-group-left-requested(string);
     callback move-group-right-requested(string);
     callback tab-manager-search-edited(string);
@@ -736,7 +753,13 @@ export component AppWindow inherits Window {
         }
         if (root.active-panel == name) {
             root.active-panel = "";
+            if (name == "tab-groups") {
+                root.new-group-draft-open = false;
+            }
         } else {
+            if (root.active-panel == "tab-groups" && name != "tab-groups") {
+                root.new-group-draft-open = false;
+            }
             root.active-panel = name;
             if (name != "" && name != "ext-popup") {
                 root.focus-parent-window-requested();
@@ -1071,6 +1094,27 @@ export component AppWindow inherits Window {
                         }
                     }
 
+                    // Safari-style Top Bar Tab Group Switcher
+                    group-switcher-slot := VerticalLayout {
+                        visible: !root.vertical-tabs;
+                        width: root.vertical-tabs ? 0px : self.preferred-width;
+                        horizontal-stretch: 0;
+                        alignment: center;
+
+                        if !root.vertical-tabs : TabGroupSwitcherButton {
+                            active-group-id: root.selected-group-filter-id;
+                            active-group-title: root.selected-group-filter-title;
+                            active-group-color: root.selected-group-filter-color;
+                            tab-count: root.tabs.length;
+                            is-open: root.active-panel == "tab-groups";
+                            drag-active: root.dragging-tab-id != "";
+                            clicked => {
+                                root.tab-group-status = "";
+                                root.toggle-panel("tab-groups");
+                            }
+                        }
+                    }
+
                     // Single-Layer Minimal Tab Strip (hidden when Vertical Tabs sidebar is enabled)
                     tab-island := Rectangle {
                         visible: !root.vertical-tabs;
@@ -1156,8 +1200,9 @@ export component AppWindow inherits Window {
                                                 dragging-tab-index: root.dragging-tab-index;
                                                 drag-target-index: root.drag-target-index;
                                                 drag-slot-width: root.drag-slot-width;
+                                                focused-group-mode: root.is-focused-group-mode;
                                                 select-tab(id) => {
-                                                    if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu") {
+                                                    if (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-groups") {
                                                         root.toggle-panel("");
                                                     }
                                                     root.select-tab-requested(id);
@@ -1213,9 +1258,9 @@ export component AppWindow inherits Window {
                                                     root.dragging-tab-index = -1;
                                                     root.drag-target-index = -1;
                                                     root.drag-offset-x = 0px;
-                                                    if (delta != 0) {
-                                                        root.drag-move-tab-requested(id, delta);
-                                                    }
+                                                }
+                                                drag-dropped-at(id, target-idx) => {
+                                                    root.drag-reorder-visible-tab-requested(id, target-idx);
                                                 }
                                                 drag-canceled => {
                                                     root.dragging-tab-id = "";
@@ -1362,10 +1407,10 @@ export component AppWindow inherits Window {
                             }
 
                             Rectangle {
-                                visible: root.tabs.length > 0;
+                                visible: root.all-tab-count > 0 || root.tabs.length > 0;
                                 x: 27px;
                                 y: (parent.height - self.height) / 2;
-                                width: root.tabs.length >= 100 ? 26px : (root.tabs.length >= 10 ? 20px : 16px);
+                                width: root.all-tab-count >= 100 ? 26px : (root.all-tab-count >= 10 ? 20px : 16px);
                                 height: 16px;
                                 border-radius: 5px;
                                 background: root.active-panel == "tab-manager" ? Theme.accent-primary : Theme.tab-manager-badge-bg;
@@ -1375,7 +1420,7 @@ export component AppWindow inherits Window {
                                     y: 0px;
                                     width: parent.width;
                                     height: parent.height;
-                                    text: root.tabs.length;
+                                    text: root.all-tab-count > 0 ? root.all-tab-count : root.tabs.length;
                                     color: root.active-panel == "tab-manager" ? Theme.text-on-accent : Theme.text-secondary;
                                     font-size: Theme.font-micro;
                                     font-weight: Theme.weight-bold;
@@ -2273,9 +2318,17 @@ export component AppWindow inherits Window {
                 VerticalTabsSidebar {
                     shown: root.vertical-tabs && !root.is-fullscreen;
                     tabs: root.tabs;
+                    active-group-id: root.selected-group-filter-id;
+                    active-group-title: root.selected-group-filter-title;
+                    active-group-color: root.selected-group-filter-color;
+                    group-panel-open: root.active-panel == "tab-groups";
                     select-tab(id) => { root.select-tab-requested(id); }
                     close-tab(id) => { root.close-tab-requested(id); }
                     new-tab => { root.new-tab-requested(); }
+                    open-tab-groups => {
+                        root.tab-group-status = "";
+                        root.toggle-panel("tab-groups");
+                    }
                     open-tab-manager => { root.toggle-panel("tab-manager"); }
                     toggle-horizontal => { root.toggle-vertical-tabs-requested(); }
                     tab-context-menu(id, title, pinned, ax) => { root.open-tab-context-menu(id, title, pinned, ax); }
@@ -2986,7 +3039,7 @@ export component AppWindow inherits Window {
         if root.has-visible-popup : Rectangle {
             x: 0px;
             y: (root.is-fullscreen || root.is-modal-panel || root.active-panel == "page-menu") ? 0px : (
-                (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager")
+                (root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-groups" || root.active-panel == "tab-manager")
                     ? Theme.top-bar-height
                     : (Theme.top-bar-height + Theme.nav-bar-height + (root.show-bookmarks-bar ? Theme.bookmarks-bar-height : 0px) + (root.find-bar-open ? 38px : 0px))
             );
@@ -3010,6 +3063,7 @@ export component AppWindow inherits Window {
                    root.active-panel == "url-menu" ? 244px :
                    root.active-panel == "reload-menu" ? 276px :
                    root.active-panel == "tab-group-menu" ? 290px :
+                   root.active-panel == "tab-groups" ? 308px :
                    root.active-panel == "tab-manager" ? 356px :
                    root.active-panel == "site-info" ? 392px :
                    root.active-panel == "omnibox" ? max(320px, min(680px, root.width - (root.show-home-button ? 132px : 102px) - 180px)) :
@@ -3048,12 +3102,14 @@ export component AppWindow inherits Window {
                         ? max((root.is-fullscreen ? 0px : (Theme.top-bar-height + Theme.nav-bar-height + (root.show-bookmarks-bar ? Theme.bookmarks-bar-height : 0px) + (root.find-bar-open ? 38px : 0px))) + 4px, min(root.height - self.height - 8px, root.ctx-page-y * 1px))
                         : (root.is-fullscreen
                             ? 12px
-                            : ((root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-manager") ? (Theme.top-bar-height + 4px) :
+                            : ((root.active-panel == "tab-menu" || root.active-panel == "tab-group-menu" || root.active-panel == "tab-groups" || root.active-panel == "tab-manager") ? (Theme.top-bar-height + 4px) :
                                (root.active-panel == "url-menu" || root.active-panel == "reload-menu" || root.active-panel == "site-info" || root.active-panel == "site-permission") ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
                                root.active-panel == "omnibox"   ? (Theme.top-bar-height + Theme.nav-bar-height + 4px) :
                                                                   (Theme.top-bar-height + Theme.nav-bar-height + (root.show-bookmarks-bar ? Theme.bookmarks-bar-height : 0px) + (root.find-bar-open ? 38px : 0px) + 6px))))));
             x: root.active-panel == "tab-menu"
                 ? max(8px, min(root.width - self.width - 8px, root.context-tab-anchor-x - 16px))
+                : (root.active-panel == "tab-groups"
+                    ? (root.vertical-tabs ? 10px : (root.is-incognito-window ? 128px : 40px))
                 : (root.active-panel == "tab-group-menu"
                     ? max(8px, min(root.width - self.width - 8px, root.group-menu-anchor-x - 16px))
                     : (root.active-panel == "tab-manager"
@@ -3077,12 +3133,12 @@ export component AppWindow inherits Window {
                                                 (root.active-panel == "history" || root.active-panel == "clear-history") ? root.width - self.width - 106px :
                                                 root.active-panel == "customize"  ? root.width - self.width - 20px :
                                                 root.active-panel == "users"      ? root.width - self.width - 40px :
-                                                                                    root.width - self.width - 8px)))))))));
+                                                                                    root.width - self.width - 8px))))))))));
 
             popup-body := VerticalLayout {
                 padding: root.active-panel == "ext-popup" ? 0px :
                          ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "reload-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? Theme.popup-padding-menu :
-                          root.active-panel == "tab-manager" ? Theme.popup-padding-compact : Theme.popup-padding-panel);
+                          (root.active-panel == "tab-manager" || root.active-panel == "tab-groups") ? Theme.popup-padding-compact : Theme.popup-padding-panel);
                 spacing: root.active-panel == "ext-popup" ? 0px :
                          ((root.active-panel == "omnibox" || root.active-panel == "site-info" || root.active-panel == "tab-menu" || root.active-panel == "url-menu" || root.active-panel == "reload-menu" || root.active-panel == "page-menu" || root.active-panel == "menu" || root.active-panel == "users") ? Theme.popup-item-spacing : Theme.popup-section-spacing);
                 alignment: start;
@@ -3646,6 +3702,448 @@ export component AppWindow inherits Window {
                         clicked => {
                             root.close-tab-group-requested(root.active-group-id);
                             root.toggle-panel("");
+                        }
+                    }
+                }
+
+                // SAFARI-STYLE TAB GROUPS SWITCHER POPOVER
+                if root.active-panel == "tab-groups" : VerticalLayout {
+                    spacing: 6px;
+
+                    DrawerHeader {
+                        compact: true;
+                        title: "Tab Groups";
+                        subtitle: (root.tab-groups.length == 0 ? "No groups yet" : (root.tab-groups.length == 1 ? "1 group" : (root.tab-groups.length + " groups")))
+                            + " · " + root.all-tab-count + (root.all-tab-count == 1 ? " tab" : " tabs");
+                        close-requested => { root.toggle-panel(""); }
+                    }
+
+                    // All Tabs overview row
+                    Rectangle {
+                        height: 34px;
+                        border-radius: Theme.radius-sm;
+                        background: root.selected-group-filter-id == ""
+                            ? Theme.accent-subtle
+                            : (tg-all-ta.has-hover ? Theme.bg-surface-hover : transparent);
+                        animate background { duration: Theme.anim-fast; }
+
+                        tg-all-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.select-active-group-requested("");
+                                root.toggle-panel("");
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 14px;
+                                    height: 14px;
+                                    viewbox-x: 0;
+                                    viewbox-y: 0;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: RemixIcons.stack-line;
+                                    fill: root.selected-group-filter-id == "" ? Theme.accent-primary : Theme.text-secondary;
+                                    stroke: transparent;
+                                }
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "All Tabs";
+                                color: Theme.text-primary;
+                                font-size: Theme.font-ui-sm;
+                                font-weight: root.selected-group-filter-id == "" ? Theme.weight-semibold : Theme.weight-medium;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: root.all-tab-count;
+                                color: Theme.text-muted;
+                                font-size: Theme.font-xs;
+                                vertical-alignment: center;
+                            }
+
+                            if root.selected-group-filter-id == "" : VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 13px;
+                                    height: 13px;
+                                    viewbox-x: 0;
+                                    viewbox-y: 0;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: RemixIcons.check-line;
+                                    fill: Theme.accent-primary;
+                                    stroke: transparent;
+                                }
+                            }
+                        }
+                    }
+
+                    // Ungrouped filter row (only when both grouped and ungrouped tabs exist)
+                    if root.tab-groups.length > 0 && root.ungrouped-tab-count > 0 : Rectangle {
+                        height: 32px;
+                        border-radius: Theme.radius-sm;
+                        background: root.selected-group-filter-id == "__ungrouped__"
+                            ? Theme.accent-subtle
+                            : (tg-ug-ta.has-hover ? Theme.bg-surface-hover : transparent);
+                        animate background { duration: Theme.anim-fast; }
+
+                        tg-ug-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.select-active-group-requested("__ungrouped__");
+                                root.toggle-panel("");
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 13px;
+                                    height: 13px;
+                                    viewbox-x: 0;
+                                    viewbox-y: 0;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: RemixIcons.window-line;
+                                    fill: root.selected-group-filter-id == "__ungrouped__" ? Theme.accent-primary : Theme.text-secondary;
+                                    stroke: transparent;
+                                }
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Ungrouped";
+                                color: Theme.text-primary;
+                                font-size: Theme.font-ui-sm;
+                                font-weight: root.selected-group-filter-id == "__ungrouped__" ? Theme.weight-semibold : Theme.weight-medium;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: root.ungrouped-tab-count;
+                                color: Theme.text-muted;
+                                font-size: Theme.font-xs;
+                                vertical-alignment: center;
+                            }
+
+                            if root.selected-group-filter-id == "__ungrouped__" : VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 13px;
+                                    height: 13px;
+                                    viewbox-x: 0;
+                                    viewbox-y: 0;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: RemixIcons.check-line;
+                                    fill: Theme.accent-primary;
+                                    stroke: transparent;
+                                }
+                            }
+                        }
+                    }
+
+                    MenuDivider {}
+
+                    if root.tab-groups.length == 0 && !root.new-group-draft-open : Text {
+                        text: "Organize tabs into focused groups. Hidden groups stay warm for instant switching.";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        wrap: word-wrap;
+                        horizontal-alignment: left;
+                    }
+
+                    if root.tab-groups.length > 0 : ScrollView {
+                        height: min(260px, root.tab-groups.length * 36px + 4px);
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            padding-right: 4px;
+                            alignment: start;
+
+                            for grp in root.tab-groups : Rectangle {
+                                property <bool> is-selected: root.selected-group-filter-id == grp.id;
+                                height: 34px;
+                                border-radius: Theme.radius-sm;
+                                background: is-selected
+                                    ? Theme.island-tint(grp.color)
+                                    : (tg-row-ta.has-hover ? Theme.bg-surface-hover : transparent);
+                                animate background { duration: Theme.anim-fast; }
+
+                                tg-row-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.select-active-group-requested(grp.id);
+                                        root.toggle-panel("");
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 4px;
+                                    spacing: 6px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 9px;
+                                            height: 9px;
+                                            border-radius: 4.5px;
+                                            background: Theme.island-accent(grp.color);
+                                        }
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: grp.title == "" ? "Group" : grp.title;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-ui-sm;
+                                        font-weight: is-selected ? Theme.weight-semibold : Theme.weight-medium;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: grp.count;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        vertical-alignment: center;
+                                    }
+
+                                    if tg-row-ta.has-hover || is-selected : HorizontalLayout {
+                                        spacing: 2px;
+                                        alignment: center;
+
+                                        if root.active-tab-can-group && !is-selected : VerticalLayout {
+                                            alignment: center;
+                                            SvgIconButton {
+                                                width: 22px;
+                                                height: 22px;
+                                                corner-radius: 11px;
+                                                icon-size: 12px;
+                                                icon-commands: RemixIcons.arrow-right-line;
+                                                clicked => {
+                                                    root.move-active-tab-to-group-requested(grp.id);
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            SvgIconButton {
+                                                width: 22px;
+                                                height: 22px;
+                                                corner-radius: 11px;
+                                                icon-size: 12px;
+                                                icon-commands: RemixIcons.settings-3-line;
+                                                clicked => {
+                                                    root.open-tab-group-menu(grp.id, root.vertical-tabs ? 10px : 40px);
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            SvgIconButton {
+                                                width: 22px;
+                                                height: 22px;
+                                                corner-radius: 11px;
+                                                icon-size: 12px;
+                                                icon-commands: RemixIcons.add-line;
+                                                clicked => {
+                                                    root.new-tab-in-group-requested(grp.id);
+                                                    root.toggle-panel("");
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if is-selected && !tg-row-ta.has-hover : VerticalLayout {
+                                        alignment: center;
+                                        Path {
+                                            width: 13px;
+                                            height: 13px;
+                                            viewbox-x: 0;
+                                            viewbox-y: 0;
+                                            viewbox-width: 24;
+                                            viewbox-height: 24;
+                                            commands: RemixIcons.check-line;
+                                            fill: Theme.island-accent(grp.color);
+                                            stroke: transparent;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Inline New Tab Group creator (zero nested modals)
+                    if root.new-group-draft-open : VerticalLayout {
+                        spacing: 8px;
+                        padding-top: 2px;
+
+                        MenuDivider {}
+
+                        SearchPillInput {
+                            text <=> root.new-group-draft-name;
+                            placeholder: "Group name (e.g., Work, Research)...";
+                            show-icon: false;
+                            clearable: true;
+                            input-height: 30px;
+                            pill-radius: Theme.radius-sm;
+                            font-size: Theme.font-ui-sm;
+                            focused => { root.focus-parent-window-requested(); }
+                            submitted(name) => {
+                                root.create-named-group-requested(name, root.new-group-draft-color, root.new-group-include-current && root.active-tab-can-group);
+                                root.new-group-draft-open = false;
+                                root.new-group-draft-name = "";
+                                root.toggle-panel("");
+                            }
+                            escaped => {
+                                root.new-group-draft-open = false;
+                            }
+                        }
+
+                        IslandColorPicker {
+                            selected-color <=> root.new-group-draft-color;
+                            show-label: false;
+                            color-selected(c) => {
+                                root.new-group-draft-color = c;
+                            }
+                        }
+
+                        if root.active-tab-can-group : Rectangle {
+                            height: 24px;
+                            background: transparent;
+
+                            inc-cur-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.new-group-include-current = !root.new-group-include-current; }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 14px;
+                                        height: 14px;
+                                        border-radius: 3px;
+                                        background: root.new-group-include-current ? Theme.accent-primary : transparent;
+                                        border-width: 1px;
+                                        border-color: root.new-group-include-current ? Theme.accent-primary : Theme.border-hairline;
+
+                                        if root.new-group-include-current : Path {
+                                            x: 2px;
+                                            y: 2px;
+                                            width: 10px;
+                                            height: 10px;
+                                            viewbox-x: 0;
+                                            viewbox-y: 0;
+                                            viewbox-width: 24;
+                                            viewbox-height: 24;
+                                            commands: RemixIcons.check-line;
+                                            fill: Theme.text-on-accent;
+                                            stroke: transparent;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: "Include current tab";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.font-xs;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            CompactActionButton {
+                                horizontal-stretch: 1;
+                                height: 28px;
+                                label: "Cancel";
+                                clicked => {
+                                    root.new-group-draft-open = false;
+                                }
+                            }
+
+                            CompactActionButton {
+                                horizontal-stretch: 1;
+                                height: 28px;
+                                label: "Create Group";
+                                primary: true;
+                                clicked => {
+                                    root.create-named-group-requested(root.new-group-draft-name, root.new-group-draft-color, root.new-group-include-current && root.active-tab-can-group);
+                                    root.new-group-draft-open = false;
+                                    root.new-group-draft-name = "";
+                                    root.toggle-panel("");
+                                }
+                            }
+                        }
+                    }
+
+                    if root.tab-group-status != "" : Text {
+                        text: root.tab-group-status;
+                        color: Theme.accent-primary;
+                        font-size: Theme.font-xs;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    if !root.new-group-draft-open : MenuDivider {}
+
+                    if !root.new-group-draft-open : HorizontalLayout {
+                        spacing: 6px;
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            height: 28px;
+                            label: "New Group";
+                            icon-commands: RemixIcons.folder-add-line;
+                            primary: true;
+                            clicked => {
+                                root.new-group-draft-name = "";
+                                root.new-group-include-current = root.active-tab-can-group;
+                                root.new-group-draft-open = true;
+                            }
+                        }
+
+                        CompactActionButton {
+                            horizontal-stretch: 1;
+                            height: 28px;
+                            label: "Auto-Group";
+                            icon-commands: RemixIcons.stack-line;
+                            clicked => {
+                                root.auto-group-tabs-requested();
+                            }
                         }
                     }
                 }
@@ -7873,6 +8371,48 @@ export component AppWindow inherits Window {
                             enabled: root.qr-share-has-image;
                             clicked => { root.save-qr-svg-requested(); }
                         }
+                    }
+                }
+            }
+        }
+
+        // Transient status toast positioned in Slint-owned top chrome so it stays visible over live CEF pages
+        if root.data-transfer-status != "" : Rectangle {
+            width: min(360px, max(120px, toast-row.preferred-width + 20px));
+            height: 26px;
+            x: root.is-fullscreen
+                ? (root.width - self.width) / 2
+                : max(8px, root.width - self.width - 148px);
+            y: root.is-fullscreen ? 12px : (Theme.top-bar-height - self.height) / 2;
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-surface;
+            border-width: Theme.border-thin;
+            border-color: Theme.accent-primary.with-alpha(0.35);
+
+            toast-row := HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 6px;
+                spacing: 6px;
+                alignment: center;
+
+                Text {
+                    text: root.data-transfer-status;
+                    color: Theme.text-primary;
+                    font-size: Theme.font-xs;
+                    font-weight: Theme.weight-medium;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    SvgIconButton {
+                        width: 16px;
+                        height: 16px;
+                        corner-radius: 8px;
+                        icon-size: 10px;
+                        icon-commands: RemixIcons.close-line;
+                        clicked => { root.data-transfer-status = ""; }
                     }
                 }
             }

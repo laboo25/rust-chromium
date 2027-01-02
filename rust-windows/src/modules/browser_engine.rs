@@ -2928,6 +2928,9 @@ enum HostActionOp {
     Print,
     InspectAt(i32, i32),
     StartDownload(String),
+    SetZoom(f64, i32),
+    ToggleDevTools,
+    OpenDevToolsKeepOpen,
 }
 
 impl HostActionOp {
@@ -3119,6 +3122,56 @@ unsafe extern "system" fn hat_execute(self_: *mut CefTask) {
                 if let Some(start_fn) = (*host).start_download {
                     let url_s = OwnedCefString::from_str(url);
                     start_fn(host, &url_s.raw);
+                }
+            }
+        }
+        HostActionOp::SetZoom(level, clamped) => {
+            if !host.is_null() {
+                if let Some(set_z) = (*host).set_zoom_level {
+                    set_z(host, *level);
+                } else if let Some(zoom_fn) = (*host).zoom {
+                    let cmd = if *clamped == 100 {
+                        1
+                    } else if *clamped > 100 {
+                        2
+                    } else {
+                        0
+                    };
+                    zoom_fn(host, cmd);
+                }
+            }
+        }
+        HostActionOp::ToggleDevTools => {
+            if !host.is_null() {
+                let already_open = (*host)
+                    .has_dev_tools
+                    .map(|f| f(host) != 0)
+                    .unwrap_or(false);
+                if already_open {
+                    if let Some(close_dt) = (*host).close_dev_tools {
+                        close_dt(host);
+                    }
+                } else {
+                    let _ = BrowserEngineModule::show_devtools_on_host(
+                        host,
+                        false,
+                        CefPoint { x: 0, y: 0 },
+                    );
+                }
+            }
+        }
+        HostActionOp::OpenDevToolsKeepOpen => {
+            if !host.is_null() {
+                let already_open = (*host)
+                    .has_dev_tools
+                    .map(|f| f(host) != 0)
+                    .unwrap_or(false);
+                if !already_open {
+                    let _ = BrowserEngineModule::show_devtools_on_host(
+                        host,
+                        false,
+                        CefPoint { x: 0, y: 0 },
+                    );
                 }
             }
         }
@@ -13130,45 +13183,27 @@ impl BrowserEngineModule {
         let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = retained.as_ptr();
         let level = percent_to_cef_zoom_level(clamped);
-        let mut applied = false;
-        unsafe {
-            if let Some(get_host) = (*browser).get_host {
-                let host = get_host(browser);
-                if !host.is_null() {
-                    if let Some(set_z) = (*host).set_zoom_level {
-                        set_z(host, level);
-                        applied = true;
-                    } else if let Some(zoom_fn) = (*host).zoom {
-                        let cmd = if clamped == 100 {
-                            1
-                        } else if clamped > 100 {
-                            2
-                        } else {
-                            0
-                        };
-                        zoom_fn(host, cmd);
-                        applied = true;
-                    }
-                    if let Some(rel) = (*host).base.release {
-                        rel(&mut (*host).base);
-                    }
-                }
-            }
-        }
-        if applied {
+        let posted = unsafe {
+            let task = AuroraHostActionTask::new_retained_raw(
+                retained.into_raw_usize(),
+                HostActionOp::SetZoom(level, clamped),
+            );
+            let raw_task = &mut (*task).raw as *mut CefTask;
+            post_cef_ui_task(raw_task)
+        };
+        if posted {
             if let Ok(mut shared) = shared_state().lock() {
                 if let Some(entry) = shared.tabs.get_mut(tab_id) {
                     entry.last_zoom_percent = Some(clamped);
                     entry.zoom_percent = None;
                     entry.zoom_sync_hold_until =
-                        Some(std::time::Instant::now() + std::time::Duration::from_millis(160));
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(220));
                 }
             }
             self.request_zoom_sync(tab_id);
         }
-        applied
+        posted
     }
 
     pub fn zoom_tab(&self, tab_id: &str, command: i32) -> bool {
@@ -13249,56 +13284,28 @@ impl BrowserEngineModule {
         let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = retained.as_ptr();
         unsafe {
-            if let Some(get_host) = (*browser).get_host {
-                let host = get_host(browser);
-                if !host.is_null() {
-                    let already_open = (*host)
-                        .has_dev_tools
-                        .map(|f| f(host) != 0)
-                        .unwrap_or(false);
-                    if !already_open {
-                        let _ = Self::show_devtools_on_host(host, false, CefPoint { x: 0, y: 0 });
-                    }
-                    if let Some(rel) = (*host).base.release {
-                        rel(&mut (*host).base);
-                    }
-                    return true;
-                }
-            }
+            let task = AuroraHostActionTask::new_retained_raw(
+                retained.into_raw_usize(),
+                HostActionOp::OpenDevToolsKeepOpen,
+            );
+            let raw_task = &mut (*task).raw as *mut CefTask;
+            post_cef_ui_task(raw_task)
         }
-        false
     }
 
     pub fn open_devtools(&self, tab_id: &str) -> bool {
         let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = retained.as_ptr();
         unsafe {
-            if let Some(get_host) = (*browser).get_host {
-                let host = get_host(browser);
-                if !host.is_null() {
-                    let already_open = (*host)
-                        .has_dev_tools
-                        .map(|f| f(host) != 0)
-                        .unwrap_or(false);
-                    if already_open {
-                        if let Some(close_dt) = (*host).close_dev_tools {
-                            close_dt(host);
-                        }
-                    } else {
-                        let _ = Self::show_devtools_on_host(host, false, CefPoint { x: 0, y: 0 });
-                    }
-                    if let Some(rel) = (*host).base.release {
-                        rel(&mut (*host).base);
-                    }
-                    return true;
-                }
-            }
+            let task = AuroraHostActionTask::new_retained_raw(
+                retained.into_raw_usize(),
+                HostActionOp::ToggleDevTools,
+            );
+            let raw_task = &mut (*task).raw as *mut CefTask;
+            post_cef_ui_task(raw_task)
         }
-        false
     }
 
     pub fn inspect_element_at(&self, tab_id: &str, x: i32, y: i32) -> bool {

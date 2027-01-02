@@ -236,12 +236,26 @@ fn sanitize_export_stem(raw: &str, fallback: &str) -> String {
     }
 }
 
+fn show_status_toast(ui: &AppWindow, weak: &slint::Weak<AppWindow>, msg: impl Into<String>) {
+    let text = msg.into();
+    let expected = text.clone();
+    ui.set_data_transfer_status(SharedString::from(text));
+    let w = weak.clone();
+    slint::Timer::single_shot(Duration::from_millis(3200), move || {
+        if let Some(u) = w.upgrade() {
+            if u.get_data_transfer_status().as_str() == expected.as_str() {
+                u.set_data_transfer_status(SharedString::from(""));
+            }
+        }
+    });
+}
+
 fn trigger_page_pdf_export(c: &AppCtx, ui: &AppWindow) {
     let Some(tab) = c.tm.active_tab() else {
         return;
     };
     if is_internal_url(&tab.url) {
-        ui.set_data_transfer_status(SharedString::from("Open a web page first to save as PDF."));
+        show_status_toast(ui, &c.app_weak, "Open a web page first to save as PDF.");
         return;
     }
     let hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
@@ -255,9 +269,9 @@ fn trigger_page_pdf_export(c: &AppCtx, ui: &AppWindow) {
         return;
     };
     if c.eng.print_page_to_pdf(&tab.id, path) {
-        ui.set_data_transfer_status(SharedString::from("Generating PDF..."));
+        show_status_toast(ui, &c.app_weak, "Generating PDF...");
     } else {
-        ui.set_data_transfer_status(SharedString::from("Could not start PDF export."));
+        show_status_toast(ui, &c.app_weak, "Could not start PDF export.");
     }
 }
 
@@ -266,7 +280,7 @@ fn trigger_page_screenshot_export(c: &AppCtx, ui: &AppWindow) {
         return;
     };
     if is_internal_url(&tab.url) {
-        ui.set_data_transfer_status(SharedString::from("Open a web page first to capture screenshot."));
+        show_status_toast(ui, &c.app_weak, "Open a web page first to capture screenshot.");
         return;
     }
     let hwnd = resolve_win32_hwnd(ui.window()).unwrap_or(0);
@@ -280,9 +294,9 @@ fn trigger_page_screenshot_export(c: &AppCtx, ui: &AppWindow) {
         return;
     };
     if c.eng.capture_page_screenshot(&tab.id, path) {
-        ui.set_data_transfer_status(SharedString::from("Capturing full-page screenshot..."));
+        show_status_toast(ui, &c.app_weak, "Capturing full-page screenshot...");
     } else {
-        ui.set_data_transfer_status(SharedString::from("Could not start screenshot capture."));
+        show_status_toast(ui, &c.app_weak, "Could not start screenshot capture.");
     }
 }
 
@@ -1981,6 +1995,7 @@ fn is_dismissible_context_panel(panel: &str) -> bool {
         "page-menu"
             | "tab-menu"
             | "tab-group-menu"
+            | "tab-groups"
             | "url-menu"
             | "reload-menu"
             | "menu"
@@ -2006,6 +2021,7 @@ fn is_toolbar_anchored_panel(panel: &str) -> bool {
         panel,
         "tab-menu"
             | "tab-group-menu"
+            | "tab-groups"
             | "url-menu"
             | "reload-menu"
             | "menu"
@@ -4946,11 +4962,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_new_tab_requested(move || {
+            let active_group = c.tm.active_group_id().filter(|gid| {
+                gid != modules::tab_manager::UNGROUPED_FILTER_ID
+            });
             if c.is_incognito_window {
-                c.tm.open_incognito_tab("aurora://start");
+                let tab = c.tm.open_incognito_tab("aurora://start");
+                if let Some(gid) = active_group.as_deref() {
+                    c.tm.add_tab_to_group(&tab.id, gid);
+                }
+            } else if let Some(gid) = active_group {
+                c.tm.open_tab_with_group("aurora://start", Some("New Tab"), Some(gid));
             } else {
                 c.tm.open_tab("aurora://start", Some("New Tab"));
             }
+            c.persist_session();
             if let Some(ui) = c.ui() {
                 if ui.get_active_panel() == "omnibox" {
                     ui.set_active_panel(SharedString::from(""));
@@ -5745,10 +5770,119 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_auto_group_tabs_requested(move || {
-            c.tm.auto_group_by_domain();
+            let (created, grouped) = c.tm.auto_group_by_domain_detailed();
             c.persist_session();
             if let Some(ui) = c.ui() {
+                let msg = if grouped == 0 {
+                    "All tabs are already organized.".to_string()
+                } else if created == 0 {
+                    format!("Added {} tab(s) to existing groups.", grouped)
+                } else {
+                    format!("Grouped {} tab(s) into {} group(s).", grouped, created)
+                };
+                ui.set_tab_group_status(SharedString::from(msg.as_str()));
+                show_status_toast(&ui, &c.app_weak, msg);
                 c.sync(&ui, false);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_select_active_group_requested(move |group_id| {
+            let gid = group_id.trim();
+            let filter = if gid.is_empty() { None } else { Some(gid) };
+            let switched_to = c.tm.set_active_group(filter);
+            c.persist_session();
+            if let Some(ui) = c.ui() {
+                ui.set_tab_scroll_offset(0.0);
+                if let Some(next_id) = switched_to {
+                    if let Some(tab) = c.tm.get_tab(&next_id) {
+                        c.nav_and_sync(&ui, &tab.id, &tab.url, false);
+                        return;
+                    }
+                }
+                c.sync(&ui, false);
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_create_named_group_requested(move |title, color, include_current| {
+            let use_tab = if include_current {
+                c.tm.active_tab()
+                    .filter(|t| !t.is_pinned)
+                    .map(|t| t.id)
+            } else {
+                None
+            };
+            let color_opt = if color.trim().is_empty() {
+                None
+            } else {
+                Some(color.as_str())
+            };
+            if let Some(group) =
+                c.tm.create_named_group(title.as_str(), color_opt, use_tab.as_deref())
+            {
+                c.persist_session();
+                if let Some(ui) = c.ui() {
+                    ui.set_tab_scroll_offset(0.0);
+                    show_status_toast(
+                        &ui,
+                        &c.app_weak,
+                        format!("Created group \"{}\".", group.title),
+                    );
+                    if let Some(active) = c.tm.active_tab() {
+                        c.nav_and_sync(&ui, &active.id, &active.url, false);
+                    } else {
+                        c.sync(&ui, false);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_move_active_tab_to_group_requested(move |group_id| {
+            let Some(active) = c.tm.active_tab() else {
+                return;
+            };
+            if active.is_pinned {
+                if let Some(ui) = c.ui() {
+                    show_status_toast(&ui, &c.app_weak, "Unpin tab first to move it into a group.");
+                }
+                return;
+            }
+            if c.tm.add_tab_to_group(&active.id, group_id.as_str()) {
+                c.persist_session();
+                if let Some(ui) = c.ui() {
+                    let gname = c
+                        .tm
+                        .get_group(group_id.as_str())
+                        .map(|g| g.title)
+                        .unwrap_or_else(|| "Group".to_string());
+                    ui.set_tab_group_status(SharedString::from(format!("Moved current tab to \"{}\".", gname)));
+                    show_status_toast(&ui, &c.app_weak, format!("Moved tab to \"{}\".", gname));
+                    c.sync(&ui, false);
+                }
+            }
+        });
+    }
+
+    {
+        let c = ctx.clone();
+        app.on_drag_reorder_visible_tab_requested(move |tab_id, target_visible_index| {
+            if target_visible_index >= 0
+                && c.tm
+                    .reorder_tab_in_visible_strip(tab_id.as_str(), target_visible_index as usize)
+            {
+                c.persist_session();
+                if let Some(ui) = c.ui() {
+                    c.sync(&ui, false);
+                }
             }
         });
     }
@@ -8353,7 +8487,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if c.tm.set_tab_sleeping(tid, true) {
                 c.eng.sleep_tab_browser(tid);
                 if let Some(ui) = c.ui() {
-                    ui.set_data_transfer_status(SharedString::from("Tab put to sleep to free memory."));
+                    show_status_toast(&ui, &c.app_weak, "Tab put to sleep to free memory.");
                     c.sync(&ui, false);
                 }
             }
@@ -8369,7 +8503,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     format!("Put {} inactive tab(s) to sleep.", count)
                 };
-                ui.set_data_transfer_status(SharedString::from(msg));
+                show_status_toast(&ui, &c.app_weak, msg);
                 c.sync(&ui, false);
             }
         });
@@ -8622,6 +8756,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_open_crash_report_panel_requested(move || {
             let report = crash_reporter::load_latest_or_live_report(APP_VERSION);
             if let Some(ui) = c.ui() {
+                c.eng.set_ui_holds_focus(true);
+                c.eng.focus_parent_window();
                 ui.set_has_crash_report(report.is_crash);
                 ui.set_crash_report_copied(false);
                 ui.set_crash_report_title(SharedString::from(report.title.as_str()));
@@ -8630,6 +8766,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_crash_report_path(SharedString::from(report.path.display().to_string()));
                 ui.set_active_panel(SharedString::from("crash-report"));
                 ui.invoke_panel_changed(SharedString::from("crash-report"));
+                sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
             }
         });
     }
@@ -9449,6 +9586,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 ((if active_panel_now == "tab-menu"
                                     || active_panel_now == "tab-group-menu"
+                                    || active_panel_now == "tab-groups"
                                     || active_panel_now == "tab-manager"
                                 {
                                     38.0
@@ -11481,6 +11619,48 @@ fn sync_ui_from_state(
         });
     }
 
+    let all_tab_items = tab_items;
+    let selected_filter = tm.active_group_id();
+    let ungrouped_cnt = tm.ungrouped_tab_count() as i32;
+    let (filter_id_s, filter_title_s, filter_color_s) = match selected_filter.as_deref() {
+        None => ("".to_string(), "Tabs".to_string(), "blue".to_string()),
+        Some(modules::tab_manager::UNGROUPED_FILTER_ID) => (
+            modules::tab_manager::UNGROUPED_FILTER_ID.to_string(),
+            "Ungrouped".to_string(),
+            "slate".to_string(),
+        ),
+        Some(gid) => {
+            if let Some(g) = groups_by_id.get(gid) {
+                (g.id.clone(), g.title.clone(), g.color.clone())
+            } else {
+                ("".to_string(), "Tabs".to_string(), "blue".to_string())
+            }
+        }
+    };
+    let tab_items: Vec<TabItemData> = all_tab_items
+        .iter()
+        .filter(|t| {
+            if t.pinned {
+                return true;
+            }
+            match filter_id_s.as_str() {
+                "" => true,
+                modules::tab_manager::UNGROUPED_FILTER_ID => t.group_id.is_empty(),
+                gid => t.group_id.as_str() == gid,
+            }
+        })
+        .cloned()
+        .collect();
+
+    ui.set_all_tab_count(all_tab_items.len() as i32);
+    ui.set_ungrouped_tab_count(ungrouped_cnt);
+    ui.set_selected_group_filter_id(SharedString::from(filter_id_s));
+    ui.set_selected_group_filter_title(SharedString::from(filter_title_s));
+    ui.set_selected_group_filter_color(SharedString::from(filter_color_s));
+    ui.set_active_tab_can_group(
+        active.as_ref().map(|t| !t.is_pinned).unwrap_or(false),
+    );
+
     let tm_epoch = tm.change_epoch();
     let mgr_q = ui.get_tab_manager_search().to_string().to_ascii_lowercase();
     let (need_mgr_tabs, need_tab_groups, need_closed_tabs) = UI_SYNC_CACHE.with(|cell| {
@@ -11622,7 +11802,7 @@ fn sync_ui_from_state(
         }
     }
     if need_mgr_tabs {
-        let manager_tab_items: Vec<TabItemData> = tab_items
+        let manager_tab_items: Vec<TabItemData> = all_tab_items
             .iter()
             .filter(|t| {
                 mgr_q.is_empty()

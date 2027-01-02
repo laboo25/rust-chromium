@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppTopBar, SurfacePanel } from './components/ReusablePrimitives';
 import {
   INITIAL_ALPHA_PHASES,
@@ -14,13 +14,16 @@ import {
   matchesHistoryEntry,
 } from './modules/HistoryViewModule';
 import { simulatorRegistry } from './registry/moduleRegistry';
-import type {
-  AlphaPhaseItem,
-  BookmarkEntry,
-  BrowserTab,
-  ChromiumExtension,
-  HistoryEntry,
-  WorkspaceViewId,
+import {
+  type AlphaPhaseItem,
+  type BookmarkEntry,
+  type BrowserTab,
+  type ChromiumExtension,
+  type HistoryEntry,
+  type IslandColor,
+  type TabGroup,
+  UNGROUPED_FILTER_ID,
+  type WorkspaceViewId,
 } from './registry/types';
 import {
   APP_DISPLAY_NAME,
@@ -35,6 +38,30 @@ import {
 } from './registry/version';
 
 const HISTORY_STORAGE_KEY = 'aurora-sim-history-v1';
+const TAB_GROUPS_STORAGE_KEY = 'aurora-sim-tab-groups-v1';
+const AUTO_GROUP_PALETTE: IslandColor[] = ['blue', 'purple', 'green', 'amber', 'rose', 'teal', 'slate'];
+
+function extractGroupDomain(url: string): string | null {
+  if (!url || isInternalUrl(url)) return null;
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, '').toLowerCase();
+    return host || null;
+  } catch {
+    return null;
+  }
+}
+
+function formatDomainGroupTitle(host: string): string {
+  const base = host.split('.')[0] ?? host;
+  return base ? base.charAt(0).toUpperCase() + base.slice(1) : host;
+}
+
+function tabMatchesFilter(tab: BrowserTab, filterId: string): boolean {
+  if (tab.pinned) return true;
+  if (!filterId) return true;
+  if (filterId === UNGROUPED_FILTER_ID) return !tab.groupId;
+  return tab.groupId === filterId;
+}
 
 const SEED_HISTORY: HistoryEntry[] = [
   {
@@ -89,6 +116,7 @@ export default function App() {
       loading: false,
       history: ['aurora://start'],
       historyIndex: 0,
+      groupId: null,
     },
     {
       id: 'tab-2',
@@ -98,9 +126,69 @@ export default function App() {
       loading: false,
       history: ['https://news.aurora.dev'],
       historyIndex: 0,
+      groupId: null,
     },
   ]);
   const [activeTabId, setActiveTabId] = useState('tab-1');
+  const [tabGroups, setTabGroups] = useState<TabGroup[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(TAB_GROUPS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.groups)) return parsed.groups;
+      }
+    } catch {
+      // Ignore storage read failure
+    }
+    return [];
+  });
+  const [activeGroupId, setActiveGroupId] = useState<string>(() => {
+    try {
+      const raw = window.localStorage.getItem(TAB_GROUPS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.activeGroupId === 'string') return parsed.activeGroupId;
+      }
+    } catch {
+      // Ignore storage read failure
+    }
+    return '';
+  });
+  const [groupStatus, setGroupStatus] = useState('');
+  const [toastMessage, setToastMessage] = useState('');
+  const toastTimerRef = useRef<number | null>(null);
+  const perGroupLastTabRef = useRef<Record<string, string>>({});
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage((curr) => (curr === msg ? '' : curr));
+      toastTimerRef.current = null;
+    }, 3200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        TAB_GROUPS_STORAGE_KEY,
+        JSON.stringify({ groups: tabGroups, activeGroupId }),
+      );
+    } catch {
+      // Ignore storage write failure
+    }
+  }, [tabGroups, activeGroupId]);
+
   const [extensions, setExtensions] =
     useState<ChromiumExtension[]>(INITIAL_EXTENSIONS);
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([
@@ -136,9 +224,62 @@ export default function App() {
     }
   }, [historyEntries]);
 
-  const handleNewTab = (url = 'aurora://start', title?: string) => {
-    const id = `tab-${Date.now().toString(36)}`;
+  useEffect(() => {
+    if (
+      activeGroupId &&
+      activeGroupId !== UNGROUPED_FILTER_ID &&
+      !tabGroups.some((g) => g.id === activeGroupId)
+    ) {
+      setActiveGroupId('');
+    }
+  }, [tabGroups, activeGroupId]);
+
+  const normalizeActiveGroup = (nextTabs: BrowserTab[], nextGroups: TabGroup[], currentFilter: string): string => {
+    if (!currentFilter) return '';
+    if (currentFilter === UNGROUPED_FILTER_ID) {
+      return nextTabs.some((t) => !t.pinned && !t.groupId) ? UNGROUPED_FILTER_ID : '';
+    }
+    return nextGroups.some((g) => g.id === currentFilter) ? currentFilter : '';
+  };
+
+  const handleSelectTab = (id: string) => {
+    setActiveTabId(id);
+    const key = activeGroupId || '__all__';
+    perGroupLastTabRef.current[key] = id;
+  };
+
+  const handleSelectActiveGroup = (filterId: string) => {
+    const prevKey = activeGroupId || '__all__';
+    perGroupLastTabRef.current[prevKey] = activeTabId;
+
+    const nextFilter = normalizeActiveGroup(tabs, tabGroups, filterId);
+    setActiveGroupId(nextFilter);
+    setGroupStatus('');
+
+    const visible = tabs.filter((t) => tabMatchesFilter(t, nextFilter));
+    if (visible.length === 0) return;
+    if (visible.some((t) => t.id === activeTabId)) return;
+
+    const remembered = perGroupLastTabRef.current[nextFilter || '__all__'];
+    const target =
+      visible.find((t) => t.id === remembered) ??
+      visible.find((t) => !t.pinned) ??
+      visible[0];
+    if (target) {
+      setActiveTabId(target.id);
+    }
+  };
+
+  const handleNewTab = (url = 'aurora://start', title?: string, explicitGroupId?: string | null) => {
+    const id = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const resolvedTitle = title ?? deriveTitleFromUrl(url);
+    const targetGroupId =
+      explicitGroupId !== undefined
+        ? explicitGroupId
+        : activeGroupId && activeGroupId !== UNGROUPED_FILTER_ID
+          ? activeGroupId
+          : null;
+
     setTabs((prev) => [
       ...prev,
       {
@@ -149,26 +290,228 @@ export default function App() {
         loading: false,
         history: [url],
         historyIndex: 0,
+        groupId: targetGroupId,
       },
     ]);
     setActiveTabId(id);
+    if (targetGroupId) {
+      perGroupLastTabRef.current[targetGroupId] = id;
+    } else if (!activeGroupId || activeGroupId === UNGROUPED_FILTER_ID) {
+      perGroupLastTabRef.current[activeGroupId || '__all__'] = id;
+    }
   };
 
   const handleCloseTab = (id: string) => {
     if (tabs.length <= 1) return;
+    const prevVisible = tabs.filter((t) => tabMatchesFilter(t, activeGroupId));
+    const visIdx = prevVisible.findIndex((t) => t.id === id);
     const idx = tabs.findIndex((t) => t.id === id);
     const next = tabs.filter((t) => t.id !== id);
     setTabs(next);
+
+    const nextFilter = normalizeActiveGroup(next, tabGroups, activeGroupId);
+    if (nextFilter !== activeGroupId) setActiveGroupId(nextFilter);
+
     if (activeTabId === id && next.length > 0) {
-      const fallback = next[Math.min(Math.max(idx, 0), next.length - 1)];
-      setActiveTabId(fallback.id);
+      const nextVisible = next.filter((t) => tabMatchesFilter(t, nextFilter));
+      if (nextVisible.length > 0) {
+        const fallback = nextVisible[Math.min(Math.max(visIdx, 0), nextVisible.length - 1)];
+        setActiveTabId(fallback.id);
+      } else {
+        const fallback = next[Math.min(Math.max(idx, 0), next.length - 1)];
+        setActiveTabId(fallback.id);
+      }
     }
   };
 
   const handleTogglePinTab = (id: string) => {
     setTabs((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, pinned: !t.pinned } : t)),
+      prev.map((t) => (t.id === id ? { ...t, pinned: !t.pinned, groupId: !t.pinned ? null : t.groupId } : t)),
     );
+  };
+
+  const handleCreateNamedGroup = (title: string, color: IslandColor, includeCurrent: boolean) => {
+    const cleaned = title.trim();
+    if (!cleaned) return;
+    const groupId = `grp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const nextGroup: TabGroup = { id: groupId, title: cleaned, color, collapsed: false };
+    const active = tabs.find((t) => t.id === activeTabId);
+    const canMoveCurrent = includeCurrent && active && !active.pinned;
+
+    setTabGroups((prev) => [...prev, nextGroup]);
+    if (canMoveCurrent && active) {
+      setTabs((prev) => prev.map((t) => (t.id === active.id ? { ...t, groupId } : t)));
+      perGroupLastTabRef.current[groupId] = active.id;
+    }
+    setActiveGroupId(groupId);
+    const msg = canMoveCurrent
+      ? `Created "${cleaned}" with current tab`
+      : `Created group "${cleaned}"`;
+    setGroupStatus(msg);
+    showToast(msg);
+  };
+
+  const handleRenameGroup = (groupId: string, title: string) => {
+    const cleaned = title.trim();
+    if (!cleaned) return;
+    setTabGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, title: cleaned } : g)));
+    setGroupStatus(`Renamed group to "${cleaned}"`);
+  };
+
+  const handleSetGroupColor = (groupId: string, color: IslandColor) => {
+    setTabGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, color } : g)));
+  };
+
+  const handleMoveTabToGroup = (tabId: string, groupId: string | null) => {
+    const targetTab = tabs.find((t) => t.id === tabId);
+    if (!targetTab || targetTab.pinned) return;
+
+    const nextTabs = tabs.map((t) => (t.id === tabId ? { ...t, groupId } : t));
+    setTabs(nextTabs);
+
+    const nextFilter = normalizeActiveGroup(nextTabs, tabGroups, activeGroupId);
+    if (nextFilter !== activeGroupId) setActiveGroupId(nextFilter);
+
+    if (groupId) {
+      const grp = tabGroups.find((g) => g.id === groupId);
+      const msg = grp ? `Moved tab to "${grp.title}"` : 'Moved tab to group';
+      setGroupStatus(msg);
+      showToast(msg);
+    } else {
+      setGroupStatus('Removed tab from group');
+      showToast('Removed tab from group');
+    }
+  };
+
+  const handleUngroup = (groupId: string) => {
+    const grp = tabGroups.find((g) => g.id === groupId);
+    const nextGroups = tabGroups.filter((g) => g.id !== groupId);
+    const nextTabs = tabs.map((t) => (t.groupId === groupId ? { ...t, groupId: null } : t));
+    setTabGroups(nextGroups);
+    setTabs(nextTabs);
+    if (activeGroupId === groupId) setActiveGroupId('');
+    const msg = grp ? `Ungrouped "${grp.title}"` : 'Ungrouped tabs';
+    setGroupStatus(msg);
+    showToast(msg);
+  };
+
+  const handleCloseGroup = (groupId: string) => {
+    const grp = tabGroups.find((g) => g.id === groupId);
+    const remainingTabs = tabs.filter((t) => t.pinned || t.groupId !== groupId);
+    const nextGroups = tabGroups.filter((g) => g.id !== groupId);
+
+    if (remainingTabs.length === 0) {
+      const freshId = `tab-${Date.now().toString(36)}`;
+      setTabs([
+        {
+          id: freshId,
+          title: 'Aurora Start',
+          url: 'aurora://start',
+          pinned: false,
+          loading: false,
+          history: ['aurora://start'],
+          historyIndex: 0,
+          groupId: null,
+        },
+      ]);
+      setActiveTabId(freshId);
+    } else {
+      setTabs(remainingTabs);
+      if (!remainingTabs.some((t) => t.id === activeTabId)) {
+        setActiveTabId(remainingTabs[0].id);
+      }
+    }
+    setTabGroups(nextGroups);
+    if (activeGroupId === groupId) setActiveGroupId('');
+    const msg = grp ? `Closed group "${grp.title}"` : 'Closed group';
+    setGroupStatus(msg);
+    showToast(msg);
+  };
+
+  const handleAutoGroup = () => {
+    const byDomain = new Map<string, string[]>();
+    for (const tab of tabs) {
+      if (tab.pinned || tab.groupId) continue;
+      const host = extractGroupDomain(tab.url);
+      if (!host) continue;
+      const list = byDomain.get(host) ?? [];
+      list.push(tab.id);
+      byDomain.set(host, list);
+    }
+
+    const candidates = Array.from(byDomain.entries()).filter(([, ids]) => ids.length >= 2);
+    if (candidates.length === 0) {
+      const msg = 'Need 2+ ungrouped tabs from the same site to auto-group';
+      setGroupStatus(msg);
+      showToast(msg);
+      return;
+    }
+
+    const newGroups: TabGroup[] = [];
+    const tabGroupAssignments = new Map<string, string>();
+    let colorIdx = tabGroups.length;
+    let groupedTabs = 0;
+
+    for (const [host, ids] of candidates) {
+      const existing = tabGroups.find(
+        (g) => g.title.toLowerCase() === formatDomainGroupTitle(host).toLowerCase(),
+      );
+      let gid: string;
+      if (existing) {
+        gid = existing.id;
+      } else {
+        gid = `grp-${Date.now().toString(36)}-${colorIdx}`;
+        newGroups.push({
+          id: gid,
+          title: formatDomainGroupTitle(host),
+          color: AUTO_GROUP_PALETTE[colorIdx % AUTO_GROUP_PALETTE.length],
+          collapsed: false,
+        });
+        colorIdx += 1;
+      }
+      for (const tid of ids) {
+        tabGroupAssignments.set(tid, gid);
+        groupedTabs += 1;
+      }
+    }
+
+    if (newGroups.length > 0) {
+      setTabGroups((prev) => [...prev, ...newGroups]);
+    }
+    setTabs((prev) =>
+      prev.map((t) => {
+        const assigned = tabGroupAssignments.get(t.id);
+        return assigned ? { ...t, groupId: assigned } : t;
+      }),
+    );
+    const msg = `Auto-grouped ${groupedTabs} tabs into ${candidates.length} ${candidates.length === 1 ? 'group' : 'groups'}`;
+    setGroupStatus(msg);
+    showToast(msg);
+  };
+
+  const handleReorderTabInVisibleStrip = (tabId: string, targetVisibleIndex: number) => {
+    setTabs((prev) => {
+      const visible = prev.filter((t) => tabMatchesFilter(t, activeGroupId));
+      const srcVisIdx = visible.findIndex((t) => t.id === tabId);
+      if (srcVisIdx === -1) return prev;
+      const clampedTargetVis = Math.max(0, Math.min(targetVisibleIndex, visible.length - 1));
+      if (srcVisIdx === clampedTargetVis) return prev;
+
+      const srcTab = visible[srcVisIdx];
+      const targetTab = visible[clampedTargetVis];
+      if (!srcTab || !targetTab || srcTab.pinned !== targetTab.pinned) return prev;
+
+      const srcRealIdx = prev.findIndex((t) => t.id === srcTab.id);
+      const targetRealIdx = prev.findIndex((t) => t.id === targetTab.id);
+      if (srcRealIdx === -1 || targetRealIdx === -1) return prev;
+
+      const next = [...prev];
+      const [moved] = next.splice(srcRealIdx, 1);
+      const finalMoved: BrowserTab =
+        !activeGroupId && !moved.pinned ? { ...moved, groupId: targetTab.groupId ?? null } : moved;
+      next.splice(targetRealIdx, 0, finalMoved);
+      return next;
+    });
   };
 
   const handleNavigate = (url: string) => {
@@ -341,16 +684,29 @@ export default function App() {
       render: () => (
         <BrowserSimulatorModule
           tabs={tabs}
+          tabGroups={tabGroups}
+          activeGroupId={activeGroupId}
+          groupStatus={groupStatus}
+          toastMessage={toastMessage}
           activeTabId={activeTabId}
           extensions={extensions}
           bookmarks={bookmarks}
           historyEntries={historyEntries}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((prev) => !prev)}
-          onSelectTab={setActiveTabId}
+          onSelectTab={handleSelectTab}
           onNewTab={handleNewTab}
           onCloseTab={handleCloseTab}
           onTogglePinTab={handleTogglePinTab}
+          onSelectActiveGroup={handleSelectActiveGroup}
+          onCreateGroup={handleCreateNamedGroup}
+          onRenameGroup={handleRenameGroup}
+          onSetGroupColor={handleSetGroupColor}
+          onMoveTabToGroup={handleMoveTabToGroup}
+          onUngroup={handleUngroup}
+          onCloseGroup={handleCloseGroup}
+          onAutoGroup={handleAutoGroup}
+          onReorderTabInVisibleStrip={handleReorderTabInVisibleStrip}
           onNavigate={handleNavigate}
           onGoBack={handleGoBack}
           onGoForward={handleGoForward}
@@ -443,7 +799,19 @@ export default function App() {
         />
       ),
     });
-  }, [tabs, activeTabId, extensions, bookmarks, historyEntries, darkMode, alphaPhases]);
+  }, [
+    tabs,
+    tabGroups,
+    activeGroupId,
+    groupStatus,
+    toastMessage,
+    activeTabId,
+    extensions,
+    bookmarks,
+    historyEntries,
+    darkMode,
+    alphaPhases,
+  ]);
 
   const registeredModules = simulatorRegistry.list();
   const currentModule = simulatorRegistry.get(activeView);

@@ -69,6 +69,21 @@
 
   --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.025);
   --shadow-popup: 0 2px 5px rgba(0, 0, 0, 0.035);
+
+  --island-blue: #007aff;
+  --island-purple: #af52de;
+  --island-green: #28a745;
+  --island-amber: #ff9500;
+  --island-rose: #ff2d55;
+  --island-teal: #00a8b5;
+  --island-slate: #6e6e73;
+  --island-blue-tint: rgba(0, 122, 255, 0.14);
+  --island-purple-tint: rgba(175, 82, 222, 0.14);
+  --island-green-tint: rgba(40, 167, 69, 0.14);
+  --island-amber-tint: rgba(255, 149, 0, 0.14);
+  --island-rose-tint: rgba(255, 45, 85, 0.14);
+  --island-teal-tint: rgba(0, 168, 181, 0.14);
+  --island-slate-tint: rgba(110, 110, 115, 0.14);
 }
 
 .dark {
@@ -107,6 +122,21 @@
 
   --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.07);
   --shadow-popup: 0 2px 5px rgba(0, 0, 0, 0.11);
+
+  --island-blue: #0a84ff;
+  --island-purple: #bf5af2;
+  --island-green: #30d158;
+  --island-amber: #ff9f0a;
+  --island-rose: #ff375f;
+  --island-teal: #40c8e0;
+  --island-slate: #8e8e93;
+  --island-blue-tint: rgba(10, 132, 255, 0.20);
+  --island-purple-tint: rgba(191, 90, 242, 0.18);
+  --island-green-tint: rgba(48, 209, 88, 0.16);
+  --island-amber-tint: rgba(255, 159, 10, 0.16);
+  --island-rose-tint: rgba(255, 55, 95, 0.18);
+  --island-teal-tint: rgba(64, 200, 224, 0.18);
+  --island-slate-tint: rgba(142, 142, 147, 0.20);
 }
 
 @layer base {
