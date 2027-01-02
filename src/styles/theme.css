@@ -48,6 +48,7 @@
   --radius-sm: 7px;
   --radius-md: 11px;
   --radius-lg: 14px;
+  --radius-window: 8px;
   --radius-pill: 999px;
 
   --space-xs: 4px;
@@ -231,4 +232,12 @@
 
 .shadow-token-popup {
   box-shadow: var(--shadow-popup);
+}
+
+.window-shell-rounded {
+  border-radius: var(--radius-window);
+}
+
+.window-shell-flat {
+  border-radius: 0;
 }

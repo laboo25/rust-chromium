@@ -185,12 +185,23 @@ export function IconActionButton({
 interface SurfacePanelProps {
   children: React.ReactNode;
   className?: string;
+  radius?: 'panel' | 'window' | 'none';
 }
 
-export function SurfacePanel({ children, className = '' }: SurfacePanelProps) {
+export function SurfacePanel({
+  children,
+  className = '',
+  radius = 'panel',
+}: SurfacePanelProps) {
+  const radiusClass =
+    radius === 'window'
+      ? 'window-shell-rounded'
+      : radius === 'none'
+        ? 'window-shell-flat'
+        : 'rounded-xl';
   return (
     <section
-      className={`rounded-xl border border-hairline bg-surface ${className}`}
+      className={`${radiusClass} border border-hairline bg-surface ${className}`}
     >
       {children}
     </section>

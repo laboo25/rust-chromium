@@ -96,10 +96,10 @@ export component AppWindow inherits Window {
     preferred-height: 840px;
     min-width: 680px;
     min-height: 460px;
-    background: Theme.bg-canvas;
+    background: Theme.bg-chrome;
     forward-focus: root-scope;
 
-    in-out property <string> app-version: "v0.16.8";
+    in-out property <string> app-version: "v0.16.12";
     private property <length> window-border-size: (root.is-maximized || root.is-fullscreen) ? 0px : 5px;
     private property <bool> cmd-palette-focus-pending: false;
     in-out property <bool> is-incognito-window: false;
@@ -429,6 +429,7 @@ export component AppWindow inherits Window {
     out property <float> popup-rect-w: root.has-visible-popup ? popup-card.width / 1px : 0.0;
     out property <float> popup-rect-h: root.has-visible-popup ? popup-card.height / 1px : 0.0;
     out property <float> popup-rect-r: Theme.radius-popup / 1px;
+    out property <float> window-radius: Theme.radius-window / 1px;
     out property <bool> has-ext-popup-view: root.active-panel == "ext-popup" && root.active-ext-popup-has-html;
     private property <length> ext-popup-card-height: min(max(165px, root.height - 92px), min(max(165px, root.active-ext-popup-height + 45px), 645px));
     out property <float> ext-popup-view-x: root.has-ext-popup-view ? (popup-card.x / 1px + 1.0) : 0.0;
@@ -973,8 +974,10 @@ export component AppWindow inherits Window {
             width: 100%;
             height: 100%;
             background: Theme.bg-chrome;
-            border-width: (root.is-maximized || root.is-fullscreen) ? 0px : 1px;
+            border-radius: (root.is-maximized || root.is-fullscreen) ? 0px : Theme.radius-window;
+            border-width: (root.is-maximized || root.is-fullscreen) ? 0px : Theme.border-thin;
             border-color: Theme.border-hairline;
+            clip: true;
 
             VerticalLayout {
                 padding-top: 0px;
@@ -988,7 +991,7 @@ export component AppWindow inherits Window {
                 visible: !root.is-fullscreen;
                 height: root.is-fullscreen ? 0px : Theme.top-bar-height;
                 clip: true;
-                background: Theme.bg-chrome;
+                background: transparent;
 
                 HorizontalLayout {
                     x: 0px;
@@ -2959,8 +2962,8 @@ export component AppWindow inherits Window {
             background: transparent;
 
             Rectangle {
-                x: 5px;
-                y: 5px;
+                x: 3px;
+                y: 3px;
                 width: 3px;
                 height: 3px;
                 border-radius: Theme.radius-xs-dot;
@@ -3704,6 +3707,31 @@ export component AppWindow inherits Window {
                             label: "Restore";
                             icon-commands: RemixIcons.arrow-go-back-line;
                             clicked => { root.reopen-closed-tab-requested(); }
+                        }
+
+                        SvgIconButton {
+                            width: 28px;
+                            height: 28px;
+                            corner-radius: 14px;
+                            icon-size: 14px;
+                            icon-commands: RemixIcons.pause-line;
+                            clicked => {
+                                root.toggle-panel("");
+                                root.sleep-inactive-tabs-requested();
+                            }
+                        }
+
+                        SvgIconButton {
+                            width: 28px;
+                            height: 28px;
+                            corner-radius: 14px;
+                            icon-size: 14px;
+                            icon-commands: RemixIcons.side-bar-line;
+                            active: root.vertical-tabs;
+                            clicked => {
+                                root.toggle-vertical-tabs-requested();
+                                root.toggle-panel("");
+                            }
                         }
                     }
 
@@ -5149,6 +5177,17 @@ export component AppWindow inherits Window {
                                 root.toggle-panel("");
                             }
                         }
+                        MenuRowButton {
+                            compact: true;
+                            icon-commands: RemixIcons.checkbox-blank-line;
+                            title: "Select all";
+                            shortcut: "Ctrl+A";
+                            enabled: root.ctx-can-select-all;
+                            clicked => {
+                                root.page-menu-edit-cmd-requested("select_all");
+                                root.toggle-panel("");
+                            }
+                        }
                         if !root.ctx-has-link && !root.ctx-has-image : MenuDivider {}
                         if !root.ctx-has-link && !root.ctx-has-image : MenuRowButton {
                             compact: true;
@@ -6073,6 +6112,14 @@ export component AppWindow inherits Window {
                         }
                         CompactActionButton {
                             height: 26px;
+                            label: "Autofill";
+                            clicked => {
+                                root.toggle-panel("");
+                                root.navigate-requested(Theme.url-autofill);
+                            }
+                        }
+                        CompactActionButton {
+                            height: 26px;
                             primary: true;
                             label: "Manage...";
                             clicked => {
@@ -6948,7 +6995,7 @@ export component AppWindow inherits Window {
                     }
 
                     ScrollView {
-                        height: min(640px, max(240px, root.height - (root.is-incognito-window ? 132px : 102px)));
+                        height: min(490px, max(220px, root.height - (root.is-incognito-window ? 132px : 102px)));
 
                         VerticalLayout {
                             spacing: 1px;
@@ -7006,68 +7053,10 @@ export component AppWindow inherits Window {
                                     root.toggle-panel("");
                                 }
                             }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.stack-line;
-                                title: "Tab Manager & Islands";
-                                shortcut: "Ctrl+Shift+A";
-                                clicked => {
-                                    root.toggle-panel("tab-manager");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.checkbox-multiple-blank-line;
-                                title: "Duplicate Current Tab";
-                                clicked => {
-                                    root.duplicate-tab-requested();
-                                    root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.layout-column-line;
-                                title: root.split-tabs-enabled ? "Exit Split Screen" : "Split Screen View";
-                                active: root.split-tabs-enabled;
-                                clicked => {
-                                    root.toggle-split-tabs-requested();
-                                    root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.side-bar-line;
-                                title: root.vertical-tabs ? "Use Horizontal Tabs" : "Use Vertical Tabs";
-                                shortcut: "Ctrl+Shift+V";
-                                active: root.vertical-tabs;
-                                clicked => {
-                                    root.toggle-vertical-tabs-requested();
-                                    root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.command-line;
-                                title: "Command Palette";
-                                shortcut: "Ctrl+K";
-                                clicked => {
-                                    root.open-command-palette-requested();
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.cpu-line;
-                                title: "Browser Task Manager";
-                                shortcut: "Shift+Esc";
-                                clicked => {
-                                    root.toggle-panel("");
-                                    root.open-task-manager-requested();
-                                }
-                            }
 
                             MenuDivider {}
 
-                            // Section 2: Borderless Inline Zoom Row + Fullscreen
+                            // Section 2: Inline Zoom Row + Fullscreen
                             HorizontalLayout {
                                 height: 30px;
                                 padding-left: 8px;
@@ -7167,122 +7156,9 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            // Section 2b: Clean Borderless Window Presets
-                            VerticalLayout {
-                                spacing: 4px;
-                                padding-top: 2px;
-                                padding-bottom: 4px;
-
-                                HorizontalLayout {
-                                    height: 24px;
-                                    padding-left: 8px;
-                                    padding-right: 4px;
-                                    spacing: 8px;
-
-                                    Rectangle {
-                                        width: 16px;
-                                        background: transparent;
-
-                                        Path {
-                                            width: 14px;
-                                            height: 14px;
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            viewbox-x: 0;
-                                            viewbox-y: 0;
-                                            viewbox-width: 24;
-                                            viewbox-height: 24;
-                                            commands: RemixIcons.window-line;
-                                            fill: Theme.text-secondary;
-                                            stroke: transparent;
-                                        }
-                                    }
-
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: "Window";
-                                        color: Theme.text-primary;
-                                        font-size: Theme.font-ui-sm;
-                                        font-weight: Theme.weight-medium;
-                                        vertical-alignment: center;
-                                    }
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        SvgIconButton {
-                                            width: 24px;
-                                            height: 24px;
-                                            corner-radius: Theme.radius-sm;
-                                            icon-size: 12px;
-                                            icon-commands: root.is-maximized ? RemixIcons.checkbox-multiple-blank-line : RemixIcons.checkbox-blank-line;
-                                            active: root.is-maximized;
-                                            clicked => {
-                                                root.resize-window-preset-requested("maximize");
-                                                root.toggle-panel("");
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Rectangle {
-                                    height: 28px;
-                                    border-radius: Theme.radius-sm;
-                                    background: Theme.bg-surface-hover;
-
-                                    HorizontalLayout {
-                                        padding: 2px;
-                                        spacing: 2px;
-
-                                        CompactActionButton {
-                                            horizontal-stretch: 1;
-                                            height: 24px;
-                                            borderless: true;
-                                            label: "Compact";
-                                            clicked => {
-                                                root.resize-window-preset-requested("compact");
-                                                root.toggle-panel("");
-                                            }
-                                        }
-
-                                        CompactActionButton {
-                                            horizontal-stretch: 1;
-                                            height: 24px;
-                                            borderless: true;
-                                            label: "Default";
-                                            clicked => {
-                                                root.resize-window-preset-requested("default");
-                                                root.toggle-panel("");
-                                            }
-                                        }
-
-                                        CompactActionButton {
-                                            horizontal-stretch: 1;
-                                            height: 24px;
-                                            borderless: true;
-                                            label: "Left";
-                                            clicked => {
-                                                root.resize-window-preset-requested("half-left");
-                                                root.toggle-panel("");
-                                            }
-                                        }
-
-                                        CompactActionButton {
-                                            horizontal-stretch: 1;
-                                            height: 24px;
-                                            borderless: true;
-                                            label: "Right";
-                                            clicked => {
-                                                root.resize-window-preset-requested("half-right");
-                                                root.toggle-panel("");
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
                             MenuDivider {}
 
-                            // Section 3: Page Tools (Find, Print, Mute Audio)
+                            // Section 3: Page Actions (not duplicated in URL bar or toolbar)
                             MenuRowButton {
                                 compact: true;
                                 icon-commands: RemixIcons.search-line;
@@ -7337,62 +7213,10 @@ export component AppWindow inherits Window {
                                     root.capture-screenshot-requested();
                                 }
                             }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.pause-line;
-                                title: "Sleep Inactive Tabs";
-                                shortcut: "Alt+S";
-                                clicked => {
-                                    root.toggle-panel("");
-                                    root.sleep-inactive-tabs-requested();
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.translate-2;
-                                title: "Translate Page";
-                                shortcut: "Alt+T";
-                                enabled: !root.is-internal-page;
-                                clicked => {
-                                    root.toggle-panel("");
-                                    root.translate-page-requested();
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.qr-code-line;
-                                title: "Share QR Code...";
-                                shortcut: "Alt+Shift+Q";
-                                enabled: !root.is-internal-page;
-                                clicked => {
-                                    root.open-qr-share-requested();
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: root.active-tab-muted ? RemixIcons.volume-up-line : RemixIcons.volume-mute-line;
-                                title: root.active-tab-muted ? "Unmute Current Tab" : "Mute Current Tab";
-                                enabled: !root.is-internal-page;
-                                clicked => {
-                                    root.toggle-mute-active-tab-requested();
-                                    root.toggle-panel("");
-                                }
-                            }
 
                             MenuDivider {}
 
-                            // Section 4: Browser Libraries & Extensions
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: root.is-bookmarked ? RemixIcons.star-fill : RemixIcons.star-line;
-                                title: root.is-bookmarked ? "Remove Bookmark" : "Bookmark This Page";
-                                active: root.is-bookmarked;
-                                enabled: !root.is-internal-page;
-                                clicked => {
-                                    root.toggle-bookmark-requested();
-                                    root.toggle-panel("");
-                                }
-                            }
+                            // Section 4: Bookmarks, Tools, Settings & Exit
                             MenuRowButton {
                                 compact: true;
                                 icon-commands: RemixIcons.star-line;
@@ -7405,76 +7229,21 @@ export component AppWindow inherits Window {
                             }
                             MenuRowButton {
                                 compact: true;
-                                icon-commands: RemixIcons.key-2-line;
-                                title: "Passwords";
-                                shortcut: "Ctrl+Shift+L";
+                                icon-commands: RemixIcons.command-line;
+                                title: "Command Palette";
+                                shortcut: "Ctrl+K";
                                 clicked => {
-                                    root.navigate-requested(Theme.url-passwords);
-                                    root.toggle-panel("");
+                                    root.open-command-palette-requested();
                                 }
                             }
                             MenuRowButton {
                                 compact: true;
-                                icon-commands: RemixIcons.file-text-line;
-                                title: "Autofill Vault";
-                                shortcut: "Alt+Shift+A";
+                                icon-commands: RemixIcons.cpu-line;
+                                title: "Task Manager";
+                                shortcut: "Shift+Esc";
                                 clicked => {
-                                    root.navigate-requested(Theme.url-autofill);
                                     root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.history-line;
-                                title: "History";
-                                shortcut: "Ctrl+H";
-                                clicked => {
-                                    root.navigate-requested(Theme.url-history);
-                                    root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.download-2-line;
-                                title: "Downloads";
-                                shortcut: "Ctrl+J";
-                                clicked => {
-                                    root.navigate-requested(Theme.url-downloads);
-                                    root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.puzzle-line;
-                                title: "Extensions Manager";
-                                shortcut: "Ctrl+Shift+E";
-                                clicked => {
-                                    root.navigate-requested(Theme.url-extensions);
-                                    root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.store-2-line;
-                                title: "Aurora Extension Store";
-                                clicked => {
-                                    root.navigate-requested(Theme.url-store);
-                                    root.toggle-panel("");
-                                }
-                            }
-
-                            MenuDivider {}
-
-                            // Section 5: Developer Tools, Settings, Theme & Exit
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.code-s-slash-line;
-                                title: "View Page Source";
-                                shortcut: "Ctrl+U";
-                                enabled: !root.is-internal-page;
-                                clicked => {
-                                    root.view-source-requested();
-                                    root.toggle-panel("");
+                                    root.open-task-manager-requested();
                                 }
                             }
                             MenuRowButton {
@@ -7488,36 +7257,11 @@ export component AppWindow inherits Window {
                                     root.toggle-panel("");
                                 }
                             }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.shield-check-line;
-                                title: "Site Data & Cookies";
-                                clicked => {
-                                    root.navigate-requested(Theme.url-site-data);
-                                    root.toggle-panel("");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.delete-bin-line;
-                                title: "Clear Browsing Data...";
-                                clicked => {
-                                    root.toggle-panel("clear-history");
-                                }
-                            }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.palette-line;
-                                title: "Customize Home Page...";
-                                clicked => {
-                                    root.toggle-panel("customize");
-                                }
-                            }
-                            MenuRowButton {
+                            if root.has-crash-report : MenuRowButton {
                                 compact: true;
                                 icon-commands: RemixIcons.error-warning-line;
-                                title: root.has-crash-report ? "Crash Report / Error Log (!)" : "Crash Report / Error Log";
-                                danger: root.has-crash-report;
+                                title: "Crash Report (!)";
+                                danger: true;
                                 clicked => {
                                     root.open-crash-report-panel-requested();
                                 }
@@ -7532,27 +7276,7 @@ export component AppWindow inherits Window {
                                     root.toggle-panel("");
                                 }
                             }
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.palette-line;
-                                title: Theme.dark-mode ? "Switch to Light Theme" : "Switch to Dark Theme";
-                                clicked => {
-                                    root.toggle-theme-requested();
-                                    root.toggle-panel("");
-                                }
-                            }
                             MenuDivider {}
-                            MenuRowButton {
-                                compact: true;
-                                icon-commands: RemixIcons.close-circle-line;
-                                title: "Close Current Tab";
-                                shortcut: "Ctrl+W";
-                                danger: true;
-                                clicked => {
-                                    root.close-active-tab-requested();
-                                    root.toggle-panel("");
-                                }
-                            }
                             MenuRowButton {
                                 compact: true;
                                 icon-commands: RemixIcons.close-line;

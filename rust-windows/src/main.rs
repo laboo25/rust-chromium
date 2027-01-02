@@ -1436,6 +1436,136 @@ fn resolve_win32_hwnd(window: &slint::Window) -> Option<isize> {
 }
 
 #[cfg(target_os = "windows")]
+fn apply_window_corner_radius(
+    hwnd: isize,
+    rounded: bool,
+    radius_logical: f32,
+    scale: f32,
+    w_px: i32,
+    h_px: i32,
+) {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ};
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: HWND,
+            dw_attribute: u32,
+            pv_attribute: *const c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWCP_ROUND: u32 = 2;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
+
+    thread_local! {
+        static DWM_ROUND_SUPPORTED: RefCell<Option<bool>> = RefCell::new(None);
+        static LAST_DWM_STATE: RefCell<HashMap<isize, bool>> = RefCell::new(HashMap::new());
+        static LAST_RGN_STATE: RefCell<HashMap<isize, (bool, i32, i32, i32)>> =
+            RefCell::new(HashMap::new());
+    }
+
+    if hwnd == 0 {
+        return;
+    }
+
+    // Prefer native Windows 11 DWM rounded corners (hardware anti-aliased + native shadow).
+    let dwm_known_unsupported = DWM_ROUND_SUPPORTED.with(|s| *s.borrow()) == Some(false);
+    if !dwm_known_unsupported {
+        let same_dwm = LAST_DWM_STATE.with(|m| m.borrow().get(&hwnd).copied() == Some(rounded));
+        if same_dwm && DWM_ROUND_SUPPORTED.with(|s| *s.borrow()) == Some(true) {
+            return;
+        }
+        let pref: u32 = if rounded {
+            DWMWCP_ROUND
+        } else {
+            DWMWCP_DONOTROUND
+        };
+        let hr = unsafe {
+            DwmSetWindowAttribute(
+                hwnd as HWND,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&pref as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        if hr == 0 {
+            // Suppress extra OS frame stroke so only Slint's theme-matched hairline border renders.
+            let border_color: u32 = DWMWA_COLOR_NONE;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd as HWND,
+                    DWMWA_BORDER_COLOR,
+                    (&border_color as *const u32).cast::<c_void>(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+            DWM_ROUND_SUPPORTED.with(|s| *s.borrow_mut() = Some(true));
+            LAST_DWM_STATE.with(|m| {
+                m.borrow_mut().insert(hwnd, rounded);
+            });
+            return;
+        }
+        DWM_ROUND_SUPPORTED.with(|s| *s.borrow_mut() = Some(false));
+    }
+
+    // Windows 10 fallback: clip the top-level HWND to a rounded rectangle when restored.
+    let r_px = (radius_logical.max(0.0) * scale.max(1.0)).round() as i32;
+    let cw = w_px.max(1);
+    let ch = h_px.max(1);
+    let next_state = (rounded, cw, ch, r_px);
+    let unchanged = LAST_RGN_STATE.with(|m| m.borrow().get(&hwnd).copied() == Some(next_state));
+    if unchanged {
+        return;
+    }
+    LAST_RGN_STATE.with(|m| {
+        m.borrow_mut().insert(hwnd, next_state);
+    });
+    unsafe {
+        if rounded && r_px > 0 {
+            let diam = r_px.saturating_mul(2).min(cw).min(ch);
+            let rgn = CreateRoundRectRgn(0, 0, cw.saturating_add(1), ch.saturating_add(1), diam, diam);
+            if !rgn.is_null() && SetWindowRgn(hwnd as HWND, rgn, 1) == 0 {
+                DeleteObject(rgn as HGDIOBJ);
+            }
+        } else {
+            SetWindowRgn(hwnd as HWND, std::ptr::null_mut(), 1);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_window_corner_radius(
+    _hwnd: isize,
+    _rounded: bool,
+    _radius_logical: f32,
+    _scale: f32,
+    _w_px: i32,
+    _h_px: i32,
+) {
+}
+
+fn sync_window_corner_radius(ui: &AppWindow, override_size: Option<(i32, i32)>) {
+    if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
+        let rounded = !ui.get_is_maximized() && !ui.get_is_fullscreen();
+        let scale = ui.window().scale_factor().max(1.0);
+        let (w_px, h_px) = override_size.unwrap_or_else(|| {
+            let sz = ui.window().size();
+            (sz.width as i32, sz.height as i32)
+        });
+        apply_window_corner_radius(hwnd, rounded, ui.get_window_radius(), scale, w_px, h_px);
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn monitor_work_area_for_hwnd(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Gdi::{
@@ -2145,6 +2275,7 @@ fn sync_cef_viewport_for_active_tab_with_size(
     eng: &BrowserEngineModule,
     override_size: Option<(i32, i32)>,
 ) {
+    sync_window_corner_radius(ui, override_size);
     if let Some(hwnd) = resolve_win32_hwnd(ui.window()) {
         if let Some(active) = tm.active_tab() {
             let cef_ready = eng.is_cef_ready();
@@ -3955,6 +4086,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         slint::Timer::single_shot(Duration::from_millis(0), move || {
             if let Some(ui) = c_init.ui() {
                 ui.window().with_winit_window(|w| w.set_resizable(true));
+                sync_window_corner_radius(&ui, None);
             }
         });
     }
@@ -10807,11 +10939,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     };
                     let ef = ev.edit_state_flags;
-                    // In CEF, `CM_EDITFLAG_NONE (0)` genuinely means NO edit actions are available
-                    // (empty input, no selection, empty clipboard, no undo history). Respect every bit.
-                    let can_edit_richly = (ef & (1 << 8)) != 0;
-                    let clip_has_text = !read_clipboard_text().is_empty();
-                    let can_paste = (ef & (1 << 4)) != 0 && (can_edit_richly || clip_has_text);
+                    // CEF CM_EDITFLAG_* bits from the true `get_edit_state_flags` vtable slot:
+                    // 0=UNDO, 1=REDO, 2=CUT, 3=COPY, 4=PASTE, 5=DELETE, 6=SELECT_ALL.
+                    let can_copy =
+                        (ef & (1 << 3)) != 0 || (!ev.is_editable && !ev.selection_text.is_empty());
+                    let can_paste = (ef & (1 << 4)) != 0;
 
                     let ctx_ext_rows: Vec<ExtContextMenuItemData> = {
                         let q = modules::webui_server::ContextMenuQuery {
@@ -10862,9 +10994,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_ctx_can_undo((ef & (1 << 0)) != 0);
                     ui.set_ctx_can_redo((ef & (1 << 1)) != 0);
                     ui.set_ctx_can_cut((ef & (1 << 2)) != 0);
-                    ui.set_ctx_can_copy((ef & (1 << 3)) != 0);
+                    ui.set_ctx_can_copy(can_copy);
                     ui.set_ctx_can_paste(can_paste);
-                    ui.set_ctx_can_select_all((ef & (1 << 6)) != 0);
+                    ui.set_ctx_can_select_all((ef & (1 << 6)) != 0 || !ev.is_editable);
                     ui.set_ctx_page_is_image(ev.is_image);
                     ui.set_ctx_page_is_split(is_split_ctx);
                     ui.set_ctx_page_is_internal(ctx_internal);
@@ -10927,6 +11059,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(actual_max) = ui.window().with_winit_window(|w| w.is_maximized()) {
                     if ui.get_is_maximized() != actual_max {
                         ui.set_is_maximized(actual_max);
+                        sync_window_corner_radius(&ui, None);
                     }
                 }
 

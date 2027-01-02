@@ -132,8 +132,9 @@ jobs:
           if (-not (Test-Path "$($extractedRoot.FullName)/Release") -or -not (Test-Path "$($extractedRoot.FullName)/Resources")) {
             throw "CEF Release or Resources folder missing inside $($extractedRoot.FullName)"
           }
-          Copy-Item "$($extractedRoot.FullName)/Release" "cef_dist/Release" -Recurse -Force
-          Copy-Item "$($extractedRoot.FullName)/Resources" "cef_dist/Resources" -Recurse -Force
+          Move-Item "$($extractedRoot.FullName)/Release" "cef_dist/Release" -Force
+          Move-Item "$($extractedRoot.FullName)/Resources" "cef_dist/Resources" -Force
+          Remove-Item $extractedRoot.FullName -Recurse -Force -ErrorAction SilentlyContinue
           Remove-Item $archivePath -Force -ErrorAction SilentlyContinue
 
           if (-not (Test-Path "cef_dist/Release/libcef.dll") -or -not (Test-Path "cef_dist/Resources/icudtl.dat")) {
@@ -221,21 +222,82 @@ jobs:
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
           Copy-Item (Join-Path $rootDir "target\release\aurora-browser.exe") $outDir -Force
-          if (Test-Path (Join-Path $rootDir "extensions")) {
-            Copy-Item (Join-Path $rootDir "extensions") (Join-Path $outDir "extensions") -Recurse -Force
-          }
           if (-not (Test-Path (Join-Path $rootDir "cef_dist\Release\libcef.dll")) -or -not (Test-Path (Join-Path $rootDir "cef_dist\Resources\icudtl.dat"))) {
             throw "CEF 131 runtime files missing from cef_dist before packaging."
           }
-          Copy-Item (Join-Path $rootDir "cef_dist\Release\*") $outDir -Recurse -Force
-          Copy-Item (Join-Path $rootDir "cef_dist\Resources\*") $outDir -Recurse -Force
 
-          # Strip non-runtime docs, text notes, debug symbols, linker files, and source leftovers
-          Get-ChildItem -Path $outDir -Recurse -Include *.pdb,*.lib,*.exp,*.map,*.md,*.txt,*.log,*.cmake,*.h,*.hpp,*.c,*.cc,*.cpp,*.rs,*.toml,*.lock,*.nsi,*.yml,*.yaml,*.bak -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-
-          if (-not (Test-Path (Join-Path $outDir "libcef.dll")) -or -not (Test-Path (Join-Path $outDir "icudtl.dat"))) {
-            throw "Release output directory missing libcef.dll or icudtl.dat."
+          # Strict runtime-only allowlist (zero docs, debug symbols, libs, headers,
+          # unused locales, duplicate embedded extensions, or build artifacts).
+          $releaseAllowRequired = @(
+            "libcef.dll",
+            "chrome_elf.dll",
+            "libEGL.dll",
+            "libGLESv2.dll",
+            "v8_context_snapshot.bin"
+          )
+          $releaseAllowOptional = @(
+            "d3dcompiler_47.dll",
+            "vk_swiftshader.dll",
+            "vk_swiftshader_icd.json",
+            "vulkan-1.dll",
+            "snapshot_blob.bin",
+            "dxcompiler.dll",
+            "dxil.dll"
+          )
+          foreach ($name in $releaseAllowRequired) {
+            $src = Join-Path $rootDir (Join-Path "cef_dist\Release" $name)
+            if (-not (Test-Path $src)) {
+              throw "Required CEF runtime file missing: $src"
+            }
+            Copy-Item $src $outDir -Force
           }
+          foreach ($name in $releaseAllowOptional) {
+            $src = Join-Path $rootDir (Join-Path "cef_dist\Release" $name)
+            if (Test-Path $src) {
+              Copy-Item $src $outDir -Force
+            }
+          }
+
+          $resourceAllowRequired = @(
+            "icudtl.dat",
+            "resources.pak",
+            "chrome_100_percent.pak"
+          )
+          $resourceAllowOptional = @(
+            "chrome_200_percent.pak"
+          )
+          foreach ($name in $resourceAllowRequired) {
+            $src = Join-Path $rootDir (Join-Path "cef_dist\Resources" $name)
+            if (-not (Test-Path $src)) {
+              throw "Required CEF resource file missing: $src"
+            }
+            Copy-Item $src $outDir -Force
+          }
+          foreach ($name in $resourceAllowOptional) {
+            $src = Join-Path $rootDir (Join-Path "cef_dist\Resources" $name)
+            if (Test-Path $src) {
+              Copy-Item $src $outDir -Force
+            }
+          }
+
+          # Bundle only the required Chromium UI locale (en-US.pak) instead of ~55 unused languages.
+          $localesOut = Join-Path $outDir "locales"
+          New-Item -ItemType Directory -Force -Path $localesOut | Out-Null
+          $enUsSrc = Join-Path $rootDir "cef_dist\Resources\locales\en-US.pak"
+          if (-not (Test-Path $enUsSrc)) {
+            throw "Required locale file missing: $enUsSrc"
+          }
+          Copy-Item $enUsSrc $localesOut -Force
+
+          Write-Host "=== Bundled runtime files (strict allowlist) ==="
+          $totalBytes = 0
+          Get-ChildItem -Path $outDir -Recurse -File | Sort-Object FullName | ForEach-Object {
+            $rel = $_.FullName.Substring($outDir.Length + 1)
+            $mb = [math]::Round($_.Length / 1MB, 2)
+            $totalBytes += $_.Length
+            Write-Host ("  {0,-32} {1,7} MB" -f $rel, $mb)
+          }
+          Write-Host ("Total unpacked runtime size: {0} MB" -f [math]::Round($totalBytes / 1MB, 2))
 
           # 1) Build standalone NSIS Setup EXE Installer (without portable.flag so it uses %LOCALAPPDATA%)
           $portableFlagPath = Join-Path $outDir "portable.flag"
@@ -255,13 +317,13 @@ jobs:
           # Add portable.flag for both Portable editions (ZIP & single-file Portable EXE)
           Set-Content -Path $portableFlagPath -Value "portable=1" -Encoding ASCII
 
-          # 2) Build Portable Folder ZIP (with portable.flag)
+          # 2) Build Portable Folder ZIP (maximum free Deflate compression, with portable.flag)
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
           if (Get-Command 7z -ErrorAction SilentlyContinue) {
-            7z a -tzip "$zipPath" "$outDir\*" | Out-Null
+            7z a -tzip -mx=9 "$zipPath" "$outDir\*" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "7z failed to package $zipPath (exit code $LASTEXITCODE)" }
           } else {
-            Compress-Archive -Path "$outDir\*" -DestinationPath $zipPath -Force
+            Compress-Archive -Path "$outDir\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
           }
 
           # 3) Build Single-File Portable EXE Bundle (NSIS self-extracting portable launcher)

@@ -965,11 +965,11 @@ pub struct CefContextMenuParams {
     pub get_misspelled_word:
         Option<unsafe extern "system" fn(self_: *mut CefContextMenuParams) -> *mut CefStringUtf16>,
     pub get_dictionary_suggestions: *const c_void,
+    pub is_editable: Option<unsafe extern "system" fn(self_: *mut CefContextMenuParams) -> c_int>,
     pub is_spell_check_enabled:
         Option<unsafe extern "system" fn(self_: *mut CefContextMenuParams) -> c_int>,
     pub get_edit_state_flags:
         Option<unsafe extern "system" fn(self_: *mut CefContextMenuParams) -> u32>,
-    pub is_editable: Option<unsafe extern "system" fn(self_: *mut CefContextMenuParams) -> c_int>,
     pub is_custom_menu:
         Option<unsafe extern "system" fn(self_: *mut CefContextMenuParams) -> c_int>,
 }

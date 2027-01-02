@@ -13,10 +13,10 @@ XPStyle on
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.16.8"
+  !define APP_VERSION "0.16.12"
 !endif
 !ifndef APP_VI_VERSION
-  !define APP_VI_VERSION "0.16.8.0"
+  !define APP_VI_VERSION "0.16.12.0"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "..\dist\portable"
@@ -36,7 +36,7 @@ Caption "${APP_NAME} v${APP_VERSION}"
 OutFile "${OUT_FILE}"
 Icon "${ICON_FILE}"
 BrandingText "Aurora Browser Portable v${APP_VERSION}"
-SetCompressor zlib
+SetCompressor /SOLID lzma
 SetOverwrite on
 
 VIProductVersion "${APP_VI_VERSION}"

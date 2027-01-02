@@ -1035,6 +1035,7 @@ export function BrowserSimulatorModule({
 
       {/* Simulated Slint + Chromium Desktop Window */}
       <SurfacePanel
+        radius={windowPreset === 'max' ? 'none' : 'window'}
         className={`overflow-hidden mx-auto transition-all duration-150 ${
           windowPreset === 'compact'
             ? 'max-w-3xl'
@@ -1462,17 +1463,6 @@ export function BrowserSimulatorModule({
                 <button
                   type="button"
                   onClick={() => {
-                    onNavigate(internalUrl('history'));
-                    setMenuOpen(false);
-                  }}
-                  className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
-                >
-                  <span>History</span>
-                  <Clock className="h-3.5 w-3.5 text-ink-muted" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
                     onNavigate(internalUrl('site-data'));
                     setMenuOpen(false);
                   }}
@@ -1480,29 +1470,6 @@ export function BrowserSimulatorModule({
                 >
                   <span>Site Data &amp; Cookies</span>
                   <ShieldCheck className="h-3.5 w-3.5 text-ink-muted" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setAddShortcutOpen(false);
-                    setCustomizeOpen(true);
-                  }}
-                  className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
-                >
-                  <span>Customize Home Page</span>
-                  <Palette className="h-3.5 w-3.5 text-ink-muted" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenExtensionsView();
-                    setMenuOpen(false);
-                  }}
-                  className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle transition-colors"
-                >
-                  <span>Extensions</span>
-                  <span className="text-token-xs text-ink-muted">{extensions.length}</span>
                 </button>
               </div>
             </div>
