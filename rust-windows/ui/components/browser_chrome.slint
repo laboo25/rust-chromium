@@ -1053,7 +1053,10 @@ export component TabGroupSwitcherButton inherits Rectangle {
     private property <color> dot-color: Theme.island-accent(root.active-group-color);
 
     height: root.compact ? 28px : Theme.tab-item-height;
-    width: root.compact ? 100% : min(168px, max(78px, inner-row.preferred-width));
+    min-width: root.compact ? 0px : 78px;
+    max-width: root.compact ? 10000px : 168px;
+    preferred-width: min(168px, max(78px, inner-row.preferred-width));
+    horizontal-stretch: root.compact ? 1 : 0;
     border-radius: Theme.tab-item-radius;
     background: root.is-open
         ? (root.is-named-group ? Theme.island-tint(root.active-group-color) : Theme.bg-surface)
