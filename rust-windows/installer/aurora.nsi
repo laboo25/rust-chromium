@@ -7,10 +7,10 @@
 Unicode True
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.16.13"
+  !define APP_VERSION "0.16.14"
 !endif
 !ifndef APP_VI_VERSION
-  !define APP_VI_VERSION "0.16.13.0"
+  !define APP_VI_VERSION "0.16.14.0"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "..\dist\portable"
@@ -71,14 +71,74 @@ Function CreateDesktopShortcut
   CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
 FunctionEnd
 
+!macro EnsureFileUnlocked TARGET_NAME TAG
+  ClearErrors
+  Delete "$INSTDIR\${TARGET_NAME}.old"
+  Delete "$INSTDIR\${TARGET_NAME}.*.old"
+  ClearErrors
+  IfFileExists "$INSTDIR\${TARGET_NAME}" 0 eu_done_${TAG}
+  SetFileAttributes "$INSTDIR\${TARGET_NAME}" NORMAL
+  StrCpy $R1 0
+
+  eu_loop_${TAG}:
+    ClearErrors
+    FileOpen $R0 "$INSTDIR\${TARGET_NAME}" a
+    IfErrors 0 eu_unlocked_${TAG}
+    IntOp $R1 $R1 + 1
+    IntCmp $R1 15 eu_rename_${TAG} eu_check3_${TAG} eu_rename_${TAG}
+
+  eu_check3_${TAG}:
+    IntCmp $R1 3 eu_rekill_${TAG} eu_sleep_${TAG} eu_check8_${TAG}
+
+  eu_check8_${TAG}:
+    IntCmp $R1 8 eu_rekill_${TAG} eu_sleep_${TAG} eu_sleep_${TAG}
+
+  eu_rekill_${TAG}:
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXE}"'
+    Pop $0
+
+  eu_sleep_${TAG}:
+    Sleep 300
+    Goto eu_loop_${TAG}
+
+  eu_unlocked_${TAG}:
+    FileClose $R0
+    Goto eu_done_${TAG}
+
+  eu_rename_${TAG}:
+    ; Fallback: if a lingering handle or antivirus scanner still locks the file,
+    ; rename it aside in the same folder so the new binary writes cleanly.
+    StrCpy $R2 "$INSTDIR\${TARGET_NAME}.$HWNDPARENT.old"
+    ClearErrors
+    Rename "$INSTDIR\${TARGET_NAME}" "$R2"
+    IfErrors eu_done_${TAG} 0
+    Delete /REBOOTOK "$R2"
+
+  eu_done_${TAG}:
+    ClearErrors
+!macroend
+
+!macro StopAuroraProcesses PREFIX
+  DetailPrint "Closing any running ${APP_NAME} processes..."
+  ; Force-kill main browser process and all Chromium/CEF child subprocesses (/T).
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXE}"'
+  Pop $0
+  Sleep 150
+
+  !insertmacro EnsureFileUnlocked "${APP_EXE}" "${PREFIX}_exe"
+  !insertmacro EnsureFileUnlocked "libcef.dll" "${PREFIX}_libcef"
+  !insertmacro EnsureFileUnlocked "chrome_elf.dll" "${PREFIX}_elf"
+  !insertmacro EnsureFileUnlocked "libEGL.dll" "${PREFIX}_egl"
+  !insertmacro EnsureFileUnlocked "libGLESv2.dll" "${PREFIX}_gles"
+!macroend
+
 Section "${APP_NAME} (Required)" SecMain
   SectionIn RO
 
-  ; Stop any running instance so in-place upgrades overwrite locked DLLs cleanly.
-  nsExec::Exec 'cmd /c taskkill /F /IM ${APP_EXE} >nul 2>&1'
-  Sleep 250
+  !insertmacro StopAuroraProcesses "inst"
 
   SetOutPath "$INSTDIR"
+  SetOverwrite on
   File /r "${SOURCE_DIR}\*.*"
 
   ; Create uninstaller and Start Menu shortcuts.
@@ -105,8 +165,7 @@ Section "${APP_NAME} (Required)" SecMain
 SectionEnd
 
 Section "Uninstall"
-  nsExec::Exec 'cmd /c taskkill /F /IM ${APP_EXE} >nul 2>&1'
-  Sleep 250
+  !insertmacro StopAuroraProcesses "un"
 
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
@@ -114,6 +173,7 @@ Section "Uninstall"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
   RMDir /r "$INSTDIR"
+  RMDir /REBOOTOK "$INSTDIR"
 
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegValue HKCU "Software\RegisteredApplications" "AuroraBrowser"

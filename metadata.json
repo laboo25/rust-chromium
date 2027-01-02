@@ -1,6 +1,6 @@
 {
   "name": "Kestrel Browser Simulator",
-  "description": "Interactive simulator and architecture explorer for Aurora Browser (v0.16.13), a fast, modern minimal Windows desktop browser with extension support in rust-windows/.",
+  "description": "Interactive simulator and architecture explorer for Aurora Browser (v0.16.14), a fast, modern minimal Windows desktop browser with extension support in rust-windows/.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

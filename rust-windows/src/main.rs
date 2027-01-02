@@ -8708,9 +8708,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_install_update_requested(move || {
-            if let Err(err) = c.updater.launch_downloaded_installer() {
-                if let Some(ui) = c.ui() {
-                    ui.set_update_status_message(SharedString::from(err));
+            match c.updater.launch_downloaded_installer() {
+                Ok(true) => {
+                    c.persist_session();
+                    let c_quit = c.clone();
+                    slint::Timer::single_shot(Duration::from_millis(150), move || {
+                        if let Some(ui) = c_quit.ui() {
+                            let _ = ui.hide();
+                        }
+                        let _ = slint::quit_event_loop();
+                    });
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    if let Some(ui) = c.ui() {
+                        ui.set_update_status_message(SharedString::from(err));
+                    }
                 }
             }
         });
@@ -10642,8 +10655,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             set_updater_snapshot_json(updater_snapshot_to_json(&c.updater.snapshot()));
                         }
                         WebUiAction::InstallUpdate => {
-                            if let Err(err) = c.updater.launch_downloaded_installer() {
-                                ui.set_update_status_message(SharedString::from(err));
+                            match c.updater.launch_downloaded_installer() {
+                                Ok(true) => {
+                                    c.persist_session();
+                                    let c_quit = c.clone();
+                                    slint::Timer::single_shot(Duration::from_millis(150), move || {
+                                        if let Some(ui) = c_quit.ui() {
+                                            let _ = ui.hide();
+                                        }
+                                        let _ = slint::quit_event_loop();
+                                    });
+                                }
+                                Ok(false) => {}
+                                Err(err) => {
+                                    ui.set_update_status_message(SharedString::from(err));
+                                }
                             }
                         }
                         WebUiAction::SaveBrowserShortcut { .. }
