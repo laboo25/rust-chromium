@@ -65,6 +65,9 @@
   --scrollbar-thumb: rgba(29, 29, 31, 0.22);
   --scrollbar-thumb-hover: rgba(29, 29, 31, 0.38);
   --scrollbar-thumb-active: rgba(29, 29, 31, 0.54);
+
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.025);
+  --shadow-popup: 0 2px 5px rgba(0, 0, 0, 0.035);
 }
 
 .dark {
@@ -100,6 +103,9 @@
   --scrollbar-thumb: rgba(245, 245, 247, 0.24);
   --scrollbar-thumb-hover: rgba(245, 245, 247, 0.42);
   --scrollbar-thumb-active: rgba(245, 245, 247, 0.58);
+
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.07);
+  --shadow-popup: 0 2px 5px rgba(0, 0, 0, 0.11);
 }
 
 @layer base {
@@ -217,4 +223,12 @@
   background-color: var(--accent-tint);
   color: var(--accent-primary);
   border-radius: var(--radius-sm);
+}
+
+.shadow-token-soft {
+  box-shadow: var(--shadow-soft);
+}
+
+.shadow-token-popup {
+  box-shadow: var(--shadow-popup);
 }

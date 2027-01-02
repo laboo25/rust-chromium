@@ -241,7 +241,7 @@ export function HistoryViewModule({
 
       {clearModalOpen && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-xl border border-hairline bg-surface p-5 shadow-md space-y-4">
+          <div className="w-full max-w-md rounded-xl border border-hairline bg-surface p-5 shadow-token-popup space-y-4">
             <h3 className="text-sm font-bold text-ink">Clear Browsing Data</h3>
             <div className="space-y-1.5">
               <p className="text-token-xs font-semibold text-ink-secondary">Time range</p>

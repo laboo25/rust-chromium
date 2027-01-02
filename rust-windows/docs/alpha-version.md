@@ -1,4 +1,4 @@
-# Aurora Browser — Alpha Version Roadmap (`v0.16.6`)
+# Aurora Browser — Alpha Version Roadmap (`v0.16.8`)
 
 Main Desktop Project: `rust-windows/` (Rust + Slint UI + Chromium Embedded Framework / CEF).
 React Simulator: `src/` (Interactive preview & architecture simulator only).
@@ -9,7 +9,7 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 - Central `ModuleRegistry` (`rust-windows/src/registry/mod.rs`) with dependency ordering, lifecycle hooks (`on_init`, `on_shutdown`), and central brand/internal URL scheme constants (`APP_NAME`, `APP_DISPLAY_NAME`, `INTERNAL_SCHEME`, `internal_url`).
 - Decoupled `CommandBusModule` for browser actions (`NewTab`, `Navigate`, `ToggleBookmark`, `TriggerExtensionAction`).
 - Persistent local stores: `BookmarkStoreModule`, `HistoryStoreModule` (`history.json` with range/filtered removal), `SettingsStoreModule` (`settings.json`), `DownloadStoreModule` (`downloads.json`, excluding incognito downloads), and `session.json` open/closed tab session snapshots under `%LOCALAPPDATA%\AuroraBrowser\`.
-- Version single source of truth via `rust-windows/VERSION` (`0.16.6`) injected at compile time via `build.rs`.
+- Version single source of truth via `rust-windows/VERSION` (`0.16.8`) injected at compile time via `build.rs`.
 
 ### Phase 2: Slint Global Styling, Tab Islands, Context Menus, System Pages & Window Chrome
 - Global design tokens & CSS variables in `rust-windows/ui/styles/theme.slint`, `rust-windows/assets/webui/theme.css`, and `src/styles/theme.css` (Light & Dark color palettes, typography scale, spacing, radii, borders, animation timings, start-page preset brushes, and `Theme.url-*` internal URL variables with zero hardcoded UI properties).
@@ -54,9 +54,9 @@ React Simulator: `src/` (Interactive preview & architecture simulator only).
 
 ### Phase 5: Automated Windows Build & GitHub Release Pipeline
 - Free GitHub Actions workflow (`.github/workflows/release-rust-windows.yml`) targeting `windows-latest`.
-- Version-tagged Windows Setup Installer (`aurora-browser-setup-windows-x64-v0.16.6.exe`), single-file Portable EXE Bundle (`aurora-browser-portable-windows-x64-v0.16.6.exe`), Portable Folder ZIP (`aurora-browser-windows-x64-v0.16.6.zip`), and SHA-256 checksums (`aurora-browser-windows-x64-v0.16.6.sha256.txt`) automatically published to GitHub Releases under clean SemVer tag `v0.16.6`.
+- Version-tagged Windows Setup Installer (`aurora-browser-setup-windows-x64-v0.16.8.exe`), single-file Portable EXE Bundle (`aurora-browser-portable-windows-x64-v0.16.8.exe`), Portable Folder ZIP (`aurora-browser-windows-x64-v0.16.8.zip`), and SHA-256 checksums (`aurora-browser-windows-x64-v0.16.8.sha256.txt`) automatically published to GitHub Releases under clean SemVer tag `v0.16.8`.
 
 ---
 
 ## Transition Gate to Beta (`beta-version.md`)
-All 5 Alpha phases, all `alpha.42`–`alpha.112` features and fixes, `v0.3.0`–`v0.16.5` milestones, and **`v0.16.6` Rust Compiler Fixes** (fixed `qr_code.rs` raw string literal and `webui_server.rs` `serde_json::json!` recursion limit) are complete. All Alpha phases are finished — ready to advance to **`beta-version.md` / `v1.0.0` Beta**. Going forward, follow `major.minor.patch` (`major-update.new-feature.fix-bug`): patch bumps for bug fixes, minor bumps for new features, and `v1.0.0` for major updates. See **`rust-windows/docs/beta-version.md`** for ongoing roadmap items.
+All 5 Alpha phases, all `alpha.42`–`alpha.112` features and fixes, `v0.3.0`–`v0.16.7` milestones, and **`v0.16.8` Context Menu Click, Focus & TID_UI Action Fixes** (fixed mid-click focus stealing, premature outside-click/focus-bounce dismissal, CEF `TID_UI` execution for edit/print/view-source/inspect/download commands, and split-pane inspect) are complete. All Alpha phases are finished — ready to advance to **`beta-version.md` / `v1.0.0` Beta**. Going forward, follow `major.minor.patch` (`major-update.new-feature.fix-bug`): patch bumps for bug fixes, minor bumps for new features, and `v1.0.0` for major updates. See **`rust-windows/docs/beta-version.md`** for ongoing roadmap items.

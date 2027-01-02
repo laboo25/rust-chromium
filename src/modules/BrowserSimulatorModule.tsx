@@ -636,7 +636,7 @@ export function BrowserSimulatorModule({
 
             <form onSubmit={handleHomeSearch} className="relative mx-auto max-w-xl">
               <div
-                className={`flex h-12 items-center gap-3 rounded-full border px-4 shadow-xs focus-within:border-blue-600 ${
+                className={`flex h-12 items-center gap-3 rounded-full border px-4 shadow-token-soft focus-within:border-blue-600 ${
                   pageDarkSurface || isVivid
                     ? 'border-slate-700 bg-slate-900/90 text-slate-100'
                     : 'border-slate-200 bg-white text-slate-900'
@@ -662,7 +662,7 @@ export function BrowserSimulatorModule({
               </div>
 
               {homeSearchFocused && (
-                <div className="absolute left-0 right-0 top-14 z-20 rounded-xl border border-hairline bg-surface p-2 shadow-sm text-ink">
+                <div className="absolute left-0 right-0 top-14 z-20 rounded-xl border border-hairline bg-surface p-2 shadow-token-popup text-ink">
                   {homeSuggestions.length === 0 ? (
                     <p className="px-2.5 py-2 text-xs text-ink-muted">
                       No matching history yet.
@@ -1175,7 +1175,7 @@ export function BrowserSimulatorModule({
             </div>
 
             {omniboxFocused && omniboxSuggestions.length > 0 && (
-              <div className="absolute left-0 right-0 top-9 z-30 rounded-xl border border-hairline bg-surface p-2 shadow-sm">
+              <div className="absolute left-0 right-0 top-9 z-30 rounded-xl border border-hairline bg-surface p-2 shadow-token-popup">
                 <div className="space-y-1">
                   {omniboxSuggestions.map((s) => (
                     <button
@@ -1294,7 +1294,7 @@ export function BrowserSimulatorModule({
 
           {/* Toolbar History Quick Popover */}
           {historyOpen && (
-            <div className="absolute right-20 top-12 z-20 w-80 max-h-[400px] overflow-y-auto rounded-xl border border-hairline bg-surface p-3.5 shadow-sm space-y-2.5">
+            <div className="absolute right-20 top-12 z-20 w-80 max-h-[400px] overflow-y-auto rounded-xl border border-hairline bg-surface p-3.5 shadow-token-popup space-y-2.5">
               <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
                 <div className="flex items-center gap-2">
                   <Clock className="h-4 w-4 text-blue-600" />
@@ -1374,7 +1374,7 @@ export function BrowserSimulatorModule({
 
           {/* 3-Dot Menu with Bookmarks */}
           {menuOpen && (
-            <div className="absolute right-3 top-12 z-20 w-72 rounded-xl border border-hairline bg-surface p-3 shadow-sm space-y-2">
+            <div className="absolute right-3 top-12 z-20 w-72 rounded-xl border border-hairline bg-surface p-3 shadow-token-popup space-y-2">
               <button
                 type="button"
                 onClick={() => {
@@ -1510,7 +1510,7 @@ export function BrowserSimulatorModule({
 
           {/* Extension Popup Surface */}
           {activePopupExt && (
-            <div className="absolute right-3 top-12 z-20 w-72 rounded-xl border border-hairline bg-surface p-4 shadow-sm">
+            <div className="absolute right-3 top-12 z-20 w-72 rounded-xl border border-hairline bg-surface p-4 shadow-token-popup">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-ink">
@@ -1555,7 +1555,7 @@ export function BrowserSimulatorModule({
 
             {/* Bottom-right Customize Home Page Modal (no search engine selector) */}
             {customizeOpen && (
-              <div className="absolute right-4 bottom-14 z-20 w-[360px] max-w-[calc(100%-2rem)] rounded-xl border border-hairline bg-surface p-3.5 shadow-md space-y-3">
+              <div className="absolute right-4 bottom-14 z-20 w-[360px] max-w-[calc(100%-2rem)] rounded-xl border border-hairline bg-surface p-3.5 shadow-token-popup space-y-3">
                 <div className="flex items-center justify-between gap-2 border-b border-hairline pb-2">
                   <div className="flex items-center gap-2">
                     <Palette className="h-4 w-4 text-blue-600" />
@@ -1602,7 +1602,7 @@ export function BrowserSimulatorModule({
             {/* Dedicated Add / Edit Shortcut Modal (separate from Customize) */}
             {addShortcutOpen && (
               <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/25 p-4">
-                <div className="w-full max-w-sm rounded-xl border border-hairline bg-surface p-4 shadow-md space-y-3">
+                <div className="w-full max-w-sm rounded-xl border border-hairline bg-surface p-4 shadow-token-popup space-y-3">
                   <div className="flex items-center justify-between border-b border-hairline pb-2">
                     <h3 className="text-xs font-semibold text-ink">
                       {editingShortcutIndex !== null

@@ -2916,6 +2916,294 @@ unsafe extern "system" fn ft_execute(self_: *mut CefTask) {
     }
 }
 
+#[derive(Clone)]
+enum HostActionOp {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    ViewSource,
+    Print,
+    InspectAt(i32, i32),
+    StartDownload(String),
+}
+
+impl HostActionOp {
+    fn from_edit_cmd(cmd: &str) -> Option<Self> {
+        match cmd {
+            "undo" => Some(Self::Undo),
+            "redo" => Some(Self::Redo),
+            "cut" => Some(Self::Cut),
+            "copy" => Some(Self::Copy),
+            "paste" => Some(Self::Paste),
+            "select_all" => Some(Self::SelectAll),
+            "view_source" => Some(Self::ViewSource),
+            "print" => Some(Self::Print),
+            _ => None,
+        }
+    }
+
+    fn is_edit_cmd(&self) -> bool {
+        matches!(
+            self,
+            Self::Undo | Self::Redo | Self::Cut | Self::Copy | Self::Paste | Self::SelectAll
+        )
+    }
+}
+
+#[repr(C)]
+struct AuroraHostActionTask {
+    raw: CefTask,
+    ref_count: AtomicUsize,
+    browser_ptr: usize,
+    op: HostActionOp,
+}
+
+impl AuroraHostActionTask {
+    /// `browser_ptr` must already be `add_ref`'d (e.g. via `RetainedBrowser::into_raw_usize()`).
+    unsafe fn new_retained_raw(browser_ptr: usize, op: HostActionOp) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            raw: CefTask {
+                base: CefBaseRefCounted {
+                    size: std::mem::size_of::<CefTask>(),
+                    add_ref: Some(hat_add_ref),
+                    release: Some(hat_release),
+                    has_one_ref: Some(hat_has_one_ref),
+                    has_at_least_one_ref: Some(hat_has_at_least_one_ref),
+                },
+                execute: Some(hat_execute),
+            },
+            ref_count: AtomicUsize::new(1),
+            browser_ptr,
+            op,
+        }))
+    }
+}
+
+impl Drop for AuroraHostActionTask {
+    fn drop(&mut self) {
+        let browser = self.browser_ptr as *mut CefBrowser;
+        if !browser.is_null() {
+            unsafe {
+                if let Some(rel) = (*browser).base.release {
+                    rel(&mut (*browser).base);
+                }
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn hat_add_ref(base: *mut CefBaseRefCounted) {
+    if !base.is_null() {
+        (*(base as *const AuroraHostActionTask))
+            .ref_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn hat_release(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    let this = base as *mut AuroraHostActionTask;
+    if (*this).ref_count.fetch_sub(1, Ordering::Release) == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this));
+        return 1;
+    }
+    0
+}
+
+unsafe extern "system" fn hat_has_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const AuroraHostActionTask))
+        .ref_count
+        .load(Ordering::Acquire)
+        == 1
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn hat_has_at_least_one_ref(base: *mut CefBaseRefCounted) -> c_int {
+    if base.is_null() {
+        return 0;
+    }
+    if (*(base as *const AuroraHostActionTask))
+        .ref_count
+        .load(Ordering::Acquire)
+        > 0
+    {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "system" fn hat_execute(self_: *mut CefTask) {
+    if self_.is_null() {
+        return;
+    }
+    let this = &*(self_ as *const AuroraHostActionTask);
+    let browser = this.browser_ptr as *mut CefBrowser;
+    if browser.is_null() {
+        return;
+    }
+    let valid = (*browser).is_valid.map(|f| f(browser) != 0).unwrap_or(false);
+    if !valid {
+        return;
+    }
+
+    let get_host_fn = (*browser).get_host;
+    let host = get_host_fn
+        .map(|f| f(browser))
+        .unwrap_or(std::ptr::null_mut());
+
+    // Restore browser focus on TID_UI before firing edit commands so focused inputs and
+    // selection ranges are active when undo/redo/cut/copy/paste/select_all run.
+    if this.op.is_edit_cmd() && !host.is_null() {
+        if let Some(set_focus) = (*host).set_focus {
+            set_focus(host, 1);
+        }
+    }
+
+    match &this.op {
+        HostActionOp::Print => {
+            let mut printed = false;
+            if !host.is_null() {
+                if let Some(print_fn) = (*host).print {
+                    print_fn(host);
+                    printed = true;
+                }
+            }
+            if !printed {
+                if let Some(get_main) = (*browser).get_main_frame {
+                    let frame = get_main(browser);
+                    if !frame.is_null() {
+                        if let Some(f) = (*frame).execute_java_script {
+                            let js = OwnedCefString::from_str("window.print();");
+                            let src = OwnedCefString::from_str("aurora://page-action");
+                            f(frame, &js.raw, &src.raw, 0);
+                        }
+                        if let Some(rel) = (*frame).base.release {
+                            rel(&mut (*frame).base);
+                        }
+                    }
+                }
+            }
+        }
+        HostActionOp::InspectAt(x, y) => {
+            if !host.is_null() {
+                let already_open = (*host)
+                    .has_dev_tools
+                    .map(|f| f(host) != 0)
+                    .unwrap_or(false);
+                let _ = BrowserEngineModule::show_devtools_on_host(
+                    host,
+                    already_open,
+                    CefPoint {
+                        x: (*x).max(0),
+                        y: (*y).max(0),
+                    },
+                );
+            }
+        }
+        HostActionOp::StartDownload(url) => {
+            if !host.is_null() {
+                if let Some(start_fn) = (*host).start_download {
+                    let url_s = OwnedCefString::from_str(url);
+                    start_fn(host, &url_s.raw);
+                }
+            }
+        }
+        HostActionOp::Undo
+        | HostActionOp::Redo
+        | HostActionOp::Cut
+        | HostActionOp::Copy
+        | HostActionOp::Paste
+        | HostActionOp::SelectAll
+        | HostActionOp::ViewSource => {
+            let mut frame: *mut CefFrame = std::ptr::null_mut();
+            if this.op.is_edit_cmd() {
+                if let Some(get_focused) = (*browser).get_focused_frame {
+                    let focused = get_focused(browser);
+                    if !focused.is_null() {
+                        let f_valid = (*focused)
+                            .is_valid
+                            .map(|f| f(focused) != 0)
+                            .unwrap_or(false);
+                        if f_valid {
+                            frame = focused;
+                        } else if let Some(rel) = (*focused).base.release {
+                            rel(&mut (*focused).base);
+                        }
+                    }
+                }
+            }
+            if frame.is_null() {
+                if let Some(get_main) = (*browser).get_main_frame {
+                    frame = get_main(browser);
+                }
+            }
+            if !frame.is_null() {
+                match &this.op {
+                    HostActionOp::Undo => {
+                        if let Some(f) = (*frame).undo {
+                            f(frame);
+                        }
+                    }
+                    HostActionOp::Redo => {
+                        if let Some(f) = (*frame).redo {
+                            f(frame);
+                        }
+                    }
+                    HostActionOp::Cut => {
+                        if let Some(f) = (*frame).cut {
+                            f(frame);
+                        }
+                    }
+                    HostActionOp::Copy => {
+                        if let Some(f) = (*frame).copy {
+                            f(frame);
+                        }
+                    }
+                    HostActionOp::Paste => {
+                        if let Some(f) = (*frame).paste {
+                            f(frame);
+                        }
+                    }
+                    HostActionOp::SelectAll => {
+                        if let Some(f) = (*frame).select_all {
+                            f(frame);
+                        }
+                    }
+                    HostActionOp::ViewSource => {
+                        if let Some(f) = (*frame).view_source {
+                            f(frame);
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(rel) = (*frame).base.release {
+                    rel(&mut (*frame).base);
+                }
+            }
+        }
+    }
+
+    if !host.is_null() {
+        if let Some(rel) = (*host).base.release {
+            rel(&mut (*host).base);
+        }
+    }
+}
+
 fn cutout_generations() -> &'static Mutex<HashMap<isize, u64>> {
     static MAP: OnceLock<Mutex<HashMap<isize, u64>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
@@ -12221,26 +12509,14 @@ impl BrowserEngineModule {
         let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = retained.as_ptr();
         unsafe {
-            if let Some(get_host) = (*browser).get_host {
-                let host = get_host(browser);
-                if !host.is_null() {
-                    let ok = if let Some(start_fn) = (*host).start_download {
-                        let url_s = OwnedCefString::from_str(url);
-                        start_fn(host, &url_s.raw);
-                        true
-                    } else {
-                        false
-                    };
-                    if let Some(rel) = (*host).base.release {
-                        rel(&mut (*host).base);
-                    }
-                    return ok;
-                }
-            }
+            let task = AuroraHostActionTask::new_retained_raw(
+                retained.into_raw_usize(),
+                HostActionOp::StartDownload(url.to_string()),
+            );
+            let raw_task = &mut (*task).raw as *mut CefTask;
+            post_cef_ui_task(raw_task)
         }
-        false
     }
 
     fn take_download_callback_ref(&self, cef_id: u32) -> Option<*mut CefDownloadItemCallback> {
@@ -12933,27 +13209,6 @@ impl BrowserEngineModule {
     }
 
     pub fn print_tab(&self, tab_id: &str) -> bool {
-        let Some(retained) = self.retain_tab_browser(tab_id) else {
-            return false;
-        };
-        let browser = retained.as_ptr();
-        unsafe {
-            if let Some(get_host) = (*browser).get_host {
-                let host = get_host(browser);
-                if !host.is_null() {
-                    if let Some(print_fn) = (*host).print {
-                        print_fn(host);
-                        if let Some(rel) = (*host).base.release {
-                            rel(&mut (*host).base);
-                        }
-                        return true;
-                    }
-                    if let Some(rel) = (*host).base.release {
-                        rel(&mut (*host).base);
-                    }
-                }
-            }
-        }
         self.exec_frame_edit_cmd(tab_id, "print")
     }
 
@@ -13050,31 +13305,14 @@ impl BrowserEngineModule {
         let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = retained.as_ptr();
         unsafe {
-            if let Some(get_host) = (*browser).get_host {
-                let host = get_host(browser);
-                if !host.is_null() {
-                    let already_open = (*host)
-                        .has_dev_tools
-                        .map(|f| f(host) != 0)
-                        .unwrap_or(false);
-                    let ok = Self::show_devtools_on_host(
-                        host,
-                        already_open,
-                        CefPoint {
-                            x: x.max(0),
-                            y: y.max(0),
-                        },
-                    );
-                    if let Some(rel) = (*host).base.release {
-                        rel(&mut (*host).base);
-                    }
-                    return ok;
-                }
-            }
+            let task = AuroraHostActionTask::new_retained_raw(
+                retained.into_raw_usize(),
+                HostActionOp::InspectAt(x, y),
+            );
+            let raw_task = &mut (*task).raw as *mut CefTask;
+            post_cef_ui_task(raw_task)
         }
-        false
     }
 
     pub fn inspect_last_context_element(&self, fallback_tab_id: Option<&str>) -> bool {
@@ -13109,114 +13347,23 @@ impl BrowserEngineModule {
     }
 
     pub fn exec_frame_edit_cmd(&self, tab_id: &str, cmd: &str) -> bool {
+        let Some(op) = HostActionOp::from_edit_cmd(cmd) else {
+            return false;
+        };
+        if op.is_edit_cmd() {
+            if let Ok(mut shared) = shared_state().lock() {
+                shared.parent_focus_grace_until = None;
+                shared.parent_focus_bounce_until = None;
+            }
+        }
         let Some(retained) = self.retain_tab_browser(tab_id) else {
             return false;
         };
-        let browser = retained.as_ptr();
-        let is_edit_cmd = matches!(
-            cmd,
-            "undo" | "redo" | "cut" | "copy" | "paste" | "select_all"
-        );
         unsafe {
-            let mut frame: *mut CefFrame = std::ptr::null_mut();
-            if is_edit_cmd {
-                if let Some(get_focused) = (*browser).get_focused_frame {
-                    let focused = get_focused(browser);
-                    if !focused.is_null() {
-                        let f_valid = (*focused)
-                            .is_valid
-                            .map(|f| f(focused) != 0)
-                            .unwrap_or(false);
-                        if f_valid {
-                            frame = focused;
-                        } else if let Some(rel) = (*focused).base.release {
-                            rel(&mut (*focused).base);
-                        }
-                    }
-                }
-            }
-            if frame.is_null() {
-                if let Some(get_main) = (*browser).get_main_frame {
-                    frame = get_main(browser);
-                }
-            }
-            if !frame.is_null() {
-                let ok = match cmd {
-                    "undo" => {
-                        if let Some(f) = (*frame).undo {
-                            f(frame);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    "redo" => {
-                        if let Some(f) = (*frame).redo {
-                            f(frame);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    "cut" => {
-                        if let Some(f) = (*frame).cut {
-                            f(frame);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    "copy" => {
-                        if let Some(f) = (*frame).copy {
-                            f(frame);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    "paste" => {
-                        if let Some(f) = (*frame).paste {
-                            f(frame);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    "select_all" => {
-                        if let Some(f) = (*frame).select_all {
-                            f(frame);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    "view_source" => {
-                        if let Some(f) = (*frame).view_source {
-                            f(frame);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    "print" => {
-                        if let Some(f) = (*frame).execute_java_script {
-                            let js = OwnedCefString::from_str("window.print();");
-                            let src = OwnedCefString::from_str("aurora://page-action");
-                            f(frame, &js.raw, &src.raw, 0);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    _ => false,
-                };
-                if let Some(rel) = (*frame).base.release {
-                    rel(&mut (*frame).base);
-                }
-                return ok;
-            }
+            let task = AuroraHostActionTask::new_retained_raw(retained.into_raw_usize(), op);
+            let raw_task = &mut (*task).raw as *mut CefTask;
+            post_cef_ui_task(raw_task)
         }
-        false
     }
 
     pub fn navigate_existing_tab(&self, tab_id: &str, url: &str) -> bool {

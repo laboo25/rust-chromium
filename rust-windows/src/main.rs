@@ -3943,7 +3943,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let ds = drag_suppress.clone();
             slint::Timer::single_shot(Duration::from_millis(12), move || {
                 let dragging = ds.get().map(|t| Instant::now() < t).unwrap_or(false);
-                if !dragging {
+                if !dragging && !is_vk_down(VK_LEFT_BTN) {
                     eng.focus_parent_hwnd_no_attach();
                 }
             });
@@ -4061,12 +4061,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let flag = mouse_focus_scheduled.clone();
                             let eng = c.eng.clone();
                             let ds = drag_suppress.clone();
+                            let c2 = c.clone();
                             slint::Timer::single_shot(Duration::from_millis(0), move || {
                                 flag.set(false);
+                                // Never call SetFocus mid-click while a context menu/popup is open
+                                // or while the left mouse button is still held down: doing so
+                                // triggers WM_KILLFOCUS/WM_CAPTURECHANGED and drops Slint clicks.
+                                let panel_open = c2
+                                    .ui()
+                                    .map(|ui| !ui.get_active_panel().is_empty())
+                                    .unwrap_or(false);
+                                if panel_open {
+                                    return;
+                                }
                                 if eng.is_child_hwnd_focused() {
                                     eng.focus_parent_window();
                                     let eng2 = eng.clone();
                                     let ds2 = ds.clone();
+                                    let c3 = c2.clone();
                                     slint::Timer::single_shot(
                                         Duration::from_millis(12),
                                         move || {
@@ -4074,7 +4086,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 .get()
                                                 .map(|t| Instant::now() < t)
                                                 .unwrap_or(false);
-                                            if !dragging {
+                                            let still_open = c3
+                                                .ui()
+                                                .map(|ui| !ui.get_active_panel().is_empty())
+                                                .unwrap_or(false);
+                                            if !dragging && !still_open && !is_vk_down(VK_LEFT_BTN)
+                                            {
                                                 eng2.focus_parent_hwnd_no_attach();
                                             }
                                         },
@@ -5900,9 +5917,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "undo" | "redo" | "cut" | "copy" | "paste" | "select_all"
             ) {
                 c.eng.set_ui_holds_focus(false);
-                if let Some(ref tid) = fallback {
-                    c.eng.focus_tab_browser(tid);
-                }
             }
             if let Some(ref tid) = fallback {
                 if c.eng.exec_frame_edit_cmd(tid, cmd_str) {
@@ -6038,7 +6052,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "save_page" => {
                     if is_safe_openable_url(&target_url) && !is_internal_url(&target_url) {
-                        trigger_download(&c, &target_url);
+                        let low = target_url.trim().to_ascii_lowercase();
+                        if low.starts_with("data:")
+                            || low.starts_with("blob:")
+                            || low.starts_with("ftp:")
+                        {
+                            let tid = if is_split {
+                                "__split_pane__".to_string()
+                            } else {
+                                active_tab
+                                    .as_ref()
+                                    .map(|t| t.id.clone())
+                                    .unwrap_or_default()
+                            };
+                            if !tid.is_empty() {
+                                let _ = c.eng.start_download(&tid, target_url.trim());
+                            }
+                        } else {
+                            trigger_download(&c, &target_url);
+                        }
                     }
                 }
                 "copy_url" => {
@@ -6209,17 +6241,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_inspect_element_requested(move || {
+            let saved_tid = c.ctx_page_target.borrow().0.clone();
             let active_opt = c.tm.active_tab();
-            if active_opt
-                .as_ref()
-                .map(|t| is_home_page_url(&t.url))
-                .unwrap_or(true)
+            let is_split_target = saved_tid == "__split_pane__" && c.eng.has_tab_browser(&saved_tid);
+            if !is_split_target
+                && active_opt
+                    .as_ref()
+                    .map(|t| is_home_page_url(&t.url))
+                    .unwrap_or(true)
             {
                 return;
             }
-            let fallback = active_opt
-                .filter(|t| tab_uses_cef(&t.url, &c.eng))
-                .map(|t| t.id);
+            let fallback = if is_split_target {
+                Some(saved_tid)
+            } else {
+                active_opt
+                    .filter(|t| tab_uses_cef(&t.url, &c.eng))
+                    .map(|t| t.id)
+            };
             let _ = c.eng.inspect_last_context_element(fallback.as_deref());
         });
     }
@@ -7709,7 +7748,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = ctx.clone();
         app.on_download_url_requested(move |raw_url| {
-            trigger_download(&c, raw_url.as_str());
+            let trimmed = raw_url.trim();
+            let low = trimmed.to_ascii_lowercase();
+            if low.starts_with("data:") || low.starts_with("blob:") || low.starts_with("ftp:") {
+                let target_tid = {
+                    let saved = c.ctx_page_target.borrow().0.clone();
+                    if !saved.is_empty() && c.eng.has_tab_browser(&saved) {
+                        Some(saved)
+                    } else {
+                        c.tm.active_tab().map(|t| t.id)
+                    }
+                };
+                if let Some(tid) = target_tid {
+                    let _ = c.eng.start_download(&tid, trimmed);
+                    return;
+                }
+            }
+            trigger_download(&c, trimmed);
         });
     }
 
@@ -9206,11 +9261,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 last_esc_down.set(esc_down);
 
                 let active_panel_now = ui.get_active_panel();
+                let is_cursor_inside_popup = |ui_ref: &AppWindow| -> bool {
+                    let Some(hwnd) = resolve_win32_hwnd(ui_ref.window()) else {
+                        return false;
+                    };
+                    let Some((cx, cy)) = cursor_client_pos(hwnd) else {
+                        return false;
+                    };
+                    match compute_popup_cutout(ui_ref) {
+                        Some((px, py, pw, ph, _)) => {
+                            cx >= px - 6
+                                && cx <= px + pw + 6
+                                && cy >= py - 6
+                                && cy <= py + ph + 6
+                        }
+                        None => false,
+                    }
+                };
                 if is_dismissible_context_panel(active_panel_now.as_str()) {
                     let opened_grace_ok = if active_panel_now == "page-menu" {
                         page_menu_opened_at
                             .get()
-                            .map(|t| t.elapsed() >= Duration::from_millis(90))
+                            .map(|t| t.elapsed() >= Duration::from_millis(120))
                             .unwrap_or(true)
                     } else {
                         true
@@ -9220,11 +9292,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(active_tab_now) = c.tm.active_tab() {
                             let saved_tid = last_page_menu_tab.borrow();
                             let saved_url = last_page_menu_url.borrow();
+                            let saved_base = saved_url.split('#').next().unwrap_or("");
+                            let cur_base = active_tab_now.url.split('#').next().unwrap_or("");
                             if !saved_tid.is_empty()
                                 && saved_tid.as_str() != "__split_pane__"
                                 && (saved_tid.as_str() != active_tab_now.id.as_str()
-                                    || (!saved_url.is_empty()
-                                        && saved_url.as_str() != active_tab_now.url.as_str()))
+                                    || (!saved_base.is_empty() && saved_base != cur_base))
                             {
                                 should_dismiss = true;
                             }
@@ -9256,17 +9329,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 let in_chrome_bar = is_toolbar_anchored_panel(active_panel_now.as_str())
                                     && cy < chrome_bottom_px;
                                 if !in_chrome_bar {
-                                    let inside = match compute_popup_cutout(&ui) {
-                                        Some((px, py, pw, ph, _)) => {
-                                            cx >= px - 2
-                                                && cx <= px + pw + 2
-                                                && cy >= py - 2
-                                                && cy <= py + ph + 2
+                                    // If layout hasn't populated popup bounds yet, let Slint's scrim
+                                    // handle outside clicks rather than killing a freshly opened menu.
+                                    if let Some((px, py, pw, ph, _)) = compute_popup_cutout(&ui) {
+                                        let inside = cx >= px - 6
+                                            && cx <= px + pw + 6
+                                            && cy >= py - 6
+                                            && cy <= py + ph + 6;
+                                        if !inside {
+                                            should_dismiss = true;
                                         }
-                                        None => false,
-                                    };
-                                    if !inside {
-                                        should_dismiss = true;
                                     }
                                 }
                             }
@@ -9292,15 +9364,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     && ui.get_active_panel() != "save-login"
                     && (cef_got_focus || (child_focused && !last_child_focused.get()))
                 {
-                    ui.invoke_clear_text_focus();
                     let cur_panel = ui.get_active_panel();
-                    if cur_panel != "save-login" && is_dismissible_context_panel(cur_panel.as_str()) {
-                        popup_shadow.borrow_mut().hide();
-                        ui.set_active_panel(SharedString::from(""));
-                        ui.invoke_panel_changed(SharedString::from(""));
-                        page_menu_opened_at.set(None);
-                        sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
-                        ui.window().request_redraw();
+                    let keep_menu_for_hover =
+                        is_dismissible_context_panel(cur_panel.as_str())
+                            && is_cursor_inside_popup(&ui);
+                    if !keep_menu_for_hover {
+                        ui.invoke_clear_text_focus();
+                        if cur_panel != "save-login"
+                            && is_dismissible_context_panel(cur_panel.as_str())
+                        {
+                            popup_shadow.borrow_mut().hide();
+                            ui.set_active_panel(SharedString::from(""));
+                            ui.invoke_panel_changed(SharedString::from(""));
+                            page_menu_opened_at.set(None);
+                            sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);
+                            ui.window().request_redraw();
+                        }
                     }
                 }
                 last_child_focused.set(child_focused);
@@ -10804,8 +10883,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     last_lbtn_down.set(is_vk_down(VK_LEFT_BTN));
                     last_mbtn_down.set(is_vk_down(VK_MID_BTN));
                     last_esc_down.set(is_vk_down(VK_ESC_KEY));
+                    last_child_focused.set(c.eng.is_child_hwnd_focused());
                     c.eng.set_ui_holds_focus(true);
                     c.eng.focus_parent_window();
+                    {
+                        let eng_pm = c.eng.clone();
+                        let weak_pm = c.app_weak.clone();
+                        let ds_pm = window_drag_suppress_until.clone();
+                        slint::Timer::single_shot(Duration::from_millis(12), move || {
+                            let dragging = ds_pm
+                                .get()
+                                .map(|t| Instant::now() < t)
+                                .unwrap_or(false);
+                            if dragging || is_vk_down(VK_LEFT_BTN) {
+                                return;
+                            }
+                            if let Some(ui_pm) = weak_pm.upgrade() {
+                                if ui_pm.get_active_panel() == "page-menu" {
+                                    eng_pm.focus_parent_hwnd_no_attach();
+                                }
+                            }
+                        });
+                    }
                     ui.set_active_panel(SharedString::from("page-menu"));
                     ui.invoke_panel_changed(SharedString::from("page-menu"));
                     sync_cef_viewport_for_active_tab(&ui, &c.tm, &c.eng);

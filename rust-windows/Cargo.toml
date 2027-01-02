@@ -1,6 +1,6 @@
 [package]
 name = "aurora-browser"
-version = "0.16.6"
+version = "0.16.8"
 edition = "2021"
 authors = ["Aurora Browser Contributors"]
 description = "Aurora Browser — fast, modern minimal desktop browser for Windows with extension support."
